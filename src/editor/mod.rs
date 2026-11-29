@@ -71,6 +71,7 @@ pub fn configure(settings: &Settings) {
 
 pub use buffer::{Encoding, Pattern};
 pub use snippet::{path as snippets_path, reload as reload_snippets, write_sample as write_sample_snippets};
+pub use grid::saved_active;
 pub use highlight::{languages, prime, warm};
 pub(crate) use intel::list_popup;
 

@@ -530,6 +530,21 @@ pub struct FolderState {
     pub files: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pinned: Vec<(usize, PathBuf)>,
+    pub used: u64,
+}
+
+const KEEP_FOLDER_STATES: usize = 50;
+
+fn merge_states(mine: &mut BTreeMap<PathBuf, FolderState>, theirs: BTreeMap<PathBuf, FolderState>) {
+    for (key, state) in theirs {
+        if mine.get(&key).is_none_or(|m| m.used < state.used) {
+            mine.insert(key, state);
+        }
+    }
+    while mine.len() > KEEP_FOLDER_STATES {
+        let Some(oldest) = mine.iter().min_by_key(|(_, s)| s.used).map(|(k, _)| k.clone()) else { break };
+        mine.remove(&oldest);
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -602,14 +617,27 @@ impl Session {
     }
 
     pub fn save(&mut self) {
-        if crate::windows::secondary() || cfg!(test) {
+        let shared = Self::shares_recent();
+        if cfg!(test) || (crate::windows::secondary() && !shared) {
             return;
         }
-        if Self::shares_recent() {
-            let disk = Self::load();
-            (self.recent, self.recent_files) = (disk.recent, disk.recent_files);
+        let mut disk = if shared { Self::load() } else { Self::default() };
+        merge_states(&mut self.folder_states, std::mem::take(&mut disk.folder_states));
+        if !shared {
+            return write(&Self::path(), self);
+        }
+        (self.recent, self.recent_files) = (disk.recent.clone(), disk.recent_files.clone());
+        if crate::windows::secondary() {
+            disk.folder_states = self.folder_states.clone();
+            return write(&Self::path(), &disk);
         }
         write(&Self::path(), self);
+    }
+
+    pub fn sync_states(&mut self) {
+        if Self::shares_recent() {
+            merge_states(&mut self.folder_states, Self::load().folder_states);
+        }
     }
 
     fn shares_recent() -> bool {
@@ -664,5 +692,19 @@ mod tests {
         assert_eq!(back.pinned, vec![(1, PathBuf::from("a.rs"))]);
         let old: Session = serde_json::from_str(r#"{"folder":null,"files":["x.rs"],"sidebar":false}"#).unwrap();
         assert!(old.pinned.is_empty() && old.files.len() == 1 && !old.sidebar);
+    }
+
+    #[test]
+    fn folder_states_of_two_windows_merge_newest_first_and_stay_bounded() {
+        let state = |used, file: &str| FolderState { used, files: vec![PathBuf::from(file)], ..Default::default() };
+        let mut mine = BTreeMap::from([("a".into(), state(5, "mine-a")), ("b".into(), state(1, "mine-b"))]);
+        let theirs = BTreeMap::from([("a".into(), state(3, "their-a")), ("b".into(), state(4, "their-b")), ("c".into(), state(2, "their-c"))]);
+        merge_states(&mut mine, theirs);
+        let files: Vec<_> = mine.values().map(|s| s.files[0].to_string_lossy().into_owned()).collect();
+        assert_eq!(files, ["mine-a", "their-b", "their-c"]);
+        let many = (0..60).map(|i| (PathBuf::from(format!("f{i}")), state(i + 10, "x"))).collect();
+        merge_states(&mut mine, many);
+        assert_eq!(mine.len(), KEEP_FOLDER_STATES);
+        assert!(!mine.contains_key(Path::new("a")) && mine.contains_key(Path::new("f59")) && !mine.contains_key(Path::new("f9")));
     }
 }
