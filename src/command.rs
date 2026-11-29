@@ -915,6 +915,7 @@ fn build(mut bindings: Vec<Binding>, user: &[Entry]) -> (Vec<Binding>, Vec<Strin
     let mut errors = vec![];
     for (index, entry) in user.iter().enumerate() {
         let (remove, id) = entry.command.strip_prefix('-').map_or((false, entry.command.as_str()), |id| (true, id));
+        let id = if id == "toggleInlineDiff" { "toggle.diff.renderSideBySide" } else { id };
         let Some(command) = commands.iter().find(|c| c.id() == id) else { continue };
         let name = format!("entry {} (\"{}\" for {})", index + 1, entry.key, entry.command);
         let keys: Option<Vec<KeyboardShortcut>> = entry.key.split_whitespace().map(parse_key).collect();
