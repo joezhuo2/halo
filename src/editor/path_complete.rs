@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(at("[doc](./docs/", "md"), some("./docs/", "", false));
         assert_eq!(at("x = ~/notes/", "sh"), some("~/notes/", "", false));
         assert_eq!(at("p = \"..\\data\\", "py"), some("..\\data\\", "", false));
-        assert_eq!(context("p = \"..\\data\\", "py").unwrap().back, true);
+        assert!(context("p = \"..\\data\\", "py").unwrap().back);
         assert_eq!(at("let a = b / c", "rs"), None);
         assert_eq!(at("let a = x.y", "rs"), None);
         assert_eq!(at("let s = \"hello wor", "rs"), None);
