@@ -192,6 +192,7 @@ enum TabAction {
     CloseSaved,
     CopyPath(usize),
     CopyRelative(usize),
+    Reveal(usize),
     Pin(usize),
     ReopenText(usize),
 }
@@ -2202,7 +2203,7 @@ impl Editors {
                             items.push(("Keep Open", TabAction::Keep(t)));
                         }
                         if has_path {
-                            items.extend([("Copy Path", TabAction::CopyPath(t)), ("Copy Relative Path", TabAction::CopyRelative(t))]);
+                            items.extend([("Copy Path", TabAction::CopyPath(t)), ("Copy Relative Path", TabAction::CopyRelative(t)), ("Reveal in Explorer", TabAction::Reveal(t))]);
                         }
                         for (label, choice) in items {
                             if ui::menu_item(ui, label).clicked() {
@@ -2336,6 +2337,10 @@ impl Editors {
             Some(TabAction::ReopenText(t)) => self.reopen_text(self.groups[g].tabs[t].doc),
             Some(TabAction::CopyPath(t)) => self.copy_path(g, t, false, ui.ctx()),
             Some(TabAction::CopyRelative(t)) => self.copy_path(g, t, true, ui.ctx()),
+            Some(TabAction::Reveal(t)) => {
+                (self.groups[g].active, self.active) = (t, g);
+                pending.push(Command::RevealActiveFile);
+            }
             None => {}
         }
         area

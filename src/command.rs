@@ -266,6 +266,16 @@ pub enum Command {
     CloseSavedEditors,
     CopyActivePath,
     CopyActiveRelativePath,
+    RevealActiveFile,
+    FindInFolder(Option<PathBuf>),
+    OpenInTerminal(Option<PathBuf>),
+    ShowAllEditors,
+    QuickOpenView,
+    QuickOpenTerminal,
+    SelectAndStartDebugging,
+    FocusTerminal(u64),
+    ShowView(crate::workbench::View),
+    StartDebuggingWith(String),
     NextChange,
     PrevChange,
     ShowNextChange,
@@ -843,7 +853,7 @@ pub fn all() -> Vec<Command> {
         GoToFile, ShowCommands, FindInFiles, NewSearchEditor, OpenSearchEditor, RerunSearchEditorSearch, ToggleSearchEditorContextLines,
         ToggleSearchEditorCaseSensitive, ToggleSearchEditorWholeWord, ToggleSearchEditorRegex, GoToSymbol, GoToLine, GoToBracket, NextEditor, PrevEditor, GoBack, GoForward, GoToLastEditLocation,
         ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, JumpToVisible, ShowTodos, ReopenClosed,
-        KeepEditor, CloseEditorsToTheRight, CloseSavedEditors, CopyActivePath, CopyActiveRelativePath, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
+        KeepEditor, CloseEditorsToTheRight, CloseSavedEditors, CopyActivePath, CopyActiveRelativePath, RevealActiveFile, FindInFolder(None), OpenInTerminal(None), ShowAllEditors, QuickOpenView, QuickOpenTerminal, SelectAndStartDebugging, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
         GoToWorkspaceSymbol, ShowCallHierarchy, ShowTypeHierarchy, CursorWordPartLeft, CursorWordPartRight,
         ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers,
         TriggerInlineSuggestion, SuggestNextEdit,
@@ -1040,6 +1050,13 @@ impl Command {
             Self::CloseSavedEditors => return "workbench.action.closeUnmodifiedEditors".into(),
             Self::CopyActivePath => return "copyFilePath".into(),
             Self::CopyActiveRelativePath => return "copyRelativeFilePath".into(),
+            Self::RevealActiveFile => return "workbench.files.action.showActiveFileInExplorer".into(),
+            Self::FindInFolder(_) => return "filesExplorer.findInFolder".into(),
+            Self::OpenInTerminal(_) => return "openInIntegratedTerminal".into(),
+            Self::ShowAllEditors => return "workbench.action.showAllEditorsByMostRecentlyUsed".into(),
+            Self::QuickOpenView => return "workbench.action.openView".into(),
+            Self::QuickOpenTerminal => return "workbench.action.quickOpenTerm".into(),
+            Self::SelectAndStartDebugging => return "workbench.action.debug.selectandstart".into(),
             _ => {}
         }
         let name = format!("{self:?}");
@@ -1056,7 +1073,7 @@ impl Command {
             | SyncUpload | SyncDownload | ManageWorkspaceTrust | SetFolderTrust(..)
             | BrowseThemes | SelectTheme | ImportThemeFile(_) | SetTheme(_) | ImportIconTheme | BrowseIconThemes | SelectIconTheme
             | ImportIconThemeFile(_) | SetIconTheme(_) | CutFiles | CopyFiles | PasteFiles | CloseAllEditors | ShowTab(..) | CloseTab(..)
-            | NewWindow | OpenFolderInNewWindow | DuplicateWorkspace | CopyActivePath | CopyActiveRelativePath => "File",
+            | NewWindow | OpenFolderInNewWindow | DuplicateWorkspace | CopyActivePath | CopyActiveRelativePath | RevealActiveFile => "File",
             Undo | Redo | UndoTree | UndoGoto(_) | Cut | Copy | Paste | Find | Replace | ToggleComment | RewrapComment | ToggleBlockComment | EmmetExpand | MoveLineUp
             | MoveLineDown | CopyLineUp | CopyLineDown | DeleteLine | JoinLines | InsertLineAbove | InsertLineBelow | Fold
             | Unfold | FoldAll | UnfoldAll | FoldLevel(_) | FoldRecursively | UnfoldRecursively | FoldAllBlockComments
@@ -1081,11 +1098,11 @@ impl Command {
             | TogglePanelPosition | ToggleMaximizedPanel | AlignPanelCenter | AlignPanelJustify | AlignPanelLeft | AlignPanelRight
             | ActivityBarSide | ActivityBarTop | ActivityBarHidden | MoveView | MoveViewTo(_) | MoveViewPlace(..) | MoveViewToNewWindow | MoveViewBackToMain | DetachView(_) | AttachView(_) | ResetViewLocations
             | SetWindowColor | SetWindowColorTo(_) | ZoomInEditor | ZoomOutEditor | ZoomResetEditor | SaveLayout | SwitchLayout | DeleteLayout
-            | OpenLayout(_) | RemoveLayout(_) | ToggleOpenEditorsTree | CloseEditorsToTheRight | CloseSavedEditors => "View",
+            | OpenLayout(_) | RemoveLayout(_) | ToggleOpenEditorsTree | CloseEditorsToTheRight | CloseSavedEditors | QuickOpenView | ShowView(_) => "View",
             GoToFile | ShowCommands | FindInFiles | GoToSymbol | GoToLine | CursorWordPartLeft | CursorWordPartRight | GoToBracket | GoTo(..) | NextEditor | PrevEditor | GoBack
             | GoForward | GoToLastEditLocation | ToggleBookmark | LabelBookmark | NextBookmark | PrevBookmark | ListBookmarks | ClearBookmarks
             | GoToBookmark(..) | JumpToVisible | ShowTodos | ReopenClosed | KeepEditor | NextChange | PrevChange | ShowNextChange | ShowPrevChange | AccessibleDiffViewerNext | AccessibleDiffViewerPrev | GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition
-            | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy => "Go",
+            | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy | FindInFolder(_) | ShowAllEditors => "Go",
             NewSearchEditor | OpenSearchEditor | RerunSearchEditorSearch | ToggleSearchEditorContextLines | ToggleSearchEditorCaseSensitive
             | ToggleSearchEditorWholeWord | ToggleSearchEditorRegex => "Go",
             ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers => "Language",
@@ -1095,11 +1112,11 @@ impl Command {
             | StartDebugging | RunWithoutDebugging | StopDebugging | RestartDebugging | PauseDebugging | StepOver
             | StepInto | StepOut | RunToCursor | JumpToCursor | ToggleBreakpoint | EditBreakpoint | AddFunctionBreakpoint | BreakOnValueChange | RemoveAllBreakpoints | AddWatch | AddConfiguration | RunAllTests
             | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
-            | RunAllTestsWithCoverage | ToggleCoverageDisplay => "Run",
+            | RunAllTestsWithCoverage | ToggleCoverageDisplay | SelectAndStartDebugging | StartDebuggingWith(_) => "Run",
             OpenDisassembly | OpenMemory | AttachProcess(_) | EditLaunchForm | EditTaskForm | RunForm(..) => "Run",
             NewTerminal | NewTerminalWith(_) | NewTerminalIn(_) | SplitTerminal | KillTerminal | ScrollToPrevMark | ScrollToNextMark | RunRecentLine
             | RunCommandLine(_) | CopyLastCommandOutput | RenameTerminal | ChangeTerminalColor | SetTerminalColor(_)
-            | NewTerminalInEditor | MoveTerminalToEditor | MoveTerminalToPanel | ClearRestoredHistory => "Terminal",
+            | NewTerminalInEditor | MoveTerminalToEditor | MoveTerminalToPanel | ClearRestoredHistory | OpenInTerminal(_) | QuickOpenTerminal | FocusTerminal(_) => "Terminal",
             CompareFile | CompareClipboard | CompareSaved | SelectForCompare | CompareWithSelected | SelectComparePath(_) | ComparePath(_)
             | CompareFolders | CompareFoldersAgain | NewScratch | NewScratchAs(_) | OpenScratch => "File",
             OpenDiff(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
@@ -1370,6 +1387,16 @@ impl Command {
             CloseSavedEditors => "View: Close Saved Editors in Group",
             CopyActivePath => "File: Copy Path of Active File",
             CopyActiveRelativePath => "File: Copy Relative Path of Active File",
+            RevealActiveFile => "Reveal Active File in Explorer",
+            FindInFolder(_) => "Find in Folder...",
+            OpenInTerminal(_) => "Open in Integrated Terminal",
+            ShowAllEditors => "View: Show All Editors By Most Recently Used",
+            QuickOpenView => "View: Open View...",
+            QuickOpenTerminal => "Terminal: Switch Active Terminal",
+            SelectAndStartDebugging => "Debug: Select and Start Debugging",
+            FocusTerminal(_) => "Focus Terminal",
+            ShowView(_) => "Open View",
+            StartDebuggingWith(_) => "Start Debugging",
             NextChange => "Go to Next Change",
             PrevChange => "Go to Previous Change",
             ShowNextChange => "Show Next Change",

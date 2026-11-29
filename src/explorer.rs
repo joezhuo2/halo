@@ -428,6 +428,15 @@ impl Explorer {
         self.focus_tree
     }
 
+    pub fn reveal_file(&mut self, path: &Path) -> bool {
+        self.collapsed = false;
+        self.focus_file(path)
+    }
+
+    pub fn target_dir(&self) -> Option<PathBuf> {
+        Some(self.dir_for_new(self.sel.cursor.as_deref())).filter(|dir| !dir.as_os_str().is_empty())
+    }
+
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
     }
@@ -962,6 +971,15 @@ impl Explorer {
             *action = Some(Action::New(EditKind::NewFolder, dir.clone()));
             ui.close();
         }
+        ui.separator();
+        if ui::menu_item(ui, "Open in Integrated Terminal").clicked() {
+            *action = Some(Action::Compare(Command::OpenInTerminal(Some(dir.clone()))));
+            ui.close();
+        }
+        if ui::menu_item(ui, "Find in Folder...").clicked() {
+            *action = Some(Action::Compare(Command::FindInFolder(Some(dir.clone()))));
+            ui.close();
+        }
         if let Some(root) = path.filter(|p| self.is_root(p)) {
             ui.separator();
             if self.clipboard.is_some() && ui::menu_item(ui, "Paste").clicked() {
@@ -1146,6 +1164,8 @@ impl Explorer {
                 *action = Some(if row.is_dir { Action::Toggle(row.path) } else { Action::Open(row.path) });
             } else if pressed(Modifiers::NONE, Key::F2) {
                 *action = Some(Action::Rename(cursor));
+            } else if pressed(Modifiers::SHIFT | Modifiers::ALT, Key::F) {
+                *action = Some(Action::Compare(Command::FindInFolder(Some(self.dir_for_new(Some(&cursor))))));
             } else if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
                 let paths = if self.sel.paths.is_empty() { vec![cursor] } else { self.sel.paths.clone() };
                 *action = Some(Action::Delete(paths));

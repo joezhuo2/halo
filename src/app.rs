@@ -875,6 +875,21 @@ impl Halo {
                 items.sort_by_key(|(_, path, _)| Some(std::path::Path::new(path)) != cwd.as_deref());
                 self.search.pick("Select the working directory for the new terminal", items);
             }
+            OpenInTerminal(dir) => match dir.or_else(|| self.explorer.target_dir()) {
+                Some(dir) => self.dispatch(NewTerminalIn(dir), ctx),
+                None => self.dispatch(NewTerminal, ctx),
+            },
+            FindInFolder(dir) => {
+                let rel = dir.or_else(|| self.explorer.target_dir()).and_then(|d| self.session.workspace.relative(&d)).filter(|r| !r.is_empty());
+                self.reveal(View::Search);
+                self.find.find_in(rel.map(|r| format!("./{r}")).unwrap_or_default());
+            }
+            RevealActiveFile => {
+                if let Some(path) = self.editors.active_path() {
+                    self.reveal(View::Explorer);
+                    self.explorer.reveal_file(&path);
+                }
+            }
             NewTerminalIn(dir) => {
                 self.session.panel = true;
                 self.bottom.exec(&NewTerminal, &self.settings, Some(&dir), ctx);
@@ -1653,6 +1668,30 @@ mod tests {
         run(&mut app, vec![]);
         run(&mut app, vec![]);
         assert!(app.editors.has_focus() && !app.explorer.has_focus());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_in_folder_fills_the_include_box_and_reveal_selects_the_active_file() {
+        use crate::command::Command;
+        use crate::workbench::View;
+        let dir = std::env::temp_dir().join(format!("halo-find-in-folder-{}", std::process::id()));
+        let file = dir.join("sub").join("deep").join("a.txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "one\n").unwrap();
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::Halo::build(&ctx, crate::settings::Settings::default(), crate::settings::Session::default());
+        app.set_folder(Some(dir.clone()), &ctx);
+        app.dispatch(Command::FindInFolder(Some(dir.join("sub").join("deep"))), &ctx);
+        assert_eq!(app.find.include(), "./sub/deep");
+        assert!(app.showing(View::Search));
+        app.dispatch(Command::FindInFolder(Some(dir.clone())), &ctx);
+        assert_eq!(app.find.include(), "");
+        app.editors.open_kept(&file);
+        app.dispatch(Command::RevealActiveFile, &ctx);
+        assert!(app.showing(View::Explorer));
+        assert_eq!(serde_json::to_value(app.explorer.tree_state()).unwrap()["cursor"], serde_json::json!(&file));
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
