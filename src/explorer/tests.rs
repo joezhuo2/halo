@@ -11,6 +11,32 @@ fn temp(name: &str) -> PathBuf {
     dir
 }
 
+#[test]
+fn every_registered_language_has_its_own_builtin_icon() {
+    let (dark, light) = (Theme::dark(), Theme::light());
+    let generic = file_icon("notes.unknown", &dark);
+    assert_eq!(generic, (icons::FILE, dark.text_dim));
+    let mut seen: HashMap<(&str, Color32), &str> = HashMap::new();
+    for (language, extensions) in crate::editor::languages() {
+        let Some(ext) = extensions.split(", ").next().filter(|e| !e.is_empty()) else { continue };
+        let icon = file_icon(&format!("x.{ext}"), &dark);
+        assert_ne!(icon.0, generic.0, "{language} ({ext}) has the generic icon");
+        assert_eq!(icon.0, file_icon(&format!("X.{}", ext.to_uppercase()), &light).0);
+        if let Some(other) = seen.insert(icon, language) {
+            assert!([other, language.as_str()] == ["HTML (Rails)", "JavaScript (Rails)"], "{other} and {language} share an icon");
+        }
+    }
+    assert!(seen.len() > 60);
+    for (name, icon) in [("Dockerfile", icons::CUBE), ("Makefile", icons::WRENCH), (".gitignore", icons::GIT_BRANCH), ("Cargo.toml", icons::PACKAGE), ("Cargo.lock", icons::LOCK_SIMPLE),
+        ("package.json", icons::PACKAGE), ("yarn.lock", icons::LOCK_SIMPLE), ("LICENSE", icons::CERTIFICATE), ("README.md", icons::INFO), ("logo.PNG", icons::FILE_IMAGE),
+        ("a.tar.gz", icons::FILE_ZIP), ("doc.pdf", icons::FILE_PDF), ("f.woff2", icons::TEXT_AA), ("s.mp3", icons::FILE_AUDIO), ("v.mp4", icons::FILE_VIDEO), (".env.local", icons::KEY)] {
+        assert_eq!(file_icon(name, &dark).0, icon, "{name}");
+    }
+    let long = format!("{}.rs", "a".repeat(80));
+    assert_eq!(file_icon(&long, &dark).0, icons::FILE_RS);
+    assert_ne!(file_icon("main.rs", &dark).1, file_icon("main.rs", &light).1);
+}
+
 fn names(explorer: &Explorer) -> Vec<&str> {
     explorer.rows.iter().map(|r| r.name.as_str()).collect()
 }

@@ -289,7 +289,8 @@ impl Review {
                 let painter = ui.painter().with_clip_rect(rect.with_max_x(right));
                 let x = rect.left() + 14.0;
                 if !crate::icon_theme::paint(&painter, pos2(x + 7.5, y), 15.0, name, crate::icon_theme::Kind::File, 1.0) {
-                    painter.text(pos2(x, y), Align2::LEFT_CENTER, file_icon(name), FontId::proportional(15.0), theme.text_dim);
+                    let (icon, color) = file_icon(name, theme);
+                    painter.text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(15.0), color);
                 }
                 let drawn = painter.text(pos2(x + 21.0, y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color);
                 painter.text(pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, small, theme.text_dim);
