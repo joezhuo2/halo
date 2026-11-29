@@ -354,12 +354,14 @@ impl Terminal {
         Self::start(id, name, program, args, &env.iter().cloned().collect(), cwd, None, "", ctx)
     }
 
-    pub fn spawn_shell(id: u64, profile: &ShellProfile, cwd: Option<&Path>, integrate: bool, prelude: &str, ctx: egui::Context) -> std::io::Result<Self> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_shell(id: u64, profile: &ShellProfile, cwd: Option<&Path>, integrate: bool, prelude: &str, extra: &[(String, String)], ctx: egui::Context) -> std::io::Result<Self> {
         let (args, env) = match integrate {
             true => crate::shell_integration::prepare(&profile.program, &profile.args),
             false => (profile.args.clone(), vec![]),
         };
-        let mut terminal = Self::start(id, &profile.name, &profile.program, &args, &env.into_iter().collect(), cwd, None, prelude, ctx)?;
+        let env = extra.iter().cloned().chain(env).collect();
+        let mut terminal = Self::start(id, &profile.name, &profile.program, &args, &env, cwd, None, prelude, ctx)?;
         terminal.profile = Some(profile.clone());
         Ok(terminal)
     }
@@ -1345,6 +1347,7 @@ pub struct BottomPanel {
     integrate: bool,
     renaming: Option<(u64, String, bool)>,
     problems: ProblemFilter,
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -1385,6 +1388,7 @@ impl BottomPanel {
             integrate: true,
             renaming: None,
             problems: ProblemFilter::default(),
+            env: vec![],
         }
     }
 
@@ -1418,7 +1422,7 @@ impl BottomPanel {
     fn spawn(&mut self, profile: &ShellProfile, cwd: Option<&Path>, ctx: &egui::Context) -> Option<Terminal> {
         let id = self.next_id;
         self.next_id += 1;
-        match Terminal::spawn_shell(id, profile, cwd, self.integrate, "", ctx.clone()) {
+        match Terminal::spawn_shell(id, profile, cwd, self.integrate, "", &self.env, ctx.clone()) {
             Ok(terminal) => {
                 self.error = None;
                 Some(terminal)
@@ -1629,7 +1633,7 @@ impl BottomPanel {
         let id = self.next_id;
         self.next_id += 1;
         let prelude = format!("{}\x1b[0;2m{note}\x1b[0m\r\n", saved.text);
-        let mut terminal = match Terminal::spawn_shell(id, &profile, cwd.as_deref(), self.integrate, &prelude, ctx.clone()) {
+        let mut terminal = match Terminal::spawn_shell(id, &profile, cwd.as_deref(), self.integrate, &prelude, &self.env, ctx.clone()) {
             Ok(terminal) => terminal,
             Err(error) => {
                 self.error = Some(format!("Could not restore {} ({}): {error}", profile.name, profile.program));

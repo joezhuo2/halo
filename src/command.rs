@@ -329,11 +329,15 @@ pub enum Command {
     RenameSymbol,
     QuickFix,
     OrganizeImports,
+    FixAll,
     FormatDocument,
     FormatSelection,
     InlineChat,
     ShowProblems,
     RestartLanguageServers,
+    SelectPythonInterpreter,
+    SetPythonInterpreter(Option<PathBuf>),
+    BrowsePythonInterpreter,
 
     NewTerminal,
     NewTerminalWith(String),
@@ -836,7 +840,7 @@ pub fn all() -> Vec<Command> {
         UnmarkStyle(Mark::One), UnmarkStyle(Mark::Two), UnmarkStyle(Mark::Three), UnmarkStyle(Mark::Four), UnmarkStyle(Mark::Five), UnmarkAtCursor, UnmarkAll,
         SortLinesAscending, SortLinesDescending, RemoveDuplicateLines, ReverseLines, TransformToUppercase, TransformToLowercase,
         TransformToTitlecase, TransformToSnakecase, TransformToCamelcase, TransformToKebabcase,
-        RenameSymbol, QuickFix, OrganizeImports, FormatDocument, FormatSelection, InlineChat, DeleteWordPartLeft, DeleteWordPartRight,
+        RenameSymbol, QuickFix, OrganizeImports, FixAll, FormatDocument, FormatSelection, InlineChat, DeleteWordPartLeft, DeleteWordPartRight,
         SelectAll, AddCursorAbove, AddCursorBelow, AddCursorsToLineEnds, SelectNextOccurrence, MoveSelectionToNextFindMatch, SelectAllOccurrences, ExpandSelection, ShrinkSelection,
         CursorWordPartLeftSelect, CursorWordPartRightSelect,
         SelectToBracket, CursorUndo, ToggleColumnSelection, CursorColumnSelectLeft, CursorColumnSelectRight, CursorColumnSelectUp,
@@ -856,7 +860,7 @@ pub fn all() -> Vec<Command> {
         ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, JumpToVisible, ShowTodos, ReopenClosed,
         KeepEditor, FindInFolder(None), ShowAllEditors, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
         GoToWorkspaceSymbol, ShowCallHierarchy, ShowTypeHierarchy, CursorWordPartLeft, CursorWordPartRight,
-        ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers,
+        ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers, SelectPythonInterpreter,
         TriggerInlineSuggestion, SuggestNextEdit,
         RunFile, StartDebugging, RunWithoutDebugging, StopDebugging, RestartDebugging, PauseDebugging, StepOver, StepInto, StepOut, RunToCursor, JumpToCursor,
         ToggleBreakpoint, EditBreakpoint, AddFunctionBreakpoint, BreakOnValueChange, RemoveAllBreakpoints, AddWatch, AddConfiguration,
@@ -1060,6 +1064,7 @@ impl Command {
             Self::QuickOpenView => return "workbench.action.openView".into(),
             Self::QuickOpenTerminal => return "workbench.action.quickOpenTerm".into(),
             Self::SelectAndStartDebugging => return "workbench.action.debug.selectandstart".into(),
+            Self::SelectPythonInterpreter => return "python.setInterpreter".into(),
             _ => {}
         }
         let name = format!("{self:?}");
@@ -1081,7 +1086,7 @@ impl Command {
             | MoveLineDown | CopyLineUp | CopyLineDown | DeleteLine | JoinLines | InsertLineAbove | InsertLineBelow | Fold
             | Unfold | FoldAll | UnfoldAll | FoldLevel(_) | FoldRecursively | UnfoldRecursively | FoldAllBlockComments
             | PasteFromHistory | PasteText(_) | ToggleMacroRecording | PlayMacro
-            | RenameSymbol | QuickFix | OrganizeImports | FormatDocument | FormatSelection
+            | RenameSymbol | QuickFix | OrganizeImports | FixAll | FormatDocument | FormatSelection
             | MarkStyle(_) | UnmarkStyle(_) | UnmarkAll | UnmarkAtCursor | InlineChat
             | SortLinesAscending | SortLinesDescending | RemoveDuplicateLines | ReverseLines | TransformToUppercase | TransformToLowercase
             | TransformToTitlecase | TransformToSnakecase | TransformToCamelcase | TransformToKebabcase | DeleteWordPartLeft | DeleteWordPartRight => "Edit",
@@ -1108,7 +1113,8 @@ impl Command {
             | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy | FindInFolder(_) | ShowAllEditors => "Go",
             NewSearchEditor | OpenSearchEditor | RerunSearchEditorSearch | ToggleSearchEditorContextLines | ToggleSearchEditorCaseSensitive
             | ToggleSearchEditorWholeWord | ToggleSearchEditorRegex => "Go",
-            ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers => "Language",
+            ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers
+            | SelectPythonInterpreter | SetPythonInterpreter(_) | BrowsePythonInterpreter => "Language",
             TriggerInlineSuggestion | SuggestNextEdit => "Language",
             RunFile | RunTask(_) | RunTaskPicker | RunBuildTask | RunTestTask | RerunLastTask | RestRequest | RestRerun | RestCancel | TerminateTask | ShowRunningTasks
             | ConfigureDefaultBuildTask | OpenTasksJson | RunTaskLabel(_) | TerminateTaskLabel(_) | RevealTask(_) | SetDefaultBuild(_)
@@ -1450,11 +1456,15 @@ impl Command {
             RenameSymbol => "Rename Symbol",
             QuickFix => "Quick Fix...",
             OrganizeImports => "Organize Imports",
+            FixAll => "Fix All",
             FormatDocument => "Format Document",
             FormatSelection => "Format Selection",
             InlineChat => "Inline Chat: Start",
             ShowProblems => "Problems",
             RestartLanguageServers => "Restart Language Servers",
+            SelectPythonInterpreter => "Python: Select Interpreter",
+            SetPythonInterpreter(_) => "Python: Use Interpreter",
+            BrowsePythonInterpreter => "Python: Enter Interpreter Path...",
             NewTerminal => "New Terminal",
             NewTerminalWith(_) => "New Terminal",
             SplitTerminal => "Split Terminal",

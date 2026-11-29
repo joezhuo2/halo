@@ -42,6 +42,7 @@ pub struct Halo {
     pub accounts: Accounts,
     pub editors: Editors,
     pub bottom: BottomPanel,
+    pub(crate) python: crate::python::Python,
     pub tasks: crate::tasks::Tasks,
     pub ai: AiPanel,
     pub search: Search,
@@ -199,6 +200,7 @@ impl Halo {
             accounts: Accounts::default(),
             editors: Editors::new(),
             bottom: BottomPanel::new(),
+            python: Default::default(),
             tasks: Default::default(),
             ai: AiPanel::default(),
             search: Search::default(),
@@ -941,6 +943,7 @@ impl Halo {
                 self.after_save(ctx);
             }
             other if self.exec_compare(&other, ctx) => {}
+            other if self.python_exec(&other, ctx) => {}
             other => {
                 let _ = match self.zone {
                     Zone::Explorer if self.explorer.exec(&other, ctx) => true,
@@ -1294,13 +1297,14 @@ impl Halo {
             self.global_shortcuts(&ctx);
         }
         self.macros.frame(&ctx, &mut self.cmds);
+        self.python_frame(&ctx);
         let delay = self.settings.auto_save_delay as f64 / 1000.0;
         let focus = (self.editors.has_focus() && self.focused, self.focused);
         let now = ctx.input(|i| i.time);
         let save = auto_save(&self.settings.auto_save, || self.editors.auto_save_due(now, delay), self.auto_save_focus, focus);
         self.auto_save_focus = focus;
         if save && self.editors.any_dirty() {
-            self.editors.exec(&Command::SaveAll, &self.settings, &ctx);
+            self.editors.auto_save(&self.settings, &ctx);
             self.git.refresh(&ctx);
         } else if self.settings.auto_save == "afterDelay" && self.editors.any_dirty() {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay.max(0.05)));

@@ -382,6 +382,7 @@ pub(super) enum Want {
     FileRename { old: PathBuf, new: PathBuf },
     Actions { doc: u64, apply: bool },
     Format { doc: u64, version: u64, save: bool },
+    SaveAction { doc: u64, step: u64, version: u64, kind: String },
     Symbols { doc: u64, version: u64 },
     Tokens { doc: u64, version: u64 },
     Hints { doc: u64, version: u64 },
@@ -489,6 +490,25 @@ struct Actions {
     reveal: bool,
 }
 
+struct Saving {
+    doc: u64,
+    mark: (usize, usize),
+    kinds: Vec<String>,
+    format: bool,
+    stage: String,
+    step: u64,
+    until: f64,
+}
+
+pub(super) fn save_kinds(on_save: &std::collections::BTreeMap<String, String>, explicit: bool) -> Vec<String> {
+    on_save.iter().filter(|(_, when)| *when == "always" || (explicit && *when == "explicit")).map(|(kind, _)| kind.clone()).collect()
+}
+
+fn of_kind(action: &Value, kind: &str) -> bool {
+    let found = action["kind"].as_str().unwrap_or_default();
+    action["disabled"].is_null() && (found == kind || found.strip_prefix(kind).is_some_and(|rest| rest.starts_with('.')))
+}
+
 #[derive(Default)]
 pub(super) struct Intel {
     pub wants: Vec<(u64, Want)>,
@@ -500,7 +520,8 @@ pub(super) struct Intel {
     pub peek: Option<Peek>,
     rename: Option<Rename>,
     actions: Option<Actions>,
-    saving: Option<(u64, f64)>,
+    saving: Vec<Saving>,
+    pub squash: Option<(u64, (usize, usize))>,
     saved: bool,
     history: Vec<(PathBuf, usize)>,
     future: Vec<(PathBuf, usize)>,
@@ -564,8 +585,8 @@ impl Editors {
                 doc.lang = Lang::default();
                 doc.ranges.0 = None;
             }
-            if let Some((doc, _)) = self.intel.saving.take() {
-                self.finish_save(doc);
+            for saving in std::mem::take(&mut self.intel.saving) {
+                self.finish_save(saving);
             }
         }
         self.validate_links(settings.markdown_validate, now, ctx);
@@ -584,8 +605,16 @@ impl Editors {
         if self.intel.wants.len() > 600 {
             self.intel.wants.drain(..300);
         }
-        if let Some((doc, _)) = self.intel.saving.take_if(|saving| now > saving.1) {
-            self.finish_save(doc);
+        for saving in self.intel.saving.iter_mut().filter(|s| s.until > 0.0 && now > s.until) {
+            (saving.until, saving.step) = (0.0, saving.step + 1);
+            ui::notify_info(format!("Saved without {}: the language server did not answer in time.", saving.stage));
+        }
+        let ready: Vec<u64> = self.intel.saving.iter().filter(|s| s.until == 0.0).map(|s| s.doc).collect();
+        for id in ready {
+            self.advance_save(id, settings, ctx);
+        }
+        if !self.intel.saving.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         let caret = |g: usize, tab: &Tab| (g == self.active && tab.sels.len() == 1 && tab.sels[0].is_empty()).then(|| tab.sels[0].head);
         let visible: Vec<(u64, Option<usize>)> =
@@ -862,8 +891,31 @@ impl Editors {
                 if !failed && self.docs.get(&doc).is_some_and(|d| d.buf.version == version) {
                     self.edit_doc(doc, &lsp::edits(&value));
                 }
-                if save && self.intel.saving.take_if(|saving| saving.0 == doc).is_some() {
-                    self.finish_save(doc);
+                if let Some(saving) = self.intel.saving.iter_mut().find(|s| save && s.doc == doc) {
+                    saving.until = 0.0;
+                }
+            }
+            Want::SaveAction { doc, step, version, kind } => {
+                let Some(at) = self.intel.saving.iter().position(|s| s.doc == doc && s.step == step) else { return };
+                self.intel.saving[at].until = 0.0;
+                let Some(path) = self.docs.get(&doc).filter(|d| !failed && d.buf.version == version).and_then(|d| d.buf.path.clone()) else { return };
+                let action = match kind.is_empty() {
+                    true => Some(value),
+                    false => lsp::actions(&value).into_iter().map(|(_, action)| action).find(|action| of_kind(action, &kind)),
+                };
+                let Some(action) = action else { return };
+                let resolves = self.lsp.provider(&path, "codeActionProvider")["resolveProvider"] == true;
+                if !kind.is_empty() && action["edit"].is_null() && resolves
+                    && let Some(request) = self.lsp.request(&path, "codeAction/resolve", action.clone())
+                {
+                    let saving = &mut self.intel.saving[at];
+                    (saving.step, saving.until) = (saving.step + 1, now + 0.75);
+                    self.intel.wants.push((request, Want::SaveAction { doc, step: saving.step, version, kind: String::new() }));
+                    return;
+                }
+                match lsp::workspace_edit(&action["edit"]) {
+                    changes if changes.is_empty() => self.run_action(doc, action),
+                    changes => self.apply_workspace_edit(changes),
                 }
             }
             Want::Linked { doc, version, head } => {
@@ -1125,24 +1177,68 @@ impl Editors {
         }
     }
 
-    fn finish_save(&mut self, id: u64) {
-        if self.save_doc(id, false) {
+    fn finish_save(&mut self, saving: Saving) {
+        self.intel.squash = Some((saving.doc, saving.mark));
+        if self.save_doc(saving.doc, false) {
             self.intel.saved = true;
         }
+        self.intel.squash = None;
     }
 
-    pub(super) fn save_formatted(&mut self, id: u64, settings: &Settings, ctx: &egui::Context) -> bool {
-        let Some(doc) = self.docs.get_mut(&id).filter(|d| settings.of(d.buf.path.as_deref()).format_on_save) else { return false };
-        let settings = settings.of(doc.buf.path.as_deref());
+    pub(super) fn save_participants(&mut self, id: u64, explicit: bool, settings: &Settings, ctx: &egui::Context) -> bool {
+        if self.intel.saving.iter().any(|s| s.doc == id) {
+            return true;
+        }
+        let Some(doc) = self.docs.get_mut(&id).filter(|d| d.content.is_text()) else { return false };
+        let local = settings.of(doc.buf.path.as_deref());
+        let (kinds, format) = (save_kinds(&local.code_actions_on_save, explicit), explicit && local.format_on_save);
+        if kinds.is_empty() && !format {
+            return false;
+        }
         sync(&mut self.lsp, &doc.buf, &mut doc.lang, ctx);
-        let Some(path) = doc.buf.path.clone().filter(|_| doc.lang.attached) else { return false };
-        let options = json!({"tabSize": settings.tab_size, "insertSpaces": settings.insert_spaces});
-        let params = json!({"textDocument": {"uri": lsp::uri(&path)}, "options": options});
-        let Some(request) = self.lsp.request(&path, "textDocument/formatting", params) else { return false };
-        self.intel.wants.push((request, Want::Format { doc: id, version: doc.buf.version, save: true }));
-        self.intel.saving = Some((id, ctx.input(|i| i.time) + 1.5));
-        ctx.request_repaint_after(Duration::from_millis(1600));
+        if !doc.lang.attached || doc.buf.path.is_none() {
+            return false;
+        }
+        let mark = doc.buf.undo_mark();
+        self.intel.saving.push(Saving { doc: id, mark, kinds, format, stage: String::new(), step: 0, until: 0.0 });
+        self.advance_save(id, settings, ctx);
         true
+    }
+
+    fn advance_save(&mut self, id: u64, settings: &Settings, ctx: &egui::Context) {
+        let Some(at) = self.intel.saving.iter().position(|s| s.doc == id) else { return };
+        if let Some(doc) = self.docs.get_mut(&id) {
+            sync(&mut self.lsp, &doc.buf, &mut doc.lang, ctx);
+            let local = settings.of(doc.buf.path.as_deref());
+            let (buf, saving) = (&doc.buf, &mut self.intel.saving[at]);
+            while let Some(path) = buf.path.as_deref().filter(|_| doc.lang.attached) {
+                let document = json!({"uri": lsp::uri(path)});
+                let (method, params, wait) = if !saving.kinds.is_empty() {
+                    saving.stage = saving.kinds.remove(0);
+                    let problems: Vec<Value> = self.lsp.diagnostics(path).iter().map(|d| d.raw.clone()).collect();
+                    let context = json!({"diagnostics": problems, "only": [saving.stage], "triggerKind": 1});
+                    ("textDocument/codeAction", json!({"textDocument": document, "range": lsp::range_json((0, 0), to_lsp(buf, buf.len())), "context": context}), 0.75)
+                } else if std::mem::take(&mut saving.format) {
+                    saving.stage = "formatting".into();
+                    let options = json!({"tabSize": local.tab_size, "insertSpaces": local.insert_spaces});
+                    ("textDocument/formatting", json!({"textDocument": document, "options": options}), 1.5)
+                } else {
+                    break;
+                };
+                let Some(request) = self.lsp.request(path, method, params) else { continue };
+                (saving.step, saving.until) = (saving.step + 1, ctx.input(|i| i.time) + wait);
+                let (doc, version) = (id, buf.version);
+                let want = match method {
+                    "textDocument/formatting" => Want::Format { doc, version, save: true },
+                    _ => Want::SaveAction { doc, step: saving.step, version, kind: saving.stage.clone() },
+                };
+                self.intel.wants.push((request, want));
+                ctx.request_repaint_after(Duration::from_secs_f64(wait + 0.05));
+                return;
+            }
+        }
+        let saving = self.intel.saving.remove(at);
+        self.finish_save(saving);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1213,7 +1309,7 @@ impl Editors {
             cmd,
             GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition | GoToImplementation | FindReferences
                 | ShowCallHierarchy | ShowTypeHierarchy | ShowHover | TriggerSuggest | TriggerParameterHints | RenameSymbol
-                | QuickFix | OrganizeImports | FormatDocument | FormatSelection
+                | QuickFix | OrganizeImports | FixAll | FormatDocument | FormatSelection
         );
         let Some((g, t)) = self.active_tab().filter(|_| known) else { return false };
         let tab = &self.groups[g].tabs[t];
@@ -1262,15 +1358,15 @@ impl Editors {
                 self.intel.rename = Some(Rename { doc: id, pos: head, text: buf.text_of(from, to), focus: true });
                 return true;
             }
-            QuickFix | OrganizeImports => {
-                let organize = *cmd == OrganizeImports;
+            QuickFix | OrganizeImports | FixAll => {
+                let organize = *cmd != QuickFix;
                 let (from, to) = if organize { (0, buf.len()) } else { (sel.start(), sel.end()) };
                 let (start, end) = (to_lsp(buf, from), to_lsp(buf, to));
                 let touching: Vec<Value> =
                     self.lsp.diagnostics(&path).iter().filter(|d| d.start <= end && d.end >= start).map(|d| d.raw.clone()).collect();
                 let mut context = json!({"diagnostics": touching, "triggerKind": 1});
                 if organize {
-                    context["only"] = json!(["source.organizeImports"]);
+                    context["only"] = json!([if *cmd == FixAll { "source.fixAll" } else { "source.organizeImports" }]);
                 }
                 let params = json!({"textDocument": document, "range": lsp::range_json(start, end), "context": context});
                 ("textDocument/codeAction", params, Want::Actions { doc: id, apply: organize })
@@ -2175,6 +2271,65 @@ mod tests {
         assert_eq!(editors.docs[&id].buf.rope.to_string(), "  a;\n");
         editors.exec(&Command::Undo, &settings, &ctx);
         assert_eq!(editors.docs[&id].buf.rope.to_string(), "a;\n");
+    }
+
+    #[test]
+    fn code_actions_on_save_apply_before_the_write_as_one_undo_step() {
+        let dir = std::env::temp_dir().join(format!("halo-onsave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.py");
+        let original = "import b\nimport a\nx = 1\n";
+        let caps = json!({"codeActionProvider": {"resolveProvider": true}});
+        let setup = |when: &str| {
+            std::fs::write(&path, original).unwrap();
+            let ctx = egui::Context::default();
+            let settings = Settings {
+                servers: [("py".to_owned(), "fake".to_owned())].into(),
+                code_actions_on_save: [("source.organizeImports".to_owned(), when.to_owned())].into(),
+                ..Settings::default()
+            };
+            let mut editors = Editors::new();
+            editors.lsp.configure(&settings, None);
+            let pipes = editors.lsp.fake(&path, caps.clone());
+            editors.open(&path);
+            editors.finish_loads();
+            run(&ctx, &mut editors, &settings, vec![], 1.0);
+            let id = editors.groups[0].tabs[0].doc;
+            let d = editors.docs.get_mut(&id).unwrap();
+            d.buf.insert_text(&mut vec![Sel::caret(d.buf.len())], "y = 2\n");
+            editors.exec(&Command::Save, &settings, &ctx);
+            (ctx, settings, editors, pipes, id)
+        };
+        let requests = |out: &std::sync::mpsc::Receiver<String>| -> Vec<Value> {
+            out.try_iter().filter_map(|frame| serde_json::from_str(frame.split("\r\n\r\n").nth(1)?).ok()).filter(|m: &Value| m["method"] == "textDocument/codeAction" && !m["params"]["context"]["only"].is_null()).collect()
+        };
+        let disk = || std::fs::read_to_string(&path).unwrap();
+
+        let (ctx, settings, mut editors, (out, back), id) = setup("explicit");
+        let asked = requests(&out);
+        assert_eq!((asked.len(), asked[0]["params"]["context"]["only"].clone(), disk().as_str()), (1, json!(["source.organizeImports"]), original));
+        let edit = json!({"range": lsp::range_json((0, 0), (2, 0)), "newText": "import a\nimport b\n"});
+        let action = json!({"title": "Organize Imports", "kind": "source.organizeImports.ruff", "edit": {"changes": {lsp::uri(&path): [edit]}}});
+        back.send(json!({"id": asked[0]["id"], "result": [{"title": "Other", "kind": "quickfix"}, action]})).unwrap();
+        run(&ctx, &mut editors, &settings, vec![], 1.1);
+        assert_eq!(disk(), "import a\nimport b\nx = 1\ny = 2\n");
+        editors.exec(&Command::Undo, &settings, &ctx);
+        assert_eq!(editors.docs[&id].buf.rope.to_string(), "import b\nimport a\nx = 1\ny = 2\n");
+
+        let (_, _, editors, (out, _back), _) = setup("never");
+        assert!(requests(&out).is_empty() && editors.intel.saving.is_empty());
+        assert_eq!(disk(), "import b\nimport a\nx = 1\ny = 2\n");
+
+        let (ctx, settings, mut editors, (out, _back), _) = setup("explicit");
+        assert_eq!((requests(&out).len(), disk().as_str()), (1, original));
+        run(&ctx, &mut editors, &settings, vec![], 2.0);
+        assert_eq!(disk(), "import b\nimport a\nx = 1\ny = 2\n");
+        assert!(editors.intel.saving.is_empty());
+
+        assert_eq!(save_kinds(&[("a".into(), "always".into()), ("e".into(), "explicit".into()), ("n".into(), "never".into())].into(), false), ["a"]);
+        assert!(of_kind(&json!({"kind": "source.fixAll.eslint"}), "source.fixAll") && !of_kind(&json!({"kind": "source.fixAllx"}), "source.fixAll"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

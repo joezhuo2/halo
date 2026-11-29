@@ -110,6 +110,7 @@ pub const SETTINGS: &[Meta] = &[
     m("inline_blame", 0, ED, "Inline Blame", "Show the commit beside the caret line.", Kind::Toggle),
     m("local_history", 0, ED, "Local History", "Keep up to 50 saved versions of each file in the Timeline.", Kind::Toggle),
     m("format_on_save", 0, ED, "Format On Save", "Format the file with its language server when it is saved by hand.", Kind::Toggle),
+    m("code_actions_on_save", 0, ED, "Code Actions On Save", "Code action kinds the language server runs before a file is saved, such as source.organizeImports or source.fixAll. explicit runs them when you save by hand, always also on auto save, never turns one off.", Kind::Custom),
     m("format_on_paste", 0, ED, "Format On Paste", "Format pasted text with the language server.", Kind::Toggle),
     m("format_on_type", 0, ED, "Format On Type", "Let the language server reformat the line after you type characters it reacts to, such as a semicolon or a closing brace.", Kind::Toggle),
     m("linked_editing", 0, ED, "Linked Editing", "Rename the matching HTML, XML or JSX tag while you edit a tag name.", Kind::Toggle),
@@ -193,6 +194,8 @@ pub const SETTINGS: &[Meta] = &[
     m("associations", 5, LANG, "File Associations", "Open files with an extension as another language, given by its name or its extension.", Kind::Custom),
     m("lsp", 5, "Language Servers", "Enabled", "Start the language server of a file for diagnostics, completion, hover, navigation, rename and formatting.", Kind::Toggle),
     m("servers", 5, "Language Servers", "Commands", "The command that starts the server for each file extension. It must be on PATH and speak LSP over standard input and output.", Kind::Custom),
+    m("python_default_interpreter", 5, "Python", "Default Interpreter Path", "The Python interpreter used when none is selected with Python: Select Interpreter. ${workspaceFolder} is replaced by the folder.", Kind::Custom),
+    m("python_activate_environment", 5, "Python", "Activate Environment in Terminals", "Start new terminals with the selected virtual or conda environment active.", Kind::Toggle),
     m("inline_values", 5, "Debugging", "Inline Values", "Show variable values beside source lines while debugging is paused.", Kind::Toggle),
     m("debug_adapters", 5, "Debugging", "Debug Adapters", "The command that starts the debug adapter for each launch.json type. {port} makes Halo connect to it over TCP.", Kind::Custom),
 ];
@@ -213,6 +216,7 @@ pub struct SettingsPage {
     new_server: (String, String),
     new_adapter: (String, String),
     new_nesting: (String, String),
+    new_save_action: (String, String),
     new_menu_key: (String, String),
     new_exclude: String,
     menu_location: usize,
@@ -633,6 +637,7 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
         "terminal_font_family" => font_family(ui, &mut s.terminal_font_family, "Editor font", page),
         "rulers" => rulers(ui, s),
         "word_separators" => drop(field(ui, &mut s.word_separators, 320.0, "separators")),
+        "python_default_interpreter" => drop(field(ui, &mut s.python_default_interpreter, 320.0, "python")),
         "colors" => colors(ui, theme, s),
         "theme" | "icon_theme" => {
             let (themes, icon_themes) = page
@@ -668,6 +673,7 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
         "associations" => map_editor(ui, theme, "settings_associations", &mut s.associations, &mut page.new_association, "language"),
         "servers" => map_editor(ui, theme, "settings_servers", &mut s.servers, &mut page.new_server, "command"),
         "debug_adapters" => map_editor(ui, theme, "settings_adapters", &mut s.debug_adapters, &mut page.new_adapter, "command"),
+        "code_actions_on_save" => map_editor(ui, theme, "settings_save_actions", &mut s.code_actions_on_save, &mut page.new_save_action, "explicit, always or never"),
         "file_nesting_patterns" => map_editor(ui, theme, "settings_nesting", &mut s.file_nesting_patterns, &mut page.new_nesting, "child patterns"),
         _ => {}
     }
