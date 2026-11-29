@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use syntect::highlighting::{
     Color, HighlightState, Highlighter as SynHighlighter, RangedHighlightIterator, ScopeSelectors, StyleModifier,
     Theme as SynTheme, ThemeItem, ThemeSettings,
 };
-use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{ParseState, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet};
 
 const STEP: usize = 64;
 const MAX_LINE: usize = 2000;
@@ -27,14 +28,141 @@ pub struct Highlighter {
     key: Option<Key>,
 }
 
-type Key = ([Color32; 11], usize);
+type Key = ([Color32; 15], usize, u8);
+
+pub const TODO_TAGS: [&str; 5] = ["TODO", "FIXME", "HACK", "XXX", "BUG"];
+pub const KEYWORD: u8 = 254;
+pub const STRUCK: u8 = 253;
+static COMMENTS: AtomicU8 = AtomicU8::new(3);
+
+pub fn comments(todo: bool, better: bool) {
+    COMMENTS.store(u8::from(todo) | u8::from(better) << 1, Ordering::Relaxed);
+}
 
 fn key(theme: &Theme) -> Key {
     let s = &theme.syntax;
     (
-        [theme.text, s.comment, s.string, s.number, s.constant, s.keyword, s.function, s.type_name, s.punctuation, theme.added, theme.deleted],
+        [
+            theme.text, s.comment, s.string, s.number, s.constant, s.keyword, s.function, s.type_name, s.punctuation, theme.added, theme.deleted, theme.error,
+            theme.warning, theme.accent, theme.text_dim,
+        ],
         theme.tokens.id,
+        COMMENTS.load(Ordering::Relaxed),
     )
+}
+
+fn styled(c: Color32, style: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(c.r(), c.g(), c.b(), style)
+}
+
+fn comment_spans(text: &str, mut stack: ScopeStack, ops: &[(usize, ScopeStackOp)]) -> Vec<(usize, usize, usize)> {
+    static SELECTORS: OnceLock<(ScopeSelectors, ScopeSelectors)> = OnceLock::new();
+    let (comment, marker) = SELECTORS.get_or_init(|| {
+        (ScopeSelectors::from_str("comment").unwrap_or_default(), ScopeSelectors::from_str("punctuation.definition.comment").unwrap_or_default())
+    });
+    let mut out: Vec<(usize, usize, usize)> = vec![];
+    let mut add = |from: usize, to: usize, stack: &ScopeStack| {
+        if from >= to || comment.does_match(stack.as_slice()).is_none() {
+            return;
+        }
+        let mark = marker.does_match(stack.as_slice()).is_some();
+        match out.last_mut() {
+            Some(last) if last.2 == from => {
+                if mark && last.1 == from {
+                    last.1 = to;
+                }
+                last.2 = to;
+            }
+            _ => out.push((from, if mark { to } else { from }, to)),
+        }
+    };
+    let mut at = 0;
+    for (pos, op) in ops {
+        add(at, *pos, &stack);
+        let _ = stack.apply(op);
+        at = *pos;
+    }
+    add(at, text.len(), &stack);
+    out
+}
+
+fn tag_at(text: &str, at: usize, tags: &[&str]) -> Option<usize> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    if text[..at].chars().next_back().is_some_and(word) {
+        return None;
+    }
+    let tag = tags.iter().find(|t| text[at..].starts_with(**t) && !text[at + t.len()..].starts_with(word))?;
+    let mut end = at + tag.len();
+    if let Some(close) = text[end..].strip_prefix('(').and_then(|rest| rest.find([')', '\n']).filter(|i| rest.as_bytes()[*i] == b')')) {
+        end += close + 2;
+    }
+    Some(end + usize::from(text[end..].starts_with(':')))
+}
+
+fn decorate(text: &str, spans: Vec<(usize, Color32)>, comments: &[(usize, usize, usize)], theme: &Theme, flags: u8) -> Vec<(usize, Color32)> {
+    let mut paint: Vec<(usize, usize, Color32)> = vec![];
+    for &(start, body, end) in comments {
+        let end = start + text[start..end].trim_end().len();
+        if end <= body {
+            continue;
+        }
+        let mut t = body + text[body..end].len() - text[body..end].trim_start().len();
+        if body == start && text[t..end].starts_with('*') && text[t + 1..end].starts_with(char::is_whitespace) {
+            t += 1 + text[t + 1..end].len() - text[t + 1..end].trim_start().len();
+        }
+        if text[start..end].starts_with("////") {
+            t = start + 2;
+        }
+        if flags & 2 != 0 && t < end {
+            let rest = &text[t..end];
+            let line = if rest.starts_with("//") {
+                Some(styled(theme.text_dim, STRUCK))
+            } else if rest.starts_with('!') {
+                Some(theme.error)
+            } else if rest.starts_with('?') {
+                Some(theme.accent)
+            } else if rest.starts_with('*') {
+                Some(theme.added)
+            } else {
+                tag_at(text, t, &["TODO", "FIXME"]).map(|_| theme.warning)
+            };
+            paint.extend(line.map(|c| (t, end, c)));
+        }
+        if flags & 1 != 0 {
+            let tags = [TODO_TAGS.as_slice(), &["NOTE"]].concat();
+            let mut at = start;
+            while let Some(found) = text.get(at..end).and_then(|rest| rest.find(|c: char| c.is_ascii_uppercase())).map(|i| at + i) {
+                match tag_at(text, found, &tags) {
+                    Some(stop) => {
+                        let c = match &text[found..found + 3] {
+                            "FIX" | "BUG" => theme.error,
+                            "NOT" => theme.accent,
+                            _ => theme.warning,
+                        };
+                        paint.push((found, stop.min(end), styled(c, KEYWORD)));
+                        at = stop;
+                    }
+                    None => at = found + text[found..].find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len() - found),
+                }
+            }
+        }
+    }
+    if paint.is_empty() {
+        return spans;
+    }
+    let mut colors: Vec<Color32> = spans.iter().flat_map(|&(len, c)| std::iter::repeat_n(c, len)).collect();
+    colors.resize(text.len(), theme.text);
+    for (from, to, c) in paint {
+        colors[from..to].fill(c);
+    }
+    let mut out: Vec<(usize, Color32)> = vec![];
+    for c in colors {
+        match out.last_mut() {
+            Some(last) if last.1 == c => last.0 += 1,
+            _ => out.push((1, c)),
+        }
+    }
+    out
 }
 
 pub fn languages() -> &'static [(String, String)] {
@@ -241,6 +369,8 @@ impl Highlighter {
             if slice.len_bytes() <= MAX_LINE {
                 let text: std::borrow::Cow<str> = slice.into();
                 let ops = parse.parse_line(&text, set).unwrap_or_default();
+                let flags = self.key.map_or(0, |k| k.2);
+                let comments = if flags != 0 { comment_spans(&text, state.path.clone(), &ops) } else { vec![] };
                 for (style, _, range) in RangedHighlightIterator::new(&mut state, &ops, &text, &highlighter) {
                     let c = style.foreground;
                     let c = Color32::from_rgb(c.r, c.g, c.b);
@@ -248,6 +378,9 @@ impl Highlighter {
                         Some(last) if last.1 == c => last.0 += range.len(),
                         _ => spans.push((range.len(), c)),
                     }
+                }
+                if !comments.is_empty() {
+                    spans = decorate(&text, spans, &comments, theme, flags);
                 }
             }
             if line >= lines.start {
@@ -272,6 +405,45 @@ mod tests {
         for name in ["README.md", "no-extension", "", "dir/"] {
             prime(Path::new(name));
         }
+    }
+
+    fn painted(name: &str, text: &str) -> Vec<Vec<(String, Color32)>> {
+        let rope = Rope::from_str(text);
+        let mut h = Highlighter::new(Some(Path::new(name)), &rope);
+        assert!(h.ensure(&rope, 0..rope.len_lines(), &Theme::dark(), Duration::MAX));
+        (0..rope.len_lines().saturating_sub(1))
+            .map(|line| {
+                let (text, mut at) = (rope.line(line).to_string(), 0);
+                let mut cut = |&(len, c): &(usize, Color32)| {
+                    at += len;
+                    (text[at - len..at].trim().to_owned(), c)
+                };
+                h.get(line).unwrap().iter().map(&mut cut).collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn colors_comment_tags_and_better_comments_only_inside_comments() {
+        let t = Theme::dark();
+        let has = |line: &[(String, Color32)], text: &str, c: Color32| line.iter().any(|s| s.0 == text && s.1 == c);
+        let rs = painted("a.rs", "let a = 1; // TODO(joe): fix\n// ! alert here\n// ? why\n// * look\n//// old code\nlet TODO = \"TODO\"; // TODOS later\n/* FIXME: one\n * ! two\n */\n");
+        assert!(has(&rs[0], "TODO(joe):", styled(t.warning, KEYWORD)), "{:?}", rs[0]);
+        assert!(has(&rs[1], "! alert here", t.error), "{:?}", rs[1]);
+        assert!(has(&rs[2], "? why", t.accent));
+        assert!(has(&rs[3], "* look", t.added));
+        assert!(has(&rs[4], "// old code", styled(t.text_dim, STRUCK)), "{:?}", rs[4]);
+        assert!(rs[5].iter().all(|s| s.1.a() == 255), "{:?}", rs[5]);
+        assert!(has(&rs[6], "FIXME:", styled(t.error, KEYWORD)), "{:?}", rs[6]);
+        assert!(has(&rs[7], "! two", t.error), "{:?}", rs[7]);
+        let py = painted("a.py", "x = 'NOTE' # NOTE: keep\n# ! careful\n");
+        assert!(has(&py[0], "NOTE:", styled(t.accent, KEYWORD)), "{:?}", py[0]);
+        assert!(!has(&py[0], "NOTE", styled(t.accent, KEYWORD)));
+        assert!(has(&py[1], "! careful", t.error), "{:?}", py[1]);
+        comments(false, false);
+        let plain = painted("a.rs", "// TODO: x\n// ! y\n");
+        comments(true, true);
+        assert!(plain.iter().flatten().all(|s| s.1 == t.syntax.comment), "{plain:?}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::buffer::{After, Document, Kind, Sel, is_word};
 use super::load::Place;
-use super::{Editors, Tab, decor, linked, links, notice, snippet};
+use super::{Editors, Tab, decor, image_hover, linked, links, notice, path_complete, snippet};
 use crate::command::Command;
 use crate::lsp::{self, Completion, FoldRange, Hint, Location, Lsp, Pos, Signature, Symbol};
 use crate::settings::Settings;
@@ -293,6 +293,28 @@ fn md_suggest(suggest: &mut Option<Suggest>, root: Option<&Path>, id: u64, buf: 
     true
 }
 
+#[allow(clippy::too_many_arguments)]
+fn path_suggest(suggest: &mut Option<Suggest>, config: &Settings, root: Option<&Path>, id: u64, buf: &Document, head: usize, typed: Option<char>) -> bool {
+    if !config.path_completion || buf.large {
+        return false;
+    }
+    let start = buf.line_start(buf.line_of(head));
+    let before = buf.text_of(start, head);
+    let ext = buf.path.as_deref().and_then(Path::extension).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let Some(found) = path_complete::context(&before, &ext) else { return false };
+    let at = start + before[..found.start].chars().count();
+    if typed.is_none() || !suggest.as_ref().is_some_and(|p| p.doc == id && p.start == at) {
+        let dir = path_complete::resolve(&found.dir, buf.path.as_deref().and_then(Path::parent), root, config.path_completion_absolute);
+        let items = dir.map(|dir| path_complete::items(&dir, &found, root, &config.files_exclude)).unwrap_or_default();
+        *suggest = (!items.is_empty()).then(|| Suggest { doc: id, start: at, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: true, reveal: true });
+    }
+    path_popup(suggest, id)
+}
+
+fn path_popup(suggest: &Option<Suggest>, id: u64) -> bool {
+    suggest.as_ref().is_some_and(|p| p.doc == id && p.items.first().is_some_and(|i| matches!(i.kind, 17 | 19) && i.sort.starts_with('\u{1}')))
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
@@ -442,6 +464,7 @@ pub(super) struct Hover {
     pinned: bool,
     blocks: Vec<(u8, String)>,
     drawn: usize,
+    image: Option<image_hover::Source>,
 }
 
 struct PeekFile {
@@ -531,6 +554,7 @@ pub(super) struct Intel {
     pub unit: String,
     pub picker: Option<decor::Picker>,
     pub pick_caret: bool,
+    previews: image_hover::Previews,
 }
 
 impl Intel {
@@ -590,6 +614,7 @@ impl Editors {
             }
         }
         self.validate_links(settings.markdown_validate, now, ctx);
+        super::highlight::comments(settings.todo_highlight, settings.better_comments);
         for doc in self.docs.values_mut() {
             sync(&mut self.lsp, &doc.buf, &mut doc.lang, ctx);
         }
@@ -840,8 +865,12 @@ impl Editors {
                 if let Some(d) = self.docs.get(&doc).filter(|_| !dot) {
                     items.extend(local_items(&d.buf, items.is_empty()));
                 }
+                let paths = path_popup(&self.intel.suggest, doc);
+                if let Some(popup) = self.intel.suggest.as_mut().filter(|p| paths && p.start == start) {
+                    items.splice(0..0, std::mem::take(&mut popup.items));
+                }
                 let single = self.active_tab().map(|(g, t)| &self.groups[g].tabs[t]).is_some_and(|tab| tab.doc == doc && tab.sels.len() == 1 && tab.snippet.is_none());
-                if single && !items.is_empty() {
+                if single && !items.is_empty() && !(paths && path_popup(&self.intel.suggest, doc)) {
                     self.intel.suggest = Some(Suggest { doc, start, items, shown: vec![], selected: 0, prefix: None, incomplete, dot, reveal: true });
                 }
             }
@@ -1320,6 +1349,9 @@ impl Editors {
         if *cmd == TriggerSuggest && !doc.lang.attached && md_suggest(&mut self.intel.suggest, self.root.as_deref(), id, buf, sel.head, None) {
             return true;
         }
+        if *cmd == TriggerSuggest && !doc.lang.attached && path_suggest(&mut self.intel.suggest, &self.config, self.root.as_deref(), id, buf, sel.head, None) {
+            return true;
+        }
         let Some(path) = buf.path.clone().filter(|_| doc.lang.attached) else {
             self.banner = notice("No language server is running for this file. Servers are listed under Languages in Settings.".into());
             return true;
@@ -1350,7 +1382,7 @@ impl Editors {
             ShowHover => {
                 let word = buf.word_at(head);
                 let blocks = problem_blocks(&self.lsp, &path, to_lsp(buf, word.0), to_lsp(buf, word.1));
-                self.intel.hover = Some(Hover { group: g, doc: id, word, since: 0.0, asked: true, pinned: true, blocks, drawn: 0 });
+                self.intel.hover = Some(Hover { group: g, doc: id, word, since: 0.0, asked: true, pinned: true, blocks, drawn: 0, image: None });
                 ("textDocument/hover", here, Want::Hover { doc: id, word })
             }
             RenameSymbol => {
@@ -1396,6 +1428,10 @@ impl Editors {
         if !lang.attached && md_suggest(&mut self.intel.suggest, self.root.as_deref(), id, buf, head, Some(c)) {
             return;
         }
+        let pathy = path_suggest(&mut self.intel.suggest, &self.config, self.root.as_deref(), id, buf, head, Some(c));
+        if pathy && !lang.attached {
+            return;
+        }
         let Some(path) = buf.path.clone().filter(|_| lang.attached) else {
             let start = buf.word_at(head).0.min(head);
             if !is_word(c) || prose || tab.snippet.is_some() {
@@ -1418,7 +1454,7 @@ impl Editors {
                 if let Some(request) = self.lsp.request(&path, "textDocument/completion", params) {
                     self.intel.wants.push((request, Want::Completion { doc: id, start, dot: !word }));
                 }
-                if !word {
+                if !word && !pathy {
                     self.intel.suggest = None;
                 }
             }
@@ -1514,8 +1550,8 @@ impl Editors {
                 tab.snippet = snippet::Session::begin(buf, &mut tab.sels, start, stops);
             }
             tab.reveal = Some(tab.sels[0].head);
-            if item.kind == 19 && item.text.ends_with('/') {
-                md_suggest(&mut self.intel.suggest, self.root.as_deref(), popup.doc, buf, tab.sels[0].head, None);
+            if item.kind == 19 && item.text.ends_with(['/', '\\']) && !md_suggest(&mut self.intel.suggest, self.root.as_deref(), popup.doc, buf, tab.sels[0].head, None) {
+                path_suggest(&mut self.intel.suggest, &self.config, self.root.as_deref(), popup.doc, buf, tab.sels[0].head, None);
             }
         }
     }
@@ -1531,13 +1567,18 @@ impl Editors {
             Some((true, word, pinned)) if Some(word) == over || on_popup || (pinned && over.is_none()) => {}
             None if over.is_none() => return,
             _ => {
-                self.intel.hover = over.map(|word| Hover { group: g, doc: id, word, since: now, asked: false, pinned: false, blocks: vec![], drawn: 0 });
+                self.intel.hover = over.map(|word| Hover { group: g, doc: id, word, since: now, asked: false, pinned: false, blocks: vec![], drawn: 0, image: None });
                 self.intel.hover_rect = None;
                 ctx.request_repaint_after(Duration::from_millis(450));
             }
         }
         let Some(hover) = self.intel.hover.as_mut().filter(|h| (h.group, h.doc) == (g, id) && !h.asked && now - h.since >= 0.4) else { return };
         hover.asked = true;
+        if self.config.image_preview_hover {
+            let line = buf.line_of(hover.word.0);
+            let dir = buf.path.as_deref().and_then(Path::parent);
+            hover.image = image_hover::target(&buf.line_text(line), hover.word.0 - buf.line_start(line), dir, self.root.as_deref());
+        }
         let Some(path) = buf.path.clone() else { return };
         let (start, end) = (to_lsp(buf, hover.word.0), to_lsp(buf, hover.word.1));
         hover.blocks = problem_blocks(&self.lsp, &path, start, end);
@@ -1553,13 +1594,15 @@ impl Editors {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn hover_ui(&mut self, ctx: &egui::Context, theme: &Theme, font: &FontId, g: usize, id: u64, at: Option<Pos2>, line_h: f32, masked: Option<&str>) {
-        let Some(hover) = self.intel.hover.as_mut().filter(|h| (h.group, h.doc) == (g, id) && !h.blocks.is_empty()) else { return };
+        let Some(hover) = self.intel.hover.as_mut().filter(|h| (h.group, h.doc) == (g, id) && (!h.blocks.is_empty() || h.image.is_some())) else { return };
         let Some(at) = at else { return };
         let (pivot, pos) = match at.y > ctx.content_rect().center().y {
             true => (Align2::LEFT_BOTTOM, at - vec2(0.0, 2.0)),
             false => (Align2::LEFT_TOP, at + vec2(0.0, line_h + 2.0)),
         };
-        let changed = std::mem::replace(&mut hover.drawn, hover.blocks.len()) != hover.blocks.len();
+        let previews = &mut self.intel.previews;
+        let drawn = hover.blocks.len() * 2 + usize::from(hover.image.as_ref().is_some_and(|image| previews.ready(image)));
+        let changed = std::mem::replace(&mut hover.drawn, drawn) != drawn;
         if changed {
             ctx.request_discard("hover content changed");
         }
@@ -1567,6 +1610,12 @@ impl Editors {
         let area = Area::new(Id::new("hover_info")).order(Order::Foreground).pivot(pivot).fixed_pos(pos).sizing_pass(changed).show(ctx, |ui| {
             popup_frame(theme).inner_margin(8.0).show(ui, |ui| {
                 ui.set_max_width(580.0);
+                if let Some(image) = &hover.image {
+                    previews.ui(ui, theme, image);
+                }
+                if hover.blocks.is_empty() {
+                    return;
+                }
                 ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                     if let Some(text) = masked {
                         ui.add(egui::Label::new(RichText::new(text).font(font.clone()).color(theme.text)).wrap());
@@ -1945,6 +1994,44 @@ mod tests {
         let body: String = (0..60).map(|i| format!("int unused_variable_{i} = 1;\n")).collect();
         run(ctx, &mut editors, settings, vec![Event::Paste(body)], 1.0);
         editors
+    }
+
+    #[test]
+    fn hovering_an_image_path_shows_the_decoded_picture() {
+        let dir = std::env::temp_dir().join(format!("halo-hover-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::from_pixel(7, 4, image::Rgba([0, 90, 200, 255])).save(dir.join("pic.png")).unwrap();
+        let (ctx, settings) = (egui::Context::default(), Settings::default());
+        let mut editors = Editors::new();
+        editors.root = Some(dir.clone());
+        editors.exec(&Command::NewFile, &settings, &ctx);
+        run(&ctx, &mut editors, &settings, vec![], 1.0);
+        run(&ctx, &mut editors, &settings, vec![], 1.0);
+        run(&ctx, &mut editors, &settings, vec![Event::Paste("![a](pic.png) pic.png pic.png pic.png pic.png pic.png\n".repeat(40))], 1.0);
+        let mut t = 2.0;
+        let mut size = None;
+        for x in (100..400).step_by(7) {
+            run(&ctx, &mut editors, &settings, vec![Event::PointerMoved(pos2(x as f32, 120.0))], t);
+            for _ in 0..200 {
+                t += 0.05;
+                run(&ctx, &mut editors, &settings, vec![], t);
+                let image = editors.intel.hover.as_ref().and_then(|h| h.image.clone());
+                if let Some(found) = image.as_ref().and_then(|image| editors.intel.previews.size(image)) {
+                    size = Some(found);
+                    break;
+                }
+                if editors.intel.hover.as_ref().is_none_or(|h| h.asked) && image.is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if size.is_some() {
+                break;
+            }
+        }
+        assert_eq!(size, Some([7, 4]));
+        assert!(editors.intel.hover_rect.is_some_and(|r| r.width() >= 7.0));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
