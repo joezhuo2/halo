@@ -6,6 +6,33 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-11-29
+
+### Added
+
+- Editor tabs have Close to the Right, Close Saved, Keep Open, Copy Relative
+  Path and Reveal in Explorer in their right-click menu, with matching
+  commands: Close Saved is `Ctrl+K U`, Copy Path of the active file is
+  `Shift+Alt+C` and Copy Relative Path is `Ctrl+K Ctrl+Shift+C` (#38).
+- The Explorer's right-click menu has Find in Folder... (`Shift+Alt+F`),
+  which opens Search limited to that folder, and Open in Integrated Terminal.
+  Reveal Active File in Explorer selects the open file in the tree (#39).
+- Quick Open has new prefixes: `edt` (open editors), `term` (terminals),
+  `task` (run a task), `debug` (start a launch configuration), `view` (show a
+  view) and `?` (lists every prefix) (#40).
+- Commands you ran recently come first in the command palette and are
+  remembered after a restart (#40).
+
+### Fixed
+
+- Each folder remembers its open editors, pinned and preview tabs, splits and
+  expanded Explorer folders whichever way you open it again, including in a
+  second window. Two windows on different folders no longer overwrite each
+  other's saved state (#22).
+- Opening a folder from the taskbar jump list or the command line no longer
+  shows the Welcome page first and then loads the folder's grammars on the
+  interface thread: they load in the background, as on a normal start (#21).
+
 ## [0.2.2] - 2026-11-27
 
 ### Added

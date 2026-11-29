@@ -164,7 +164,9 @@ language you want diagnostics and completion in. Each is optional.
   The tab follows the pointer and the others slide apart to show where it
   lands. Right-click a tab to pin it; pinned tabs stay on the left, are
   skipped by Close Others, Close All and `Ctrl+W`, and come back after a
-  restart. A newly opened file is a preview with
+  restart. The tab menu also has Close to the Right, Close Saved
+  (`Ctrl+K U`), Keep Open, Copy Path (`Shift+Alt+C`), Copy Relative Path
+  and Reveal in Explorer. A newly opened file is a preview with
   an italic title, and the next file you open takes its tab until you edit it
   or double-click the tab. With the Wrap Tabs setting
   (`workbench.editor.wrapTabs`) on, tabs that do not fit wrap onto more
@@ -217,9 +219,10 @@ language you want diagnostics and completion in. Each is optional.
 - **Editor group zoom:** `Ctrl+K Ctrl+=` and `Ctrl+K Ctrl+-` make the text of
   the active editor group larger or smaller without zooming the window;
   View: Reset Editor Group Zoom goes back.
-- Reopening a folder restores its tabs, active file, split layout and Explorer
-  tree, even after you work in another folder. Unsaved edits stay open when
-  you switch folders.
+- Reopening a folder restores its tabs, pinned and preview tabs, active file,
+  split layout and Explorer tree, even after you work in another folder or
+  open it in a second window. Unsaved edits stay open when you switch
+  folders.
 - **Named layouts:** Layouts: Save Open Editors As... keeps the open tabs
   and splits under a name, Layouts: Switch... brings them back and
   Layouts: Delete... forgets one. They are saved per folder; files with
@@ -342,6 +345,9 @@ Each of these can be switched off under **Settings > Text Editor**.
 - New file, new folder, rename, delete to the Recycle Bin, copy path and
   reveal in the file manager, from the right-click menu. Where there is no
   Recycle Bin (WSL folders), Halo asks before deleting permanently.
+- **Find in Folder...** (`Shift+Alt+F`) opens Search limited to that folder,
+  and **Open in Integrated Terminal** starts a terminal there. Reveal Active
+  File in Explorer selects the open file in the tree.
 - `Escape` in the editor, when it has nothing else to close, moves focus to
   the current file in the Explorer, so `Delete`, `Backspace`, `F2` and the
   arrow keys act on the file.
@@ -474,11 +480,17 @@ what it searches:
 | Prefix | Searches |
 | --- | --- |
 | none | Files in the open folder |
-| `>` | Commands |
+| `>` | Commands, recently used first |
 | `%` | Text in files |
 | `@` | Symbols in the current file |
 | `#` | Symbols in the workspace, from the language servers |
 | `:` | A line number |
+| `edt ` | Open editors, most recently used first (`edt active ` for the active group) |
+| `term ` | Open terminals, or a new one |
+| `task ` | Tasks to run |
+| `debug ` | Launch configurations to start debugging |
+| `view ` | Views to show |
+| `?` | Lists every prefix |
 
 ### Run, debug and test
 
