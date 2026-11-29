@@ -569,6 +569,7 @@ impl Editors {
             }
         }
         self.validate_links(settings.markdown_validate, now, ctx);
+        super::highlight::comments(settings.todo_highlight, settings.better_comments);
         for doc in self.docs.values_mut() {
             sync(&mut self.lsp, &doc.buf, &mut doc.lang, ctx);
         }

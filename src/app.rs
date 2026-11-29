@@ -740,7 +740,7 @@ impl Halo {
             },
             ShowTodos => {
                 self.reveal(View::Search);
-                self.find.search_for(crate::find::Query { text: r"(?:TODO|FIXME|HACK|XXX|BUG)".into(), case: true, regex: true, ..Default::default() });
+                self.find.search_for(crate::find::Query { text: format!(r"\b(?:{})\b", crate::editor::TODO_TAGS.join("|")), case: true, regex: true, ..Default::default() });
             }
             SetWindowColor => {
                 let colors = crate::titlebar::WINDOW_COLORS.iter().map(|(hex, name)| (name.to_string(), hex.to_string(), SetWindowColorTo(hex.to_string())));

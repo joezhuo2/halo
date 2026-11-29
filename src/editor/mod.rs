@@ -71,7 +71,7 @@ pub fn configure(settings: &Settings) {
 
 pub use buffer::{Encoding, Pattern};
 pub use snippet::{path as snippets_path, reload as reload_snippets, write_sample as write_sample_snippets};
-pub use highlight::{languages, prime, warm};
+pub use highlight::{TODO_TAGS, languages, prime, warm};
 pub(crate) use intel::list_popup;
 
 const TAB_H: f32 = 34.0;
@@ -530,7 +530,13 @@ fn job(
             Some(found) if found.0 <= from => found.2,
             _ => base.get(b).map_or(color, |span| span.1),
         };
-        job.append(&text[from..to], 0.0, TextFormat::simple(font.clone(), shade));
+        let solid = Color32::from_rgb(shade.r(), shade.g(), shade.b());
+        let look = match shade.a() {
+            highlight::KEYWORD => TextFormat { background: ui::with_alpha(solid, 0.18), ..TextFormat::simple(font.clone(), solid) },
+            highlight::STRUCK => TextFormat { strikethrough: Stroke::new(1.0, solid), ..TextFormat::simple(font.clone(), solid) },
+            _ => TextFormat::simple(font.clone(), shade),
+        };
+        job.append(&text[from..to], 0.0, look);
     }
     for insert in &inserts[i..] {
         job.append(insert.1, 0.0, format(insert.1));
