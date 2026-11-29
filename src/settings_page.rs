@@ -108,6 +108,7 @@ pub const SETTINGS: &[Meta] = &[
     m("inline_blame", 0, ED, "Inline Blame", "Show the commit beside the caret line.", Kind::Toggle),
     m("local_history", 0, ED, "Local History", "Keep up to 50 saved versions of each file in the Timeline.", Kind::Toggle),
     m("format_on_save", 0, ED, "Format On Save", "Format the file with its language server when it is saved by hand.", Kind::Toggle),
+    m("code_actions_on_save", 0, ED, "Code Actions On Save", "Code action kinds the language server runs before a file is saved, such as source.organizeImports or source.fixAll. explicit runs them when you save by hand, always also on auto save, never turns one off.", Kind::Custom),
     m("format_on_paste", 0, ED, "Format On Paste", "Format pasted text with the language server.", Kind::Toggle),
     m("format_on_type", 0, ED, "Format On Type", "Let the language server reformat the line after you type characters it reacts to, such as a semicolon or a closing brace.", Kind::Toggle),
     m("linked_editing", 0, ED, "Linked Editing", "Rename the matching HTML, XML or JSX tag while you edit a tag name.", Kind::Toggle),
@@ -211,6 +212,7 @@ pub struct SettingsPage {
     new_server: (String, String),
     new_adapter: (String, String),
     new_nesting: (String, String),
+    new_save_action: (String, String),
     new_menu_key: (String, String),
     new_exclude: String,
     menu_location: usize,
@@ -666,6 +668,7 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
         "associations" => map_editor(ui, theme, "settings_associations", &mut s.associations, &mut page.new_association, "language"),
         "servers" => map_editor(ui, theme, "settings_servers", &mut s.servers, &mut page.new_server, "command"),
         "debug_adapters" => map_editor(ui, theme, "settings_adapters", &mut s.debug_adapters, &mut page.new_adapter, "command"),
+        "code_actions_on_save" => map_editor(ui, theme, "settings_save_actions", &mut s.code_actions_on_save, &mut page.new_save_action, "explicit, always or never"),
         "file_nesting_patterns" => map_editor(ui, theme, "settings_nesting", &mut s.file_nesting_patterns, &mut page.new_nesting, "child patterns"),
         _ => {}
     }

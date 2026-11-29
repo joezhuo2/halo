@@ -314,6 +314,7 @@ pub enum Command {
     RenameSymbol,
     QuickFix,
     OrganizeImports,
+    FixAll,
     FormatDocument,
     FormatSelection,
     InlineChat,
@@ -818,7 +819,7 @@ pub fn all() -> Vec<Command> {
         UnmarkStyle(Mark::One), UnmarkStyle(Mark::Two), UnmarkStyle(Mark::Three), UnmarkStyle(Mark::Four), UnmarkStyle(Mark::Five), UnmarkAtCursor, UnmarkAll,
         SortLinesAscending, SortLinesDescending, RemoveDuplicateLines, ReverseLines, TransformToUppercase, TransformToLowercase,
         TransformToTitlecase, TransformToSnakecase, TransformToCamelcase, TransformToKebabcase,
-        RenameSymbol, QuickFix, OrganizeImports, FormatDocument, FormatSelection, InlineChat, DeleteWordPartLeft, DeleteWordPartRight,
+        RenameSymbol, QuickFix, OrganizeImports, FixAll, FormatDocument, FormatSelection, InlineChat, DeleteWordPartLeft, DeleteWordPartRight,
         SelectAll, AddCursorAbove, AddCursorBelow, AddCursorsToLineEnds, SelectNextOccurrence, MoveSelectionToNextFindMatch, SelectAllOccurrences, ExpandSelection, ShrinkSelection,
         CursorWordPartLeftSelect, CursorWordPartRightSelect,
         SelectToBracket, CursorUndo, ToggleColumnSelection, CursorColumnSelectLeft, CursorColumnSelectRight, CursorColumnSelectUp,
@@ -1050,7 +1051,7 @@ impl Command {
             | MoveLineDown | CopyLineUp | CopyLineDown | DeleteLine | JoinLines | InsertLineAbove | InsertLineBelow | Fold
             | Unfold | FoldAll | UnfoldAll | FoldLevel(_) | FoldRecursively | UnfoldRecursively | FoldAllBlockComments
             | PasteFromHistory | PasteText(_) | ToggleMacroRecording | PlayMacro
-            | RenameSymbol | QuickFix | OrganizeImports | FormatDocument | FormatSelection
+            | RenameSymbol | QuickFix | OrganizeImports | FixAll | FormatDocument | FormatSelection
             | MarkStyle(_) | UnmarkStyle(_) | UnmarkAll | UnmarkAtCursor | InlineChat
             | SortLinesAscending | SortLinesDescending | RemoveDuplicateLines | ReverseLines | TransformToUppercase | TransformToLowercase
             | TransformToTitlecase | TransformToSnakecase | TransformToCamelcase | TransformToKebabcase | DeleteWordPartLeft | DeleteWordPartRight => "Edit",
@@ -1404,6 +1405,7 @@ impl Command {
             RenameSymbol => "Rename Symbol",
             QuickFix => "Quick Fix...",
             OrganizeImports => "Organize Imports",
+            FixAll => "Fix All",
             FormatDocument => "Format Document",
             FormatSelection => "Format Selection",
             InlineChat => "Inline Chat: Start",

@@ -1118,6 +1118,9 @@ impl Editors {
         let mut none = vec![];
         let sels = self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id).map_or(&mut none, |tab| &mut tab.sels);
         doc.buf.tidy(sels, trim, newline, final_newlines);
+        if let Some((_, mark)) = self.intel.squash.filter(|s| s.0 == id) {
+            doc.buf.squash(mark);
+        }
         match doc.buf.save() {
             Ok(bytes) => {
                 doc.blame.refresh();
@@ -1134,6 +1137,18 @@ impl Editors {
             Err(error) => {
                 self.banner = Some((error, None));
                 false
+            }
+        }
+    }
+
+    fn dirty_saved(&self) -> Vec<u64> {
+        self.docs.iter().filter(|(_, d)| d.dirty() && d.buf.path.is_some()).map(|(id, _)| *id).collect()
+    }
+
+    pub fn auto_save(&mut self, settings: &Settings, ctx: &egui::Context) {
+        for id in self.dirty_saved() {
+            if !self.save_participants(id, false, settings, ctx) {
+                self.save_doc(id, false);
             }
         }
     }
@@ -1179,8 +1194,7 @@ impl Editors {
                 return true;
             }
             SaveAll => {
-                let ids: Vec<u64> = self.docs.iter().filter(|(_, d)| d.dirty() && d.buf.path.is_some()).map(|(id, _)| *id).collect();
-                for id in ids {
+                for id in self.dirty_saved() {
                     self.save_doc(id, false);
                 }
                 return true;
@@ -1246,7 +1260,7 @@ impl Editors {
             Save if !self.docs.get(&doc_id).is_some_and(|d| d.content.is_text()) => {}
             Save => {
                 self.groups[g].tabs[t].preview = false;
-                if !self.save_formatted(doc_id, settings, ctx) {
+                if !self.save_participants(doc_id, true, settings, ctx) {
                     self.save_doc(doc_id, false);
                 }
             }

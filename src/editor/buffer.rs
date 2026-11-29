@@ -760,6 +760,23 @@ impl Document {
         self.cur = self.nodes.len() - 1;
     }
 
+    pub fn undo_mark(&self) -> (usize, usize) {
+        (self.cur, self.nodes.len())
+    }
+
+    pub fn squash(&mut self, (base, len): (usize, usize)) {
+        let chain = self.cur + 1 == self.nodes.len() && self.nodes.len() > len + 1 && self.nodes[len].parent == base && (len + 1..self.nodes.len()).all(|i| self.nodes[i].parent == i - 1);
+        if !chain {
+            return;
+        }
+        for node in self.nodes.drain(len + 1..).collect::<Vec<_>>() {
+            let first = &mut self.nodes[len].t;
+            first.changes.extend(node.t.changes);
+            (first.after, first.to) = (node.t.after, node.t.to);
+        }
+        (self.nodes[len].next, self.cur) = (None, len);
+    }
+
     pub fn fix_after(&mut self, sels: &[Sel]) {
         if self.cur != 0 {
             self.nodes[self.cur].t.after = sels.to_vec();

@@ -692,7 +692,7 @@ fn initialize(id: u64, root: &Path, folders: &[(PathBuf, String)]) -> Value {
         "parameterInformation": {"labelOffsetSupport": true},
         "activeParameterSupport": true,
     });
-    let kinds = json!(["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"]);
+    let kinds = json!(["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"]);
     let types = json!([
         "namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property",
         "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp",
@@ -1088,6 +1088,15 @@ impl Lsp {
         for server in self.servers.iter_mut().filter(|s| s.ready && !s.caps["workspace"]["fileOperations"]["didRename"].is_null()) {
             server.notify("workspace/didRenameFiles", files.clone());
         }
+    }
+
+    #[cfg(test)]
+    pub fn fake(&mut self, path: &Path, caps: Value) -> (Receiver<String>, Sender<Value>) {
+        let ((tx, out), (back, rx)) = (channel(), channel());
+        let open = HashMap::from([(key(path), (uri(path), 1))]);
+        let (command, name) = ("fake".to_owned(), "fake".to_owned());
+        self.servers.push(Server { command, name, wsl: None, child: None, tx, rx, init: 0, ready: true, dead: false, queued: vec![], caps, open, progress: BTreeMap::new() });
+        (out, back)
     }
 
     pub fn take(&mut self, id: u64) -> Option<Option<Value>> {

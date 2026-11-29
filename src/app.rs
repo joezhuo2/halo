@@ -1247,7 +1247,7 @@ impl Halo {
         let save = auto_save(&self.settings.auto_save, || self.editors.auto_save_due(now, delay), self.auto_save_focus, focus);
         self.auto_save_focus = focus;
         if save && self.editors.any_dirty() {
-            self.editors.exec(&Command::SaveAll, &self.settings, &ctx);
+            self.editors.auto_save(&self.settings, &ctx);
             self.git.refresh(&ctx);
         } else if self.settings.auto_save == "afterDelay" && self.editors.any_dirty() {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay.max(0.05)));
