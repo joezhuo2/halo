@@ -48,6 +48,11 @@ struct Saved {
     previews: Vec<Option<PathBuf>>,
 }
 
+pub fn saved_active(value: &serde_json::Value) -> Option<PathBuf> {
+    let saved = Saved::deserialize(value).ok()?;
+    saved.selected.get(saved.active).cloned().flatten()
+}
+
 fn direction(cmd: &Command) -> Dir {
     use Command::*;
     match cmd {

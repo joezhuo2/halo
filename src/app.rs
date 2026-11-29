@@ -20,7 +20,7 @@ use eframe::egui::{
     self, Align2, CornerRadius, CursorIcon, FontId, Frame, Id, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, ViewportCommand,
     pos2, vec2,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Zone {
@@ -111,9 +111,14 @@ impl Halo {
         let fresh = arg.is_none() && args.paths.is_empty() && args.add.is_empty() && args.diff.is_none() && args.stdin.is_none();
         let startup = std::env::var("HALO_COMMANDS").unwrap_or_default();
         let cmds = command::all().into_iter().filter(|c| startup.split(',').any(|id| id == c.id())).collect();
-        let tabs = (fresh && restore && !app.session.files.is_empty()) || !app.session.backups.is_empty() || !args.paths.is_empty() || args.diff.is_some() || args.stdin.is_some();
+        if let Some(key) = app.session.workspace_key() {
+            app.session.folder_states.entry(key).or_insert_with(|| crate::settings::FolderState {
+                grid: app.session.grid.clone(), files: app.session.files.clone(), pinned: app.session.pinned.clone(), ..Default::default()
+            });
+        }
+        let active = app.startup_active(arg.as_deref(), restore, fresh);
+        let tabs = active.is_some() || !app.session.backups.is_empty() || !args.paths.is_empty() || args.diff.is_some() || args.stdin.is_some();
         let folder = app.session.workspace.file.clone().or(app.session.folder.clone()).filter(|_| restore && arg.is_none());
-        let active = app.session.workspace_key().and_then(|k| app.session.folder_states.get(&k)).map_or(&app.session.files, |s| &s.files).last().cloned().filter(|_| fresh && restore);
         let (wake, (tx, rx)) = (ctx.clone(), std::sync::mpsc::channel::<()>());
         std::thread::spawn(move || {
             let _ = folder.is_some_and(|f| f.exists());
@@ -134,11 +139,7 @@ impl Halo {
 
     fn finish_startup(&mut self, startup: Startup, ctx: &egui::Context) {
         let Startup { arg, restore, fresh, args, cmds, .. } = startup;
-        if let Some(key) = self.session.workspace_key() {
-            self.session.folder_states.entry(key).or_insert_with(|| crate::settings::FolderState {
-                grid: self.session.grid.clone(), files: self.session.files.clone(), pinned: self.session.pinned.clone(), ..Default::default()
-            });
-        }
+        let state = self.startup_state(arg.as_deref(), restore, fresh);
         let saved = self.session.workspace.clone();
         let last = match &saved.file {
             _ if !restore => Workspace::default(),
@@ -149,22 +150,31 @@ impl Halo {
             None if saved.folders.len() > 1 => saved,
             None => self.session.folder.clone().filter(|f| f.is_dir()).map(Workspace::single).unwrap_or_default(),
         };
-        let explicit = arg.is_some();
         let workspace = arg.map_or(last, |path| Workspace::single(strip_unc(path)));
         self.configure_workspace(workspace, ctx);
-        if (restore && fresh) || (explicit && self.settings.restore_session) {
-            if let Some(state) = self.session.workspace_key().and_then(|key| self.session.folder_states.get(&key)).cloned() {
-                self.restore_folder_state(&state);
-            } else if fresh {
-                self.restore_folder_state(&crate::settings::FolderState {
-                    grid: self.session.grid.clone(), files: self.session.files.clone(), pinned: self.session.pinned.clone(), ..Default::default()
-                });
-            }
+        if let Some(state) = state {
+            self.restore_folder_state(&state);
         }
         self.editors.restore(&self.session.backups);
         crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
         self.open_args(args, None, ctx);
         self.cmds.extend(cmds);
+    }
+
+    fn startup_state(&self, arg: Option<&Path>, restore: bool, fresh: bool) -> Option<crate::settings::FolderState> {
+        let key = match arg {
+            Some(path) if self.settings.restore_session => Some(strip_unc(path.to_path_buf())),
+            None if restore && fresh => self.session.workspace_key(),
+            _ => return None,
+        };
+        key.and_then(|key| self.session.folder_states.get(&key).cloned()).or_else(|| arg.is_none().then(|| crate::settings::FolderState {
+            grid: self.session.grid.clone(), files: self.session.files.clone(), pinned: self.session.pinned.clone(), ..Default::default()
+        }))
+    }
+
+    fn startup_active(&self, arg: Option<&Path>, restore: bool, fresh: bool) -> Option<PathBuf> {
+        let state = self.startup_state(arg, restore, fresh)?;
+        state.grid.as_ref().and_then(crate::editor::saved_active).or_else(|| state.files.last().cloned())
     }
 
     pub(crate) fn build(ctx: &egui::Context, settings: Settings, session: Session) -> Self {
@@ -1566,6 +1576,7 @@ mod tests {
         drop(app);
         for restore in [true, false] {
             let mut restarted = super::Halo::build(&ctx, Settings::default(), serde_json::from_slice(&saved).unwrap());
+            assert_eq!(restarted.startup_active(Some(&a), restore, false), Some(first.clone()), "the folder argument warms the grammar of its active tab");
             let (_, loaded) = std::sync::mpsc::channel();
             restarted.finish_startup(super::Startup { arg: Some(a.clone()), restore, fresh: false, args: Default::default(), cmds: vec![], tabs: true, loaded }, &ctx);
             assert_eq!(restarted.editors.active_path(), Some(first.clone()));
@@ -1573,6 +1584,10 @@ mod tests {
             assert_eq!(restarted.editors.pinned_paths(), [(0, first.clone())]);
             assert_eq!(serde_json::to_value(restarted.explorer.tree_state()).unwrap(), serde_json::to_value(&tree).unwrap());
         }
+        let mut session: Session = serde_json::from_slice(&saved).unwrap();
+        (session.folder, session.workspace) = (Some(a.clone()), crate::workspace::Workspace::single(a.clone()));
+        let plain = super::Halo::build(&ctx, Settings::default(), session);
+        assert_eq!(plain.startup_active(None, true, true), plain.startup_active(Some(&a), true, false));
         for _ in 0..100 {
             if std::fs::remove_dir_all(&base).is_ok() { return; }
             std::thread::sleep(std::time::Duration::from_millis(25));
