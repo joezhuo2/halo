@@ -136,7 +136,7 @@ impl Halo {
         let Startup { arg, restore, fresh, args, cmds, .. } = startup;
         if let Some(key) = self.session.workspace_key() {
             self.session.folder_states.entry(key).or_insert_with(|| crate::settings::FolderState {
-                grid: self.session.grid.clone(), files: self.session.files.clone(), pinned: self.session.pinned.clone(), tree: None,
+                grid: self.session.grid.clone(), files: self.session.files.clone(), pinned: self.session.pinned.clone(), ..Default::default()
             });
         }
         let saved = self.session.workspace.clone();
@@ -152,12 +152,12 @@ impl Halo {
         let explicit = arg.is_some();
         let workspace = arg.map_or(last, |path| Workspace::single(strip_unc(path)));
         self.configure_workspace(workspace, ctx);
-        if restore && (fresh || explicit) {
+        if (restore && fresh) || (explicit && self.settings.restore_session) {
             if let Some(state) = self.session.workspace_key().and_then(|key| self.session.folder_states.get(&key)).cloned() {
                 self.restore_folder_state(&state);
             } else if fresh {
                 self.restore_folder_state(&crate::settings::FolderState {
-                    grid: self.session.grid.clone(), files: self.session.files.clone(), pinned: self.session.pinned.clone(), tree: None,
+                    grid: self.session.grid.clone(), files: self.session.files.clone(), pinned: self.session.pinned.clone(), ..Default::default()
                 });
             }
         }
@@ -239,7 +239,8 @@ impl Halo {
     fn store_folder_state(&mut self) {
         if let Some(key) = self.session.workspace_key() {
             self.session.folder_states.insert(key, crate::settings::FolderState {
-                grid: Some(self.editors.folder_grid()), tree: Some(self.explorer.tree_state()), ..Default::default()
+                grid: Some(self.editors.folder_grid()), tree: Some(self.explorer.tree_state()),
+                used: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64), ..Default::default()
             });
         }
     }
@@ -261,6 +262,7 @@ impl Halo {
         if self.session.workspace == workspace { return; }
         let had_folder = self.session.folder.is_some() || self.session.workspace.file.is_some();
         self.store_folder_state();
+        self.session.sync_states();
         self.configure_workspace(workspace, ctx);
         if let Some(state) = self.session.workspace_key().and_then(|key| self.session.folder_states.get(&key)).cloned() {
             self.restore_folder_state(&state);
@@ -376,10 +378,13 @@ impl Halo {
     }
 
     fn save_session(&mut self) {
-        if crate::windows::secondary() || self.startup.is_some() {
+        if self.startup.is_some() {
             return;
         }
         self.store_folder_state();
+        if crate::windows::secondary() {
+            return self.session.save();
+        }
         let backups = crate::settings::dir().join("backups");
         self.session.files = self.editors.open_paths();
         self.session.pinned = self.editors.pinned_paths();
@@ -1538,7 +1543,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = super::Halo::build(&ctx, Settings::default(), Session::default());
         app.set_folder(Some(a.clone()), &ctx);
-        app.editors.open_kept(&first);
+        app.editors.restore_pins(&[(0, first.clone())]);
         app.editors.open_kept(&second);
         app.editors.open_kept(&first);
         let tree = serde_json::from_value(serde_json::json!({
@@ -1551,17 +1556,23 @@ mod tests {
         app.set_folder(Some(a.clone()), &ctx);
         assert_eq!(app.editors.open_paths(), [first.clone(), second.clone()]);
         assert_eq!(app.editors.active_path(), Some(first.clone()));
+        assert_eq!(app.editors.pinned_paths(), [(0, first.clone())]);
         assert_eq!(serde_json::to_value(app.explorer.tree_state()).unwrap(), serde_json::to_value(&tree).unwrap());
 
         app.set_folder(Some(b), &ctx);
         assert_eq!(app.editors.open_paths(), [other]);
-        let session = serde_json::from_slice(&serde_json::to_vec(&app.session).unwrap()).unwrap();
-        let mut restarted = super::Halo::build(&ctx, Settings::default(), session);
-        let (_, loaded) = std::sync::mpsc::channel();
-        restarted.finish_startup(super::Startup { arg: Some(a), restore: true, fresh: false, args: Default::default(), cmds: vec![], tabs: true, loaded }, &ctx);
-        assert_eq!(restarted.editors.active_path(), Some(first));
-        assert_eq!(serde_json::to_value(restarted.explorer.tree_state()).unwrap(), serde_json::to_value(tree).unwrap());
-        drop((app, restarted));
+        app.save_session();
+        let saved = serde_json::to_vec(&app.session).unwrap();
+        drop(app);
+        for restore in [true, false] {
+            let mut restarted = super::Halo::build(&ctx, Settings::default(), serde_json::from_slice(&saved).unwrap());
+            let (_, loaded) = std::sync::mpsc::channel();
+            restarted.finish_startup(super::Startup { arg: Some(a.clone()), restore, fresh: false, args: Default::default(), cmds: vec![], tabs: true, loaded }, &ctx);
+            assert_eq!(restarted.editors.active_path(), Some(first.clone()));
+            assert_eq!(restarted.editors.open_paths(), [first.clone(), second.clone()]);
+            assert_eq!(restarted.editors.pinned_paths(), [(0, first.clone())]);
+            assert_eq!(serde_json::to_value(restarted.explorer.tree_state()).unwrap(), serde_json::to_value(&tree).unwrap());
+        }
         for _ in 0..100 {
             if std::fs::remove_dir_all(&base).is_ok() { return; }
             std::thread::sleep(std::time::Duration::from_millis(25));
