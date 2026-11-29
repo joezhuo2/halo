@@ -1060,6 +1060,10 @@ impl Debug {
         match cmd {
             StartDebugging if self.paused() => self.step("continue"),
             StartDebugging => self.start(false, env),
+            StartDebuggingWith(name) => {
+                self.selected = name.clone();
+                self.start(false, env);
+            }
             RunWithoutDebugging => self.start(true, env),
             StopDebugging => {
                 self.pending.clear();
@@ -2062,6 +2066,15 @@ impl Halo {
             ctx,
         };
         (&mut self.debug, env)
+    }
+
+    pub(crate) fn debug_picks(&mut self, ctx: &egui::Context) -> Vec<crate::search::Choice> {
+        let now = ctx.input(|i| i.time);
+        let (debug, env) = self.debug_env(ctx);
+        debug.reload(env.workspace, env.folder, now, true);
+        let configs = debug.configs.iter().map(|c| (c.name.clone(), String::new()));
+        let compounds = debug.compounds.iter().map(|c| (c.name.clone(), "compound".to_owned()));
+        configs.chain(compounds).map(|(name, detail)| (name.clone(), detail, Command::StartDebuggingWith(name))).collect()
     }
 
     pub(crate) fn debug_exec(&mut self, cmd: &Command, ctx: &egui::Context) -> bool {

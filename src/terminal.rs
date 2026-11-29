@@ -1520,6 +1520,10 @@ impl BottomPanel {
         }
     }
 
+    pub fn terminal_list(&self) -> Vec<(u64, String)> {
+        self.groups.iter().flat_map(|g| &g.panes).map(|p| (p.id, p.title())).collect()
+    }
+
     pub fn task_pane(&self, id: u64) -> Option<&Terminal> {
         self.groups.iter().flat_map(|g| &g.panes).find(|p| p.id == id)
     }

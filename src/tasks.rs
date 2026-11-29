@@ -1042,6 +1042,14 @@ fn add_problem(problems: &mut Vec<Problem>, found: &Found, base: Option<&str>, c
 }
 
 impl Halo {
+    pub(crate) fn task_picks(&mut self) -> Vec<crate::search::Choice> {
+        if self.active_root().is_none() {
+            return vec![];
+        }
+        self.tasks.refresh(&self.session.workspace, &self.settings);
+        self.tasks.picks(None)
+    }
+
     pub(crate) fn task_command(&mut self, cmd: Command, ctx: &egui::Context) {
         use Command::*;
         let Some(root) = self.active_root() else { return ui::notify("Open a folder to use tasks.") };

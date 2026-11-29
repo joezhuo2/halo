@@ -154,6 +154,16 @@ impl FindPanel {
         self.focus = true;
     }
 
+    pub fn find_in(&mut self, include: String) {
+        self.query.include = include;
+        self.focus = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn include(&self) -> &str {
+        &self.query.include
+    }
+
     pub fn search_for(&mut self, query: Query) {
         self.query = query;
         self.go = true;

@@ -39,6 +39,23 @@ impl Editors {
             .collect()
     }
 
+    pub fn recent_tabs(&self, active_only: bool) -> Vec<crate::search::Choice> {
+        let focused = self.active.min(self.groups.len().saturating_sub(1));
+        let others = (0..self.groups.len()).filter(|g| *g != focused && !active_only);
+        let multi = self.groups.len() > 1;
+        std::iter::once(focused)
+            .chain(others)
+            .flat_map(|g| self.recent_order(g).into_iter().map(move |doc| (g, doc)))
+            .filter_map(|(g, doc)| {
+                let t = self.groups[g].tabs.iter().position(|tab| tab.doc == doc)?;
+                let buf = &self.docs.get(&doc)?.buf;
+                let path = buf.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                let detail = if multi { format!("Group {}  {path}", g + 1) } else { path };
+                Some((buf.title.clone(), detail, crate::command::Command::ShowTab(g, t)))
+            })
+            .collect()
+    }
+
     pub fn show_tab(&mut self, g: usize, t: usize) {
         if self.groups.get(g).is_some_and(|group| t < group.tabs.len()) {
             self.groups[g].active = t;

@@ -262,6 +262,20 @@ pub enum Command {
     RemoveLayout(String),
     ReopenClosed,
     KeepEditor,
+    CloseEditorsToTheRight,
+    CloseSavedEditors,
+    CopyActivePath,
+    CopyActiveRelativePath,
+    RevealActiveFile,
+    FindInFolder(Option<PathBuf>),
+    OpenInTerminal(Option<PathBuf>),
+    ShowAllEditors,
+    QuickOpenView,
+    QuickOpenTerminal,
+    SelectAndStartDebugging,
+    FocusTerminal(u64),
+    ShowView(crate::workbench::View),
+    StartDebuggingWith(String),
     NextChange,
     PrevChange,
     ShowNextChange,
@@ -616,6 +630,9 @@ fn defaults() -> Vec<Binding> {
         e(sa, Key::F3, ShowPrevChange),
         e(Modifiers::ALT, Key::F3, ShowNextChange),
         k(NONE, Key::Enter, KeepEditor),
+        k(NONE, Key::U, CloseSavedEditors),
+        g(sa, Key::C, CopyActivePath),
+        k(cs, Key::C, CopyActiveRelativePath),
         e(C, Key::Space, TriggerSuggest),
         e(Modifiers::ALT, Key::Backslash, TriggerInlineSuggestion),
         e(Modifiers::ALT, Key::CloseBracket, SuggestNextEdit),
@@ -809,7 +826,7 @@ pub fn all() -> Vec<Command> {
         AddFolderToWorkspace, RemoveFolderFromWorkspace, SaveWorkspaceAs, OpenWorkspaceFromFile, CloseWorkspace, OpenSettings, OpenSettingsJson,
         OpenKeybindings, CustomizeMenus, OpenSnippets, SwitchProfile, NewProfile, DeleteProfile, SyncUpload, SyncDownload, ManageWorkspaceTrust, CompareFile, CompareClipboard, CompareSaved, SelectForCompare, CompareWithSelected, CompareFolders, CompareFoldersAgain,
         NewScratch, OpenScratch,
-        SelectTheme, ImportTheme, BrowseThemes, SelectIconTheme, ImportIconTheme, BrowseIconThemes, CutFiles, CopyFiles, PasteFiles, CloseAllEditors, Exit,
+        SelectTheme, ImportTheme, BrowseThemes, SelectIconTheme, ImportIconTheme, BrowseIconThemes, CutFiles, CopyFiles, PasteFiles, CloseAllEditors, CopyActivePath, CopyActiveRelativePath, RevealActiveFile, Exit,
         Undo, Redo, UndoTree, Cut, Copy, Paste, Find, Replace, ToggleComment, RewrapComment, ToggleBlockComment, EmmetExpand, MoveLineUp, MoveLineDown,
         CopyLineUp, CopyLineDown, DeleteLine, JoinLines, InsertLineAbove, InsertLineBelow, Fold, Unfold, FoldAll, UnfoldAll,
         FoldRecursively, UnfoldRecursively, FoldAllBlockComments, FoldLevel(1), FoldLevel(2), FoldLevel(3), FoldLevel(4), FoldLevel(5),
@@ -832,21 +849,21 @@ pub fn all() -> Vec<Command> {
         MarkdownPreview, MarkdownPreviewSide, OpenInLogViewer, ReopenInHexEditor, ToggleTableView, ToggleFullScreen, ToggleZenMode, ToggleCenteredLayout, ToggleSidebarPosition, ToggleSecondarySidebar,
         MovePanelLeft, MovePanelRight, MovePanelBottom, MovePanelTop, TogglePanelPosition, ToggleMaximizedPanel, AlignPanelCenter, AlignPanelJustify,
         AlignPanelLeft, AlignPanelRight, ActivityBarSide, ActivityBarTop, ActivityBarHidden, MoveView, MoveViewToNewWindow, MoveViewBackToMain, ResetViewLocations, ToggleOpenEditorsTree,
-        SetWindowColor, ZoomInEditor, ZoomOutEditor, ZoomResetEditor, SaveLayout, SwitchLayout, DeleteLayout,
+        SetWindowColor, ZoomInEditor, ZoomOutEditor, ZoomResetEditor, SaveLayout, SwitchLayout, DeleteLayout, CloseEditorsToTheRight, CloseSavedEditors, QuickOpenView,
         GoToFile, ShowCommands, FindInFiles, NewSearchEditor, OpenSearchEditor, RerunSearchEditorSearch, ToggleSearchEditorContextLines,
         ToggleSearchEditorCaseSensitive, ToggleSearchEditorWholeWord, ToggleSearchEditorRegex, GoToSymbol, GoToLine, GoToBracket, NextEditor, PrevEditor, GoBack, GoForward, GoToLastEditLocation,
         ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, JumpToVisible, ShowTodos, ReopenClosed,
-        KeepEditor, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
+        KeepEditor, FindInFolder(None), ShowAllEditors, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
         GoToWorkspaceSymbol, ShowCallHierarchy, ShowTypeHierarchy, CursorWordPartLeft, CursorWordPartRight,
         ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers,
         TriggerInlineSuggestion, SuggestNextEdit,
         RunFile, StartDebugging, RunWithoutDebugging, StopDebugging, RestartDebugging, PauseDebugging, StepOver, StepInto, StepOut, RunToCursor, JumpToCursor,
         ToggleBreakpoint, EditBreakpoint, AddFunctionBreakpoint, BreakOnValueChange, RemoveAllBreakpoints, AddWatch, AddConfiguration,
-        EditLaunchForm, OpenDisassembly, OpenMemory,
+        EditLaunchForm, OpenDisassembly, OpenMemory, SelectAndStartDebugging,
         RunTaskPicker, RunBuildTask, RunTestTask, RerunLastTask, RestRequest, RestRerun, RestCancel, TerminateTask, ShowRunningTasks, ConfigureDefaultBuildTask,
         EditTaskForm, OpenTasksJson, RunAllTests, RunFailedTests, RunTestAtCursor, DebugTestAtCursor, RerunLastTestRun, CancelTestRun, RefreshTests,
         ShowTestOutput, RunAllTestsWithCoverage, ToggleCoverageDisplay, NewTerminal, SplitTerminal, KillTerminal, ScrollToPrevMark, ScrollToNextMark, RunRecentLine,
-        CopyLastCommandOutput, RenameTerminal, ChangeTerminalColor, NewTerminalInEditor, MoveTerminalToEditor, MoveTerminalToPanel, ClearRestoredHistory,
+        CopyLastCommandOutput, RenameTerminal, ChangeTerminalColor, NewTerminalInEditor, MoveTerminalToEditor, MoveTerminalToPanel, ClearRestoredHistory, OpenInTerminal(None), QuickOpenTerminal,
         GitSync, ToggleInlineBlame, ShowLineHistory, OpenLineChanges, OpenLineCommitOnRemote, OpenAllChanges, OpenRemoteRepository,
         StageHunk, RevertHunk, UnstageHunk, StageSelectedRanges, RevertSelectedRanges, UnstageSelectedRanges,
         MergeOpen, MergeAcceptIncoming, MergeAcceptCurrent, MergeAcceptBoth, MergeAcceptAllIncoming, MergeAcceptAllCurrent,
@@ -1029,6 +1046,17 @@ impl Command {
             Self::RestCancel => return "rest-client.cancel-request".into(),
             Self::FoldLevel(level) => return format!("foldLevel{level}"),
             Self::InlineChat => return "inlineChat.start".into(),
+            Self::CloseEditorsToTheRight => return "workbench.action.closeEditorsToTheRight".into(),
+            Self::CloseSavedEditors => return "workbench.action.closeUnmodifiedEditors".into(),
+            Self::CopyActivePath => return "copyFilePath".into(),
+            Self::CopyActiveRelativePath => return "copyRelativeFilePath".into(),
+            Self::RevealActiveFile => return "workbench.files.action.showActiveFileInExplorer".into(),
+            Self::FindInFolder(_) => return "filesExplorer.findInFolder".into(),
+            Self::OpenInTerminal(_) => return "openInIntegratedTerminal".into(),
+            Self::ShowAllEditors => return "workbench.action.showAllEditorsByMostRecentlyUsed".into(),
+            Self::QuickOpenView => return "workbench.action.openView".into(),
+            Self::QuickOpenTerminal => return "workbench.action.quickOpenTerm".into(),
+            Self::SelectAndStartDebugging => return "workbench.action.debug.selectandstart".into(),
             _ => {}
         }
         let name = format!("{self:?}");
@@ -1045,7 +1073,7 @@ impl Command {
             | SyncUpload | SyncDownload | ManageWorkspaceTrust | SetFolderTrust(..)
             | BrowseThemes | SelectTheme | ImportThemeFile(_) | SetTheme(_) | ImportIconTheme | BrowseIconThemes | SelectIconTheme
             | ImportIconThemeFile(_) | SetIconTheme(_) | CutFiles | CopyFiles | PasteFiles | CloseAllEditors | ShowTab(..) | CloseTab(..)
-            | NewWindow | OpenFolderInNewWindow | DuplicateWorkspace => "File",
+            | NewWindow | OpenFolderInNewWindow | DuplicateWorkspace | CopyActivePath | CopyActiveRelativePath | RevealActiveFile => "File",
             Undo | Redo | UndoTree | UndoGoto(_) | Cut | Copy | Paste | Find | Replace | ToggleComment | RewrapComment | ToggleBlockComment | EmmetExpand | MoveLineUp
             | MoveLineDown | CopyLineUp | CopyLineDown | DeleteLine | JoinLines | InsertLineAbove | InsertLineBelow | Fold
             | Unfold | FoldAll | UnfoldAll | FoldLevel(_) | FoldRecursively | UnfoldRecursively | FoldAllBlockComments
@@ -1070,11 +1098,11 @@ impl Command {
             | TogglePanelPosition | ToggleMaximizedPanel | AlignPanelCenter | AlignPanelJustify | AlignPanelLeft | AlignPanelRight
             | ActivityBarSide | ActivityBarTop | ActivityBarHidden | MoveView | MoveViewTo(_) | MoveViewPlace(..) | MoveViewToNewWindow | MoveViewBackToMain | DetachView(_) | AttachView(_) | ResetViewLocations
             | SetWindowColor | SetWindowColorTo(_) | ZoomInEditor | ZoomOutEditor | ZoomResetEditor | SaveLayout | SwitchLayout | DeleteLayout
-            | OpenLayout(_) | RemoveLayout(_) | ToggleOpenEditorsTree => "View",
+            | OpenLayout(_) | RemoveLayout(_) | ToggleOpenEditorsTree | CloseEditorsToTheRight | CloseSavedEditors | QuickOpenView | ShowView(_) => "View",
             GoToFile | ShowCommands | FindInFiles | GoToSymbol | GoToLine | CursorWordPartLeft | CursorWordPartRight | GoToBracket | GoTo(..) | NextEditor | PrevEditor | GoBack
             | GoForward | GoToLastEditLocation | ToggleBookmark | LabelBookmark | NextBookmark | PrevBookmark | ListBookmarks | ClearBookmarks
             | GoToBookmark(..) | JumpToVisible | ShowTodos | ReopenClosed | KeepEditor | NextChange | PrevChange | ShowNextChange | ShowPrevChange | AccessibleDiffViewerNext | AccessibleDiffViewerPrev | GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition
-            | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy => "Go",
+            | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy | FindInFolder(_) | ShowAllEditors => "Go",
             NewSearchEditor | OpenSearchEditor | RerunSearchEditorSearch | ToggleSearchEditorContextLines | ToggleSearchEditorCaseSensitive
             | ToggleSearchEditorWholeWord | ToggleSearchEditorRegex => "Go",
             ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers => "Language",
@@ -1084,11 +1112,11 @@ impl Command {
             | StartDebugging | RunWithoutDebugging | StopDebugging | RestartDebugging | PauseDebugging | StepOver
             | StepInto | StepOut | RunToCursor | JumpToCursor | ToggleBreakpoint | EditBreakpoint | AddFunctionBreakpoint | BreakOnValueChange | RemoveAllBreakpoints | AddWatch | AddConfiguration | RunAllTests
             | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
-            | RunAllTestsWithCoverage | ToggleCoverageDisplay => "Run",
+            | RunAllTestsWithCoverage | ToggleCoverageDisplay | SelectAndStartDebugging | StartDebuggingWith(_) => "Run",
             OpenDisassembly | OpenMemory | AttachProcess(_) | EditLaunchForm | EditTaskForm | RunForm(..) => "Run",
             NewTerminal | NewTerminalWith(_) | NewTerminalIn(_) | SplitTerminal | KillTerminal | ScrollToPrevMark | ScrollToNextMark | RunRecentLine
             | RunCommandLine(_) | CopyLastCommandOutput | RenameTerminal | ChangeTerminalColor | SetTerminalColor(_)
-            | NewTerminalInEditor | MoveTerminalToEditor | MoveTerminalToPanel | ClearRestoredHistory => "Terminal",
+            | NewTerminalInEditor | MoveTerminalToEditor | MoveTerminalToPanel | ClearRestoredHistory | OpenInTerminal(_) | QuickOpenTerminal | FocusTerminal(_) => "Terminal",
             CompareFile | CompareClipboard | CompareSaved | SelectForCompare | CompareWithSelected | SelectComparePath(_) | ComparePath(_)
             | CompareFolders | CompareFoldersAgain | NewScratch | NewScratchAs(_) | OpenScratch => "File",
             OpenDiff(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
@@ -1355,6 +1383,20 @@ impl Command {
             RemoveLayout(_) => "Layouts: Delete",
             ReopenClosed => "Reopen Closed Editor",
             KeepEditor => "Keep Editor Open",
+            CloseEditorsToTheRight => "View: Close Editors to the Right in Group",
+            CloseSavedEditors => "View: Close Saved Editors in Group",
+            CopyActivePath => "File: Copy Path of Active File",
+            CopyActiveRelativePath => "File: Copy Relative Path of Active File",
+            RevealActiveFile => "Reveal Active File in Explorer",
+            FindInFolder(_) => "Find in Folder...",
+            OpenInTerminal(_) => "Open in Integrated Terminal",
+            ShowAllEditors => "View: Show All Editors By Most Recently Used",
+            QuickOpenView => "View: Open View...",
+            QuickOpenTerminal => "Terminal: Switch Active Terminal",
+            SelectAndStartDebugging => "Debug: Select and Start Debugging",
+            FocusTerminal(_) => "Focus Terminal",
+            ShowView(_) => "Open View",
+            StartDebuggingWith(_) => "Start Debugging",
             NextChange => "Go to Next Change",
             PrevChange => "Go to Previous Change",
             ShowNextChange => "Show Next Change",
