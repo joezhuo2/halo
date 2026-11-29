@@ -262,6 +262,10 @@ pub enum Command {
     RemoveLayout(String),
     ReopenClosed,
     KeepEditor,
+    CloseEditorsToTheRight,
+    CloseSavedEditors,
+    CopyActivePath,
+    CopyActiveRelativePath,
     NextChange,
     PrevChange,
     ShowNextChange,
@@ -616,6 +620,9 @@ fn defaults() -> Vec<Binding> {
         e(sa, Key::F3, ShowPrevChange),
         e(Modifiers::ALT, Key::F3, ShowNextChange),
         k(NONE, Key::Enter, KeepEditor),
+        k(NONE, Key::U, CloseSavedEditors),
+        g(sa, Key::C, CopyActivePath),
+        k(cs, Key::C, CopyActiveRelativePath),
         e(C, Key::Space, TriggerSuggest),
         e(Modifiers::ALT, Key::Backslash, TriggerInlineSuggestion),
         e(Modifiers::ALT, Key::CloseBracket, SuggestNextEdit),
@@ -836,7 +843,7 @@ pub fn all() -> Vec<Command> {
         GoToFile, ShowCommands, FindInFiles, NewSearchEditor, OpenSearchEditor, RerunSearchEditorSearch, ToggleSearchEditorContextLines,
         ToggleSearchEditorCaseSensitive, ToggleSearchEditorWholeWord, ToggleSearchEditorRegex, GoToSymbol, GoToLine, GoToBracket, NextEditor, PrevEditor, GoBack, GoForward, GoToLastEditLocation,
         ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, JumpToVisible, ShowTodos, ReopenClosed,
-        KeepEditor, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
+        KeepEditor, CloseEditorsToTheRight, CloseSavedEditors, CopyActivePath, CopyActiveRelativePath, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
         GoToWorkspaceSymbol, ShowCallHierarchy, ShowTypeHierarchy, CursorWordPartLeft, CursorWordPartRight,
         ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers,
         TriggerInlineSuggestion, SuggestNextEdit,
@@ -1029,6 +1036,10 @@ impl Command {
             Self::RestCancel => return "rest-client.cancel-request".into(),
             Self::FoldLevel(level) => return format!("foldLevel{level}"),
             Self::InlineChat => return "inlineChat.start".into(),
+            Self::CloseEditorsToTheRight => return "workbench.action.closeEditorsToTheRight".into(),
+            Self::CloseSavedEditors => return "workbench.action.closeUnmodifiedEditors".into(),
+            Self::CopyActivePath => return "copyFilePath".into(),
+            Self::CopyActiveRelativePath => return "copyRelativeFilePath".into(),
             _ => {}
         }
         let name = format!("{self:?}");
@@ -1045,7 +1056,7 @@ impl Command {
             | SyncUpload | SyncDownload | ManageWorkspaceTrust | SetFolderTrust(..)
             | BrowseThemes | SelectTheme | ImportThemeFile(_) | SetTheme(_) | ImportIconTheme | BrowseIconThemes | SelectIconTheme
             | ImportIconThemeFile(_) | SetIconTheme(_) | CutFiles | CopyFiles | PasteFiles | CloseAllEditors | ShowTab(..) | CloseTab(..)
-            | NewWindow | OpenFolderInNewWindow | DuplicateWorkspace => "File",
+            | NewWindow | OpenFolderInNewWindow | DuplicateWorkspace | CopyActivePath | CopyActiveRelativePath => "File",
             Undo | Redo | UndoTree | UndoGoto(_) | Cut | Copy | Paste | Find | Replace | ToggleComment | RewrapComment | ToggleBlockComment | EmmetExpand | MoveLineUp
             | MoveLineDown | CopyLineUp | CopyLineDown | DeleteLine | JoinLines | InsertLineAbove | InsertLineBelow | Fold
             | Unfold | FoldAll | UnfoldAll | FoldLevel(_) | FoldRecursively | UnfoldRecursively | FoldAllBlockComments
@@ -1070,7 +1081,7 @@ impl Command {
             | TogglePanelPosition | ToggleMaximizedPanel | AlignPanelCenter | AlignPanelJustify | AlignPanelLeft | AlignPanelRight
             | ActivityBarSide | ActivityBarTop | ActivityBarHidden | MoveView | MoveViewTo(_) | MoveViewPlace(..) | MoveViewToNewWindow | MoveViewBackToMain | DetachView(_) | AttachView(_) | ResetViewLocations
             | SetWindowColor | SetWindowColorTo(_) | ZoomInEditor | ZoomOutEditor | ZoomResetEditor | SaveLayout | SwitchLayout | DeleteLayout
-            | OpenLayout(_) | RemoveLayout(_) | ToggleOpenEditorsTree => "View",
+            | OpenLayout(_) | RemoveLayout(_) | ToggleOpenEditorsTree | CloseEditorsToTheRight | CloseSavedEditors => "View",
             GoToFile | ShowCommands | FindInFiles | GoToSymbol | GoToLine | CursorWordPartLeft | CursorWordPartRight | GoToBracket | GoTo(..) | NextEditor | PrevEditor | GoBack
             | GoForward | GoToLastEditLocation | ToggleBookmark | LabelBookmark | NextBookmark | PrevBookmark | ListBookmarks | ClearBookmarks
             | GoToBookmark(..) | JumpToVisible | ShowTodos | ReopenClosed | KeepEditor | NextChange | PrevChange | ShowNextChange | ShowPrevChange | AccessibleDiffViewerNext | AccessibleDiffViewerPrev | GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition
@@ -1355,6 +1366,10 @@ impl Command {
             RemoveLayout(_) => "Layouts: Delete",
             ReopenClosed => "Reopen Closed Editor",
             KeepEditor => "Keep Editor Open",
+            CloseEditorsToTheRight => "View: Close Editors to the Right in Group",
+            CloseSavedEditors => "View: Close Saved Editors in Group",
+            CopyActivePath => "File: Copy Path of Active File",
+            CopyActiveRelativePath => "File: Copy Relative Path of Active File",
             NextChange => "Go to Next Change",
             PrevChange => "Go to Previous Change",
             ShowNextChange => "Show Next Change",

@@ -188,7 +188,10 @@ enum TabAction {
     Keep(usize),
     CloseOthers(usize),
     CloseAll,
+    CloseRight(usize),
+    CloseSaved,
     CopyPath(usize),
+    CopyRelative(usize),
     Pin(usize),
     ReopenText(usize),
 }
@@ -1079,6 +1082,34 @@ impl Editors {
         }
     }
 
+    fn close_right(&mut self, g: usize, t: usize) {
+        for i in (t + 1..self.groups[g].tabs.len()).rev() {
+            let tab = &self.groups[g].tabs[i];
+            if !tab.pinned && (!self.docs.get(&tab.doc).is_some_and(Doc::dirty) || self.references(tab.doc) > 1) {
+                self.close_tab(g, i);
+            }
+        }
+        if self.closing.is_none() {
+            self.closing = (t + 1..self.groups[g].tabs.len()).find(|i| !self.groups[g].tabs[*i].pinned).map(|i| (g, i));
+        }
+    }
+
+    fn close_saved(&mut self, g: usize) {
+        for i in (0..self.groups[g].tabs.len()).rev() {
+            let tab = &self.groups[g].tabs[i];
+            if !tab.pinned && !self.docs.get(&tab.doc).is_some_and(Doc::dirty) {
+                self.close_tab(g, i);
+            }
+        }
+    }
+
+    fn copy_path(&self, g: usize, t: usize, relative: bool, ctx: &egui::Context) {
+        let Some(path) = self.docs.get(&self.groups[g].tabs[t].doc).and_then(|doc| doc.buf.path.as_ref()) else { return };
+        let workspace = crate::workspace::current();
+        let inside = workspace.owner_path(path).and_then(|root| path.strip_prefix(&root).ok().map(|p| p.to_string_lossy().replace('\\', "/")));
+        ctx.copy_text(inside.filter(|_| relative).unwrap_or_else(|| path.to_string_lossy().into_owned()));
+    }
+
     fn save_doc(&mut self, id: u64, ask: bool) -> bool {
         if let Some(load::Content::Hex(hex)) = self.docs.get_mut(&id).map(|d| &mut d.content) {
             return match hex.save() {
@@ -1208,6 +1239,16 @@ impl Editors {
             _ if self.grid_exec(cmd) || self.layout_exec(cmd) || self.search_exec(cmd, settings, ctx) => return true,
             _ if self.ai_exec(cmd, ctx) => return true,
             _ => {}
+        }
+        if let Some((g, t)) = self.active_tab()
+            && matches!(cmd, CloseEditorsToTheRight | CloseSavedEditors | CopyActivePath | CopyActiveRelativePath)
+        {
+            match cmd {
+                CloseEditorsToTheRight => self.close_right(g, t),
+                CloseSavedEditors => self.close_saved(g),
+                _ => self.copy_path(g, t, *cmd == CopyActiveRelativePath, ctx),
+            }
+            return true;
         }
         if let Some((g, t)) = self.active_tab().filter(|_| !matches!(cmd, CloseEditor | NextEditor | PrevEditor | KeepEditor))
             && let Some(terminal) = self.terminals.get_mut(&self.groups[g].tabs[t].doc)
@@ -2145,16 +2186,25 @@ impl Editors {
                         (_, Some(doc)) => doc.buf.path.as_ref().map(shown).unwrap_or_else(|| doc.buf.title.clone()),
                         _ => String::new(),
                     };
+                    let (preview, has_path) = (tab.preview, self.docs.get(&tab.doc).is_some_and(|d| d.buf.path.is_some()));
                     resp.on_hover_text(tip).context_menu(|ui| {
                         ui.set_min_width(160.0);
                         ui::menu_pad(ui);
-                        for (label, choice) in [
+                        let mut items = vec![
                             (if pinned { "Unpin" } else { "Pin" }, TabAction::Pin(t)),
                             ("Close", TabAction::Close(t)),
                             ("Close Others", TabAction::CloseOthers(t)),
+                            ("Close to the Right", TabAction::CloseRight(t)),
+                            ("Close Saved", TabAction::CloseSaved),
                             ("Close All", TabAction::CloseAll),
-                            ("Copy Path", TabAction::CopyPath(t)),
-                        ] {
+                        ];
+                        if preview {
+                            items.push(("Keep Open", TabAction::Keep(t)));
+                        }
+                        if has_path {
+                            items.extend([("Copy Path", TabAction::CopyPath(t)), ("Copy Relative Path", TabAction::CopyRelative(t))]);
+                        }
+                        for (label, choice) in items {
                             if ui::menu_item(ui, label).clicked() {
                                 action = Some(choice);
                                 ui.close();
@@ -2281,12 +2331,11 @@ impl Editors {
                 let at = if tab.pinned { usize::MAX } else { 0 };
                 self.place_tab((g, t), g, at);
             }
+            Some(TabAction::CloseRight(t)) => self.close_right(g, t),
+            Some(TabAction::CloseSaved) => self.close_saved(g),
             Some(TabAction::ReopenText(t)) => self.reopen_text(self.groups[g].tabs[t].doc),
-            Some(TabAction::CopyPath(t)) => {
-                if let Some(path) = self.docs.get(&self.groups[g].tabs[t].doc).and_then(|doc| doc.buf.path.as_ref()) {
-                    ui.ctx().copy_text(path.to_string_lossy().into_owned());
-                }
-            }
+            Some(TabAction::CopyPath(t)) => self.copy_path(g, t, false, ui.ctx()),
+            Some(TabAction::CopyRelative(t)) => self.copy_path(g, t, true, ui.ctx()),
             None => {}
         }
         area
@@ -4373,6 +4422,39 @@ end", "word ".repeat(100)))], &settings);
             frame(&ctx, &mut editors, vec![button(false)]);
             frame(&ctx, &mut editors, vec![]);
         }
+    }
+
+    #[test]
+    fn close_to_the_right_and_close_saved_keep_pinned_and_dirty_tabs() {
+        let ctx = egui::Context::default();
+        let settings = Settings { lsp: false, ..Settings::default() };
+        let dir = std::env::temp_dir().join(format!("halo-close-right-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut editors = Editors::new();
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"] {
+            std::fs::write(dir.join(name), "text\n").unwrap();
+            editors.open_kept(&dir.join(name));
+        }
+        editors.finish_loads();
+        let titles = |e: &Editors| e.groups[0].tabs.iter().map(|t| e.docs[&t.doc].buf.title.clone()).collect::<Vec<_>>();
+        editors.groups[0].tabs[3].pinned = true;
+        editors.show_tab(0, 4);
+        frame_with(&ctx, &mut editors, vec![], &settings);
+        frame_with(&ctx, &mut editors, vec![Event::Text("x".into())], &settings);
+        editors.show_tab(0, 2);
+        editors.exec(&Command::CloseEditorsToTheRight, &settings, &ctx);
+        assert_eq!(titles(&editors), ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]);
+        assert_eq!(editors.closing, Some((0, 4)));
+        editors.closing = None;
+        editors.exec(&Command::CloseSavedEditors, &settings, &ctx);
+        assert_eq!(titles(&editors), ["d.txt", "e.txt"]);
+        std::fs::write(dir.join("g.txt"), "text\n").unwrap();
+        editors.open(&dir.join("g.txt"));
+        editors.finish_loads();
+        assert!(editors.groups[0].tabs.last().unwrap().preview);
+        editors.exec(&Command::KeepEditor, &settings, &ctx);
+        assert!(!editors.groups[0].tabs.last().unwrap().preview);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
