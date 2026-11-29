@@ -270,6 +270,7 @@ pub enum Command {
     AccessibleDiffViewerPrev,
     ToggleInlineDiff,
     ToggleUnchangedRegions,
+    ToggleIgnoreTrimWhitespace,
     MarkdownPreview,
     OpenInLogViewer,
     ReopenInHexEditor,
@@ -828,7 +829,7 @@ pub fn all() -> Vec<Command> {
         FocusGroupUp, FocusGroupDown, MoveEditorLeft, MoveEditorRight, MoveEditorUp, MoveEditorDown, CloseGroup, MoveEditorToNewWindow,
         CopyEditorToNewWindow, MoveEditorToMainWindow,
         AgentChangesKeepAll, AgentChangesUndoAll, AgentChangesShow, AgentChangesResetBaseline,
-        ToggleTheme, ZoomIn, ZoomOut, ZoomReset, ShowProblems, RefreshExplorer, ToggleInlineDiff, ToggleUnchangedRegions, FilterExplorer, ToggleFileNesting, FocusOpenEditors,
+        ToggleTheme, ZoomIn, ZoomOut, ZoomReset, ShowProblems, RefreshExplorer, ToggleInlineDiff, ToggleUnchangedRegions, ToggleIgnoreTrimWhitespace, FilterExplorer, ToggleFileNesting, FocusOpenEditors,
         MarkdownPreview, MarkdownPreviewSide, OpenInLogViewer, ReopenInHexEditor, ToggleTableView, ToggleFullScreen, ToggleZenMode, ToggleCenteredLayout, ToggleSidebarPosition, ToggleSecondarySidebar,
         MovePanelLeft, MovePanelRight, MovePanelBottom, MovePanelTop, TogglePanelPosition, ToggleMaximizedPanel, AlignPanelCenter, AlignPanelJustify,
         AlignPanelLeft, AlignPanelRight, ActivityBarSide, ActivityBarTop, ActivityBarHidden, MoveView, MoveViewToNewWindow, MoveViewBackToMain, ResetViewLocations, ToggleOpenEditorsTree,
@@ -1017,6 +1018,8 @@ impl Command {
             Self::UnmarkAtCursor => return "halo.unmarkAtCursor".into(),
             Self::ToggleHideSecrets => return "halo.toggleHideSecrets".into(),
             Self::ToggleElasticTabstops => return "halo.toggleElasticTabstops".into(),
+            Self::ToggleInlineDiff => return "toggle.diff.renderSideBySide".into(),
+            Self::ToggleIgnoreTrimWhitespace => return "toggle.diff.ignoreTrimWhitespace".into(),
             Self::NewSearchEditor => return "search.action.openNewEditor".into(),
             Self::OpenSearchEditor => return "search.action.openInEditor".into(),
             Self::TriggerInlineSuggestion => return "editor.action.inlineSuggest.trigger".into(),
@@ -1060,7 +1063,7 @@ impl Command {
             | CursorColumnSelectRight | CursorColumnSelectUp | CursorColumnSelectDown => "Selection",
             ShowExplorer | ShowSourceControl | ShowRunAndDebug | ShowTesting | ToggleSidebar | TogglePanel | ToggleAi | SplitEditor | ToggleMinimap | ToggleHideSecrets | ToggleElasticTabstops
             | AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline
-            | ToggleWordWrap | ToggleVimMode | ToggleTheme | ZoomIn | ZoomOut | ZoomReset | ShowProblems | RefreshExplorer | ToggleInlineDiff | ToggleUnchangedRegions | FilterExplorer | ToggleFileNesting
+            | ToggleWordWrap | ToggleVimMode | ToggleTheme | ZoomIn | ZoomOut | ZoomReset | ShowProblems | RefreshExplorer | ToggleInlineDiff | ToggleUnchangedRegions | ToggleIgnoreTrimWhitespace | FilterExplorer | ToggleFileNesting
             | FocusOpenEditors | MarkdownPreview | MarkdownPreviewSide | OpenInLogViewer | ReopenInHexEditor | ToggleTableView | SplitEditorDown | SplitEditorLeft | SplitEditorUp | LayoutSingle
             | LayoutTwoColumns | LayoutThreeColumns | LayoutTwoRows | LayoutThreeRows | LayoutGrid | LayoutTwoRowsRight | LayoutTwoColumnsBottom
             | ToggleMaximizeGroup | ToggleEditorGroupLock | ResetGroupSizes | FocusGroupLeft | FocusGroupRight | FocusGroupUp | FocusGroupDown | MoveEditorLeft
@@ -1361,7 +1364,8 @@ impl Command {
             ShowPrevChange => "Show Previous Change",
             AccessibleDiffViewerNext => "Accessible Diff Viewer: Go to Next Difference",
             AccessibleDiffViewerPrev => "Accessible Diff Viewer: Go to Previous Difference",
-            ToggleInlineDiff => "Toggle Inline Diff View",
+            ToggleInlineDiff => "Toggle Inline View",
+            ToggleIgnoreTrimWhitespace => "Toggle Ignore Trim Whitespace",
             ToggleUnchangedRegions => "Diff: Toggle Collapse Unchanged Regions",
             MarkdownPreview => "Markdown: Open Preview",
             OpenInLogViewer => "View: Open Active File in Log Viewer",

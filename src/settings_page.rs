@@ -91,6 +91,8 @@ pub const SETTINGS: &[Meta] = &[
     m("bracket_colors", 0, ED, "Bracket Pair Colors", "Color brackets by how deeply they are nested.", Kind::Toggle),
     m("guides", 0, ED, "Guides", "Draw indentation guides and highlight the guide of the bracket pair around the cursor.", Kind::Toggle),
     m("diff_side_by_side", 0, ED, "Side by Side Diff", "Open changes in two columns. Off shows one column with the removed lines above the added ones.", Kind::Toggle),
+    m("diff_inline_when_limited", 0, ED, "Inline Diff When Space Is Limited", "Show changes in one column when the diff editor is narrower than 900 pixels, even with Side by Side Diff on.", Kind::Toggle),
+    m("diff_ignore_trim_whitespace", 0, ED, "Diff Ignores Leading and Trailing Whitespace", "Lines that differ only in leading or trailing whitespace are not shown as changes.", Kind::Toggle),
     m("rulers", 0, ED, "Rulers", "Columns that get a vertical line, separated by commas.", Kind::Custom),
     m("minimap", 0, ED, "Minimap", "Show the minimap beside the editor.", Kind::Toggle),
     m("minimap_side", 0, ED, "Minimap Side", "The side of the editor the minimap is on.", Kind::Choice(&[("right", "Right"), ("left", "Left")])),
@@ -986,7 +988,8 @@ mod tests {
         assert_eq!(rank("files.autoSave")[0], "auto_save");
         assert_eq!(rank("render whitespace")[0], "render_whitespace");
         assert_eq!(rank("wrd wrp")[0], "word_wrap");
-        assert!(rank("whitespace").starts_with(&["render_whitespace", "trim_trailing_whitespace"]));
+        let spaces = rank("whitespace");
+        assert!(spaces[..3].contains(&"render_whitespace") && spaces[..3].contains(&"trim_trailing_whitespace") && spaces[..3].contains(&"diff_ignore_trim_whitespace"), "{spaces:?}");
         assert!(rank("font").iter().take(2).all(|k| k.starts_with("font")));
         assert!(rank("zzzz").is_empty());
         assert!(rank("字体").is_empty());

@@ -2610,7 +2610,7 @@ impl Editors {
         let lens_at = |line: usize| lens_row(&starts, &lens_rows, line);
         let top_of = |line: usize| starts[line] as usize + lens_at(line).is_some() as usize;
         let locate = |row: usize| locate_row(&starts, &lens_rows, row);
-        let gutter_w = gutter_of(total);
+        let gutter_w = gutter_of(total) + shown.as_ref().map_or(0.0, |d| diff_view::old_gutter(d, total, glyph_w));
         let spare = if lang.hints.is_empty() { 10.0 } else { 40.0 };
         let wide = if wrap_cols.is_some() { 0.0 } else { gutter_w + (max_cols.1 as f32 + spare) * char_w };
         let beyond = if settings.scroll_beyond_last_line { (text_rect.height() * 0.5).max(line_h) } else { line_h };
@@ -3387,6 +3387,7 @@ impl Editors {
                     }
                     let number_font = FontId::monospace(settings.font_size - 1.0);
                     let bp_hover = pointer.filter(|pos| resp.hovered() && pos.x < clip.left() + bp_w).map(|pos| row_at(pos.y).0);
+                    let inline_x = (gutter.right() - 10.0 - glyph_w - (total.to_string().len().max(3) + 1) as f32 * glyph_w, fold_x + glyph_w / 2.0);
                     for line in (first..last).filter(|line| starts[line + 1] > starts[*line]) {
                         let y = origin.y + top_of(line) as f32 * line_h + line_h / 2.0;
                         if let Some(hits) = test_marks.as_ref().and_then(|m| m.coverage.as_ref()?.get(&line)) {
@@ -3416,6 +3417,9 @@ impl Editors {
                         if let Some(number) = prefs::line_label(&settings.line_numbers, line, cursor_line) {
                             painter.text(pos2(gutter.right() - 10.0 - glyph_w, y), Align2::RIGHT_CENTER, number, number_font.clone(), color);
                         }
+                        if let Some(d) = shown.as_ref().filter(|d| d.inline) {
+                            diff_view::inline_number(&painter, theme, d, line, (inline_x.0, inline_x.1, y), &number_font, color);
+                        }
                         let closed = folded.iter().any(|f| f.0 == line);
                         if closed || (over_gutter && opens(line).is_some()) {
                             let icon = if closed { icons::CARET_RIGHT } else { icons::CARET_DOWN };
@@ -3431,7 +3435,7 @@ impl Editors {
                             let size = pads.iter().find(|p| p.0 == line).map_or(0, |p| p.1);
                             origin.y + (starts[line.min(total)] as f32 - size as f32) * line_h
                         };
-                        let numbers = (text_x, gutter.right() - 10.0 - glyph_w);
+                        let numbers = (text_x, inline_x.0, inline_x.1);
                         diff_view::paint_pads(&painter, theme, d, &pads, &pad_top, (first, last), clip, numbers, &font, style, line_h, settings.hide_secrets);
                     }
                     if merging.is_some() {
