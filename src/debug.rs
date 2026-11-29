@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 mod procs;
-mod views;
+pub(crate) mod views;
 mod breakpoints;
 pub use breakpoints::{BreakpointCommands, FunctionBreakpoint};
 use breakpoints::{DataBreakpoint, Verification};

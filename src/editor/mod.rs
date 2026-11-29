@@ -14,6 +14,7 @@ mod folding;
 mod grid;
 mod highlight;
 mod hex_view;
+mod image_hover;
 mod image_view;
 mod intel;
 mod jump;
