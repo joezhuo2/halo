@@ -24,6 +24,7 @@ mod load;
 mod http;
 mod markdown;
 mod md_insert;
+mod path_complete;
 mod md_links;
 mod merge;
 mod merge_view;

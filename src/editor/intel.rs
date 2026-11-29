@@ -1,6 +1,6 @@
 use super::buffer::{After, Document, Kind, Sel, is_word};
 use super::load::Place;
-use super::{Editors, Tab, decor, image_hover, linked, links, notice, snippet};
+use super::{Editors, Tab, decor, image_hover, linked, links, notice, path_complete, snippet};
 use crate::command::Command;
 use crate::lsp::{self, Completion, FoldRange, Hint, Location, Lsp, Pos, Signature, Symbol};
 use crate::settings::Settings;
@@ -291,6 +291,28 @@ fn md_suggest(suggest: &mut Option<Suggest>, root: Option<&Path>, id: u64, buf: 
         *suggest = None;
     }
     true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn path_suggest(suggest: &mut Option<Suggest>, config: &Settings, root: Option<&Path>, id: u64, buf: &Document, head: usize, typed: Option<char>) -> bool {
+    if !config.path_completion || buf.large {
+        return false;
+    }
+    let start = buf.line_start(buf.line_of(head));
+    let before = buf.text_of(start, head);
+    let ext = buf.path.as_deref().and_then(Path::extension).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let Some(found) = path_complete::context(&before, &ext) else { return false };
+    let at = start + before[..found.start].chars().count();
+    if typed.is_none() || !suggest.as_ref().is_some_and(|p| p.doc == id && p.start == at) {
+        let dir = path_complete::resolve(&found.dir, buf.path.as_deref().and_then(Path::parent), root, config.path_completion_absolute);
+        let items = dir.map(|dir| path_complete::items(&dir, &found, root, &config.files_exclude)).unwrap_or_default();
+        *suggest = (!items.is_empty()).then(|| Suggest { doc: id, start: at, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: true, reveal: true });
+    }
+    path_popup(suggest, id)
+}
+
+fn path_popup(suggest: &Option<Suggest>, id: u64) -> bool {
+    suggest.as_ref().is_some_and(|p| p.doc == id && p.items.first().is_some_and(|i| matches!(i.kind, 17 | 19) && i.sort.starts_with('\u{1}')))
 }
 
 fn file_name(path: &Path) -> String {
@@ -814,8 +836,12 @@ impl Editors {
                 if let Some(d) = self.docs.get(&doc).filter(|_| !dot) {
                     items.extend(local_items(&d.buf, items.is_empty()));
                 }
+                let paths = path_popup(&self.intel.suggest, doc);
+                if let Some(popup) = self.intel.suggest.as_mut().filter(|p| paths && p.start == start) {
+                    items.splice(0..0, std::mem::take(&mut popup.items));
+                }
                 let single = self.active_tab().map(|(g, t)| &self.groups[g].tabs[t]).is_some_and(|tab| tab.doc == doc && tab.sels.len() == 1 && tab.snippet.is_none());
-                if single && !items.is_empty() {
+                if single && !items.is_empty() && !(paths && path_popup(&self.intel.suggest, doc)) {
                     self.intel.suggest = Some(Suggest { doc, start, items, shown: vec![], selected: 0, prefix: None, incomplete, dot, reveal: true });
                 }
             }
@@ -1227,6 +1253,9 @@ impl Editors {
         if *cmd == TriggerSuggest && !doc.lang.attached && md_suggest(&mut self.intel.suggest, self.root.as_deref(), id, buf, sel.head, None) {
             return true;
         }
+        if *cmd == TriggerSuggest && !doc.lang.attached && path_suggest(&mut self.intel.suggest, &self.config, self.root.as_deref(), id, buf, sel.head, None) {
+            return true;
+        }
         let Some(path) = buf.path.clone().filter(|_| doc.lang.attached) else {
             self.banner = notice("No language server is running for this file. Servers are listed under Languages in Settings.".into());
             return true;
@@ -1303,6 +1332,10 @@ impl Editors {
         if !lang.attached && md_suggest(&mut self.intel.suggest, self.root.as_deref(), id, buf, head, Some(c)) {
             return;
         }
+        let pathy = path_suggest(&mut self.intel.suggest, &self.config, self.root.as_deref(), id, buf, head, Some(c));
+        if pathy && !lang.attached {
+            return;
+        }
         let Some(path) = buf.path.clone().filter(|_| lang.attached) else {
             let start = buf.word_at(head).0.min(head);
             if !is_word(c) || prose || tab.snippet.is_some() {
@@ -1325,7 +1358,7 @@ impl Editors {
                 if let Some(request) = self.lsp.request(&path, "textDocument/completion", params) {
                     self.intel.wants.push((request, Want::Completion { doc: id, start, dot: !word }));
                 }
-                if !word {
+                if !word && !pathy {
                     self.intel.suggest = None;
                 }
             }
@@ -1421,8 +1454,8 @@ impl Editors {
                 tab.snippet = snippet::Session::begin(buf, &mut tab.sels, start, stops);
             }
             tab.reveal = Some(tab.sels[0].head);
-            if item.kind == 19 && item.text.ends_with('/') {
-                md_suggest(&mut self.intel.suggest, self.root.as_deref(), popup.doc, buf, tab.sels[0].head, None);
+            if item.kind == 19 && item.text.ends_with(['/', '\\']) && !md_suggest(&mut self.intel.suggest, self.root.as_deref(), popup.doc, buf, tab.sels[0].head, None) {
+                path_suggest(&mut self.intel.suggest, &self.config, self.root.as_deref(), popup.doc, buf, tab.sels[0].head, None);
             }
         }
     }
