@@ -557,6 +557,7 @@ pub struct Session {
     pub bookmarks: BTreeMap<PathBuf, crate::editor::bookmarks::Files>,
     pub layouts: crate::editor::layouts::Saved,
     pub layout: crate::workbench::Workbench,
+    pub recent_commands: Vec<String>,
 }
 
 impl Default for Session {
@@ -584,6 +585,7 @@ impl Default for Session {
             bookmarks: BTreeMap::new(),
             layouts: BTreeMap::new(),
             layout: Default::default(),
+            recent_commands: vec![],
         }
     }
 }

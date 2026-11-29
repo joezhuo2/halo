@@ -88,8 +88,15 @@ impl Halo {
                     let rect = Rect::from_center_size(bar.center(), vec2((bar.width() - 24.0).min(600.0), 26.0));
                     let roots = self.session.workspace.prefixed();
                     self.search.set_breakpoint_commands(self.debug.breakpoint_commands(!roots.is_empty()));
+                    if let Some(prefix) = self.search.wants() {
+                        let items = self.quick_open_source(prefix, ui.ctx());
+                        self.search.provide(prefix, items);
+                    }
                     if self.search.ui(ui, &theme, rect, &roots, &mut self.editors, &mut self.cmds) && self.zone == Zone::Editor {
                         self.editors.focus();
+                    }
+                    if self.search.recent != self.session.recent_commands {
+                        self.session.recent_commands.clone_from(&self.search.recent);
                     }
                 } else if search.width() > 90.0 {
                     self.search_box(ui, &theme, search);

@@ -22,6 +22,7 @@ enum Item {
     Workspace(lsp::Symbol),
     Line(usize, usize),
     Pick(String, String, Command),
+    Prefix(&'static str, &'static str),
     Searching,
     Note(&'static str),
 }
@@ -48,6 +49,37 @@ pub struct Search {
     breakpoint_commands: crate::debug::BreakpointCommands,
     opened: u32,
     pick: Option<(String, Vec<Choice>)>,
+    source: Option<(&'static str, Vec<Choice>)>,
+    pub recent: Vec<String>,
+    recent_rows: usize,
+    caret_end: bool,
+}
+
+const SOURCES: [&str; 6] = ["edt active ", "edt ", "term ", "task ", "debug ", "view "];
+
+const PREFIXES: [(&str, &str); 13] = [
+    ("", "Go to File"),
+    (">", "Show and Run Commands"),
+    ("%", "Search Text in Files"),
+    ("@", "Go to Symbol in Editor"),
+    ("#", "Go to Symbol in Workspace"),
+    (":", "Go to Line"),
+    ("edt ", "Show All Opened Editors By Most Recently Used"),
+    ("edt active ", "Show Editors in Active Group by Most Recently Used"),
+    ("term ", "Show All Opened Terminals"),
+    ("task ", "Run Task"),
+    ("debug ", "Start Debugging"),
+    ("view ", "Open View"),
+    ("?", "Help"),
+];
+
+fn picks(query: &str, items: &[Choice]) -> Vec<Item> {
+    let items = items.iter().map(|(label, detail, command)| Item::Pick(label.clone(), detail.clone(), command.clone()));
+    let ranked = rank(query, items, |i| match i {
+        Item::Pick(label, ..) => score(query, label),
+        _ => None,
+    });
+    if ranked.is_empty() { vec![Item::Note("No matching items")] } else { ranked }
 }
 
 pub(crate) fn score(query: &str, text: &str) -> Option<i32> {
@@ -152,8 +184,26 @@ impl Search {
         self.pick = Some((hint.to_owned(), items));
     }
 
+    pub fn wants(&self) -> Option<&'static str> {
+        let prefix = SOURCES.into_iter().find(|p| self.query.starts_with(p)).filter(|_| self.pick.is_none())?;
+        (self.source.as_ref().map(|s| s.0) != Some(prefix)).then_some(prefix)
+    }
+
+    pub fn provide(&mut self, prefix: &'static str, items: Vec<Choice>) {
+        self.source = Some((prefix, items));
+        self.stale = true;
+    }
+
+    fn remember(&mut self, command: &Command) {
+        let id = command.id();
+        self.recent.retain(|r| *r != id);
+        self.recent.insert(0, id);
+        self.recent.truncate(50);
+    }
+
     pub fn open(&mut self, prefix: &str) {
         self.pick = None;
+        self.source = None;
         self.open = true;
         self.focus = true;
         self.query = prefix.to_owned();
@@ -216,7 +266,8 @@ impl Search {
         let mode = self.query.chars().next();
         let paths: Vec<PathBuf> = roots.iter().map(|(r, _)| r.clone()).collect();
         let listed = self.files.as_ref().is_some_and(|(f, _)| *f == paths);
-        if !listed && self.files_rx.is_none() && self.pick.is_none() && !matches!(mode, Some('>' | '%' | '@' | '#' | ':')) {
+        let source = SOURCES.iter().any(|p| self.query.starts_with(p));
+        if !listed && self.files_rx.is_none() && self.pick.is_none() && !source && !matches!(mode, Some('>' | '%' | '@' | '#' | ':' | '?')) {
             let (tx, rx) = channel();
             let (roots, ctx) = (roots.to_vec(), ctx.clone());
             std::thread::spawn(move || {
@@ -246,16 +297,26 @@ impl Search {
         let folder = roots.first().map(|(r, _)| r);
         let query = self.query.as_str();
         if let Some((_, items)) = &self.pick {
-            let items = items.iter().map(|(label, detail, command)| Item::Pick(label.clone(), detail.clone(), command.clone()));
-            let ranked = rank(query, items, |i| match i {
-                Item::Pick(label, ..) => score(query, label),
-                _ => None,
-            });
-            return if ranked.is_empty() { vec![Item::Note("No matching items")] } else { ranked };
+            return picks(query, items);
+        }
+        if let Some(prefix) = SOURCES.into_iter().find(|p| query.starts_with(p)) {
+            return match &self.source {
+                Some((from, items)) if *from == prefix => picks(&query[prefix.len()..], items),
+                _ => vec![Item::Searching],
+            };
         }
         let none = |items: Vec<Item>, note| if items.is_empty() { vec![Item::Note(note)] } else { items };
+        if let Some(q) = query.strip_prefix('?') {
+            return none(rank(q, PREFIXES.iter().map(|(p, d)| Item::Prefix(p, d)), |i| match i {
+                Item::Prefix(p, d) => score(q, &format!("{p} {d}")),
+                _ => None,
+            }), "No matching prefixes");
+        }
         if let Some(q) = query.strip_prefix('>') {
-            return none(rank(q, command::all().into_iter().filter(|c| self.cursor.allows(c) && self.breakpoint_commands.allows(c)).map(Item::Command), |i| match i {
+            let (mut recent, rest): (Vec<Command>, Vec<Command>) =
+                command::all().into_iter().filter(|c| self.cursor.allows(c) && self.breakpoint_commands.allows(c)).partition(|c| self.recent.contains(&c.id()));
+            recent.sort_by_key(|c| self.recent.iter().position(|id| *id == c.id()));
+            return none(rank(q, recent.into_iter().chain(rest).map(Item::Command), |i| match i {
                 Item::Command(c) => score(q, c.label()),
                 _ => None,
             }), "No matching commands");
@@ -317,7 +378,17 @@ impl Search {
                 cmds.extend(full(rel).map(Command::OpenPath));
                 cmds.push(Command::GoTo(*line, 1));
             }
-            Item::Command(command) | Item::Pick(_, _, command) => cmds.push(command.clone()),
+            Item::Command(command) => {
+                self.remember(command);
+                cmds.push(command.clone());
+            }
+            Item::Pick(_, _, command) => cmds.push(command.clone()),
+            Item::Prefix(prefix, _) => {
+                self.query = (*prefix).to_owned();
+                self.focus = true;
+                self.caret_end = true;
+                return;
+            }
             Item::Symbol(line, _) => cmds.push(Command::GoTo(line + 1, 1)),
             Item::Workspace(symbol) => {
                 cmds.extend(symbol.path.clone().map(Command::OpenPath));
@@ -336,6 +407,8 @@ impl Search {
         if typed || std::mem::take(&mut self.stale) {
             self.items = (self.query.clone(), self.compute(roots));
             self.selected = if typed { 0 } else { self.selected.min(self.items.1.len().saturating_sub(1)) };
+            let bare = self.pick.is_none() && self.query.strip_prefix('>').is_some_and(|q| q.trim().is_empty());
+            self.recent_rows = if bare { self.items.1.iter().take_while(|i| matches!(i, Item::Command(c) if self.recent.contains(&c.id()))).count() } else { 0 };
             ctx.request_repaint();
         }
         let count = self.items.1.len();
@@ -352,11 +425,17 @@ impl Search {
         }
 
         ui.painter().rect(rect, CornerRadius::same(6), theme.raised, Stroke::new(1.0, theme.accent), StrokeKind::Inside);
-        let hint = self.pick.as_ref().map_or("Search files (> commands, % text, @ symbols, # workspace symbols, : line)", |p| p.0.as_str());
+        let hint = self.pick.as_ref().map_or("Search files (> commands, % text, @ symbols, # workspace symbols, : line, ? more)", |p| p.0.as_str());
         let edit = TextEdit::singleline(&mut self.query).hint_text(hint).frame(Frame::NONE).desired_width(f32::INFINITY);
         let resp = ui.put(rect.shrink2(vec2(8.0, 3.0)), edit);
         if std::mem::take(&mut self.focus) {
             resp.request_focus();
+        }
+        if std::mem::take(&mut self.caret_end)
+            && let Some(mut state) = egui::text_edit::TextEditState::load(&ctx, resp.id)
+        {
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(self.query.chars().count()))));
+            state.store(&ctx, resp.id);
         }
         let mut accepted = (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))).then_some(self.selected);
 
@@ -392,6 +471,7 @@ impl Search {
                             Item::Line(line, column) => (icons::ARROW_RIGHT, format!("Go to line {line}, column {column}"), String::new()),
                             Item::Note(text) => (icons::INFO, (*text).to_owned(), String::new()),
                             Item::Pick(label, detail, _) => (icons::PLAY, label.clone(), detail.clone()),
+                            Item::Prefix(prefix, text) => (icons::QUESTION, if prefix.is_empty() { "…".to_owned() } else { prefix.to_string() }, (*text).to_owned()),
                         };
                         let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                         let note = matches!(item, Item::Note(_));
@@ -408,6 +488,17 @@ impl Search {
                         }
                         let end = painter.text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(12.5), color);
                         painter.text(egui::pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(11.5), theme.text_dim);
+                        let group = match index {
+                            0 if self.recent_rows > 0 => Some("recently used"),
+                            i if i == self.recent_rows && i > 0 => Some("other commands"),
+                            _ => None,
+                        };
+                        if let Some(group) = group {
+                            painter.text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, group, FontId::proportional(11.0), theme.text_dim);
+                            if index > 0 {
+                                painter.hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0, theme.border));
+                            }
+                        }
                         if index == self.selected && std::mem::take(&mut self.reveal) {
                             ui.scroll_to_rect(r, None);
                         }
@@ -430,6 +521,21 @@ impl Search {
             self.open = false;
         }
         escape
+    }
+}
+
+impl crate::app::Halo {
+    pub(crate) fn quick_open_source(&mut self, prefix: &str, ctx: &egui::Context) -> Vec<Choice> {
+        match prefix {
+            "edt " | "edt active " => self.editors.recent_tabs(prefix == "edt active "),
+            "term " => {
+                let open = self.bottom.terminal_list().into_iter().map(|(id, title)| (title, String::new(), Command::FocusTerminal(id)));
+                open.chain([("Create New Terminal".to_owned(), String::new(), Command::NewTerminal)]).collect()
+            }
+            "task " => self.task_picks(),
+            "debug " => self.debug_picks(ctx),
+            _ => crate::workbench::ALL.iter().map(|v| (v.name().to_owned(), self.session.layout.place(*v).name().to_owned(), Command::ShowView(*v))).collect(),
+        }
     }
 }
 
@@ -469,6 +575,42 @@ mod tests {
         let mut cmds = vec![];
         search.accept(&found[0], &two, &mut cmds);
         assert_eq!(cmds, vec![Command::OpenPath(PathBuf::from("y").join("src/app.rs"))]);
+
+        let mut search = Search::default();
+        search.open("edt mai");
+        assert_eq!(search.wants(), Some("edt "));
+        assert_eq!(search.compute(&[]), vec![Item::Searching]);
+        let editors = vec![("lib.rs".to_owned(), String::new(), Command::ShowTab(0, 1)), ("main.rs".to_owned(), String::new(), Command::ShowTab(1, 0))];
+        search.provide("edt ", editors);
+        assert_eq!(search.wants(), None);
+        assert_eq!(search.compute(&[]), vec![Item::Pick("main.rs".into(), String::new(), Command::ShowTab(1, 0))]);
+        search.query = "edt active ".into();
+        assert_eq!(search.wants(), Some("edt active "));
+        for prefix in ["term ", "task ", "debug ", "view "] {
+            search.query = format!("{prefix}x");
+            assert_eq!(search.wants(), Some(prefix));
+        }
+        search.query = "?term".into();
+        assert_eq!(search.compute(&[])[0], Item::Prefix("term ", "Show All Opened Terminals"));
+        search.query = "?".into();
+        let all = search.compute(&[]);
+        assert_eq!(all.len(), PREFIXES.len());
+        search.accept(&all[6], &[], &mut vec![]);
+        assert_eq!((search.query.as_str(), search.is_open()), ("edt ", true));
+
+        search.open(">");
+        let first = |s: &Search| s.compute(&[]).into_iter().take(2).collect::<Vec<_>>();
+        search.accept(&Item::Command(Command::ToggleTheme), &[], &mut vec![]);
+        search.accept(&Item::Command(Command::ToggleAi), &[], &mut vec![]);
+        assert_eq!(first(&search), vec![Item::Command(Command::ToggleAi), Item::Command(Command::ToggleTheme)]);
+        search.query = ">toggle ai".into();
+        assert_eq!(search.compute(&[])[0], Item::Command(Command::ToggleAi));
+        for i in 0..60 {
+            search.remember(&Command::FoldLevel(i));
+        }
+        assert_eq!(search.recent.len(), 50);
+        let session: crate::settings::Session = serde_json::from_value(serde_json::json!({ "recent_commands": search.recent })).unwrap();
+        assert_eq!(serde_json::from_value::<crate::settings::Session>(serde_json::to_value(&session).unwrap()).unwrap().recent_commands, search.recent);
 
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert!(list_files(here).contains(&"src/search.rs".to_owned()));

@@ -228,6 +228,7 @@ impl Halo {
             startup: None,
         };
         app.editors.style_marks.clone_from(&app.session.style_marks);
+        app.search.recent.clone_from(&app.session.recent_commands);
         app.editors.config = app.settings.clone();
         app
     }
@@ -554,11 +555,11 @@ impl Halo {
             RunAllTests | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
             | RunAllTestsWithCoverage | ToggleCoverageDisplay => self.testing_exec(&cmd, ctx),
             StartDebugging | RunWithoutDebugging | StopDebugging | RestartDebugging | PauseDebugging | StepOver | StepInto | StepOut
-            | RunToCursor | JumpToCursor | AddFunctionBreakpoint | BreakOnValueChange | RemoveAllBreakpoints | AddWatch | AddConfiguration => {
+            | RunToCursor | JumpToCursor | AddFunctionBreakpoint | BreakOnValueChange | RemoveAllBreakpoints | AddWatch | AddConfiguration | StartDebuggingWith(_) => {
                 if matches!(cmd, AddWatch | AddFunctionBreakpoint | BreakOnValueChange) {
                     self.reveal(View::RunAndDebug);
                 }
-                if cmd == RunWithoutDebugging || (cmd == StartDebugging && !self.debug.paused()) {
+                if matches!(cmd, RunWithoutDebugging | StartDebuggingWith(_)) || (cmd == StartDebugging && !self.debug.paused()) {
                     self.editors.exec(&SaveAll, &self.settings, ctx);
                 }
                 self.debug_exec(&cmd, ctx);
@@ -685,6 +686,20 @@ impl Halo {
             ShowCommands => self.search.open(">"),
             GoToSymbol => self.search.open("@"),
             GoToWorkspaceSymbol => self.search.open("#"),
+            ShowAllEditors => self.search.open("edt "),
+            QuickOpenView => self.search.open("view "),
+            QuickOpenTerminal => self.search.open("term "),
+            SelectAndStartDebugging => self.search.open("debug "),
+            ShowView(view) => {
+                self.reveal(view);
+                if view == View::Search {
+                    self.find.focus();
+                }
+            }
+            FocusTerminal(id) => {
+                self.session.panel = true;
+                self.bottom.reveal_task(id);
+            }
             RestartLanguageServers => self.editors.lsp.restart(),
             ShowProblems => self.toggle_view(View::Problems),
             ShowOutput | SelectOutputChannel(_) => {
@@ -1692,6 +1707,35 @@ mod tests {
         app.dispatch(Command::RevealActiveFile, &ctx);
         assert!(app.showing(View::Explorer));
         assert_eq!(serde_json::to_value(app.explorer.tree_state()).unwrap()["cursor"], serde_json::json!(&file));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quick_open_prefixes_list_editors_terminals_tasks_launch_configs_and_views() {
+        use crate::command::Command;
+        let dir = std::env::temp_dir().join(format!("halo-quick-open-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".vscode")).unwrap();
+        std::fs::write(dir.join(".vscode").join("tasks.json"), r#"{"version":"2.0.0","tasks":[{"label":"build it","type":"shell","command":"echo hi"}]}"#).unwrap();
+        std::fs::write(dir.join(".vscode").join("launch.json"), r#"{"version":"0.2.0","configurations":[{"name":"Run Main","type":"node","request":"launch","program":"main.js"}]}"#).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(dir.join(name), "x\n").unwrap();
+        }
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::Halo::build(&ctx, crate::settings::Settings::default(), crate::settings::Session::default());
+        app.set_folder(Some(dir.clone()), &ctx);
+        app.editors.open_kept(&dir.join("a.txt"));
+        app.editors.open_kept(&dir.join("b.txt"));
+        let labels = |items: Vec<crate::search::Choice>| items.into_iter().map(|(label, _, cmd)| (label, cmd)).collect::<Vec<_>>();
+        let editors = labels(app.quick_open_source("edt ", &ctx));
+        assert_eq!(editors.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["a.txt", "b.txt"]);
+        assert_eq!(editors[1].1, Command::ShowTab(0, 1));
+        assert_eq!(labels(app.quick_open_source("term ", &ctx)), [("Create New Terminal".to_owned(), Command::NewTerminal)]);
+        assert_eq!(labels(app.quick_open_source("task ", &ctx)), [("build it".to_owned(), Command::RunTaskLabel("build it".into()))]);
+        assert_eq!(labels(app.quick_open_source("debug ", &ctx)), [("Run Main".to_owned(), Command::StartDebuggingWith("Run Main".into()))]);
+        let views = labels(app.quick_open_source("view ", &ctx));
+        assert!(views.contains(&("Explorer".to_owned(), Command::ShowView(crate::workbench::View::Explorer))));
+        assert_eq!(views.len(), crate::workbench::ALL.len());
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
