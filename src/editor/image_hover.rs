@@ -80,7 +80,7 @@ fn load(source: &Source, ctx: &egui::Context) -> State {
     std::thread::spawn(move || {
         let decoded = match &source {
             Source::File(path) => image_view::decode(path),
-            Source::Data(body, svg) => crate::debug::views::base64(body).ok_or_else(|| "The image data is not valid base64.".to_owned()).and_then(|bytes| image_view::decode_bytes(&bytes, *svg)),
+            Source::Data(body, svg) => crate::debug::base64(body).ok_or_else(|| "The image data is not valid base64.".to_owned()).and_then(|bytes| image_view::decode_bytes(&bytes, *svg)),
         };
         let _ = tx.send(decoded.map(shrink));
         ctx.request_repaint();
@@ -93,6 +93,7 @@ impl Previews {
         self.items.iter().any(|(s, state)| s == source && !matches!(state, State::Loading(_)))
     }
 
+    #[cfg(test)]
     pub(super) fn size(&self, source: &Source) -> Option<[u32; 2]> {
         self.items.iter().find(|i| i.0 == *source).and_then(|i| if let State::Ready(_, size, _) = i.1 { Some(size) } else { None })
     }
