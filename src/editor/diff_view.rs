@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 pub(super) const GAP: f32 = 26.0;
 const BAR: f32 = 28.0;
 pub(super) const RULER: f32 = 14.0;
+const NARROW: f32 = 900.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Side {
@@ -82,18 +83,22 @@ pub(super) struct Model {
     right: HashMap<usize, Vec<Range<usize>>>,
 }
 
-fn model(left: &str, right: &str) -> Model {
-    let hunks = diff::lines(left, right);
+fn model(left: &str, right: &str, trim: bool) -> Model {
+    let hunks = diff::lines_with(left, right, trim);
     let (a, b) = (diff::split(left), diff::split(right));
     let mut out = Model::default();
+    fn cut(s: &str, trim: bool) -> (&str, usize) {
+        if trim { (s.trim(), s.chars().count() - s.trim_start().chars().count()) } else { (s, 0) }
+    }
+    let shift = |ranges: Vec<Range<usize>>, by: usize| ranges.into_iter().map(|r| r.start + by..r.end + by).collect();
     for hunk in &hunks {
         for k in 0..hunk.left.len().min(hunk.right.len()) {
             let (l, r) = (hunk.left.start + k, hunk.right.start + k);
-            let (x, y) = (a[l].trim_end_matches('\n'), b[r].trim_end_matches('\n'));
+            let ((x, dx), (y, dy)) = (cut(a[l].trim_end_matches('\n'), trim), cut(b[r].trim_end_matches('\n'), trim));
             if x.len() + y.len() < 4000 {
                 let (ml, mr) = diff::intra(x, y);
-                out.left.insert(l, ml);
-                out.right.insert(r, mr);
+                out.left.insert(l, shift(ml, dx));
+                out.right.insert(r, shift(mr, dy));
             }
         }
     }
@@ -207,6 +212,7 @@ pub(super) struct DiffTab {
     rows: ((u64, usize), Vec<diff::Row>),
     viewer: Option<Viewer>,
     pub inline: bool,
+    trim: bool,
     pub collapse: bool,
     pub opened: Vec<usize>,
     pub scroll: f32,
@@ -241,6 +247,7 @@ impl DiffTab {
             rows: ((0, 0), vec![]),
             viewer: None,
             inline: load.inline,
+            trim: false,
             collapse: true,
             opened: vec![],
             scroll: 0.0,
@@ -269,9 +276,16 @@ impl DiffTab {
         (&self.spec.rel, &self.spec.left, self.spec.right.as_deref(), &self.model.hunks, &self.rows.1)
     }
 
+    fn configure(&mut self, settings: &Settings, width: f32) {
+        self.inline = !settings.diff_side_by_side || (settings.diff_inline_when_limited && width < NARROW);
+        if self.trim != settings.diff_ignore_trim_whitespace {
+            (self.trim, self.computed, self.job, self.rows.0) = (settings.diff_ignore_trim_whitespace, u64::MAX, None, (u64::MAX, 0));
+        }
+    }
+
     fn sync(&mut self, buf: &Document) {
         if self.computed != buf.version {
-            self.model = model(&self.left, &buf.rope.to_string());
+            self.model = model(&self.left, &buf.rope.to_string(), self.trim);
             self.computed = buf.version;
             self.job = None;
         }
@@ -295,9 +309,9 @@ impl DiffTab {
             return ctx.request_repaint_after(Duration::from_secs_f64(wait));
         }
         let (tx, rx) = channel();
-        let (left, right, version, ctx) = (self.left.clone(), buf.rope.to_string(), buf.version, ctx.clone());
+        let (left, right, version, ctx, trim) = (self.left.clone(), buf.rope.to_string(), buf.version, ctx.clone(), self.trim);
         std::thread::spawn(move || {
-            let _ = tx.send((version, model(&left, &right)));
+            let _ = tx.send((version, model(&left, &right, trim)));
             ctx.request_repaint();
         });
         self.job = Some(rx);
@@ -327,7 +341,7 @@ pub(super) struct Base {
 impl Base {
     fn sync(&mut self, buf: &Document) {
         if self.version != buf.version {
-            self.model = model(&self.text, &buf.rope.to_string());
+            self.model = model(&self.text, &buf.rope.to_string(), false);
             self.version = buf.version;
         }
     }
@@ -484,6 +498,25 @@ pub(super) fn caret_prefix(d: &DiffTab, line: usize) -> &'static str {
     }
 }
 
+fn old_line(hunks: &[Hunk], line: usize) -> Option<usize> {
+    if hunk_in(hunks, line, false).is_some() {
+        return None;
+    }
+    let before = hunks.partition_point(|h| h.right.end <= line);
+    Some(before.checked_sub(1).map_or(line, |i| line - hunks[i].right.end + hunks[i].left.end))
+}
+
+pub(super) fn old_gutter(d: &DiffTab, total: usize, glyph_w: f32) -> f32 {
+    if d.inline { (d.rope.len_lines().max(total).to_string().len().max(3) + 1) as f32 * glyph_w } else { 0.0 }
+}
+
+pub(super) fn inline_number(painter: &Painter, theme: &Theme, d: &DiffTab, line: usize, (old_x, mark_x, y): (f32, f32, f32), font: &FontId, color: egui::Color32) {
+    match old_line(&d.model.hunks, line) {
+        Some(l) => painter.text(pos2(old_x, y), Align2::RIGHT_CENTER, l + 1, font.clone(), color),
+        None => painter.text(pos2(mark_x, y), Align2::CENTER_CENTER, "+", font.clone(), theme.added),
+    };
+}
+
 pub(super) fn tint(painter: &Painter, theme: &Theme, d: &DiffTab, line: usize, band: Rect, x: &dyn Fn(usize) -> f32) {
     if hunk_in(&d.model.hunks, line, false).is_none() {
         return;
@@ -504,7 +537,7 @@ pub(super) fn paint_pads(
     top: &dyn Fn(usize) -> f32,
     lines: (usize, usize),
     clip: Rect,
-    (text_x, number_x): (f32, f32),
+    (text_x, number_x, mark_x): (f32, f32, f32),
     font: &FontId,
     style: typography::FontStyle,
     line_h: f32,
@@ -531,6 +564,7 @@ pub(super) fn paint_pads(
             let galley = painter.layout_job(style.apply(job(&text, 0..text.len(), d.hl.get(l), font, theme.text, &[], &[], &TextFormat::default())));
             marks(painter, &galley, text_x, row, d.model.left.get(&l), ui::with_alpha(theme.deleted, 0.45));
             painter.text(pos2(number_x, row.center().y), Align2::RIGHT_CENTER, l + 1, number_font.clone(), ui::with_alpha(theme.deleted, 0.9));
+            painter.text(pos2(mark_x, row.center().y), Align2::CENTER_CENTER, "-", number_font.clone(), theme.deleted);
             painter.galley(pos2(text_x, row.top() + (line_h - galley.size().y) / 2.0), galley, theme.text);
         }
     }
@@ -690,6 +724,7 @@ impl Editors {
             }
         };
         let mut fresh = DiffTab::new(&load, left);
+        fresh.trim = self.config.diff_ignore_trim_whitespace;
         if let Some(d) = self.docs.get(&doc) {
             fresh.sync(&d.buf);
         }
@@ -727,6 +762,7 @@ impl Editors {
     pub(super) fn diff_frame(&mut self, ui: &mut Ui, body: Rect, theme: &Theme, doc: &Doc, tab: &mut Tab, pending: &mut Vec<Command>) -> Rect {
         let Some(d) = tab.diff.as_mut() else { return body };
         let ctx = ui.ctx().clone();
+        d.configure(&self.config, body.width());
         d.refresh(&doc.buf, ui.input(|i| i.time), &ctx);
         let bar = Rect::from_min_size(body.min, vec2(body.width(), BAR));
         let docked = dock(d, body);
@@ -751,9 +787,13 @@ impl Editors {
         };
         let selected = tab.sels.iter().any(|s| !s.is_empty());
         let fold_icon = if d.collapse { icons::ARROWS_OUT_LINE_VERTICAL } else { icons::ARROWS_IN_LINE_VERTICAL };
-        let mut actions: Vec<(&str, Command)> =
-            vec![(if d.inline { icons::COLUMNS } else { icons::ROWS }, Command::ToggleInlineDiff), (fold_icon, Command::ToggleUnchangedRegions)];
-        actions.extend([(icons::ARROW_DOWN, Command::NextChange), (icons::ARROW_UP, Command::PrevChange)]);
+        let actions = [
+            (if d.inline { icons::COLUMNS } else { icons::ROWS }, Command::ToggleInlineDiff, false),
+            (icons::PARAGRAPH, Command::ToggleIgnoreTrimWhitespace, d.trim),
+            (fold_icon, Command::ToggleUnchangedRegions, false),
+            (icons::ARROW_DOWN, Command::NextChange, false),
+            (icons::ARROW_UP, Command::PrevChange, false),
+        ];
         let ranges = match d.spec.side() {
             Side::Working => vec![(icons::ARROW_U_UP_LEFT, Command::RevertSelectedRanges), (icons::PLUS, Command::StageSelectedRanges)],
             Side::Staged => vec![(icons::MINUS, Command::UnstageSelectedRanges)],
@@ -761,8 +801,8 @@ impl Editors {
         };
         ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 0.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (icon, cmd) in actions {
-                if ui::icon_button(ui, theme, icon, 22.0, false, &tip(&cmd, &ctx)).clicked() {
+            for (icon, cmd, on) in actions {
+                if ui::icon_button(ui, theme, icon, 22.0, on, &tip(&cmd, &ctx)).clicked() {
                     pending.push(cmd);
                 }
             }
@@ -1124,21 +1164,20 @@ impl Editors {
             d.viewer = Some(Viewer { change, focus: true, ..Viewer::default() });
             return true;
         }
+        match cmd {
+            ToggleInlineDiff => self.config.diff_side_by_side ^= true,
+            ToggleIgnoreTrimWhitespace => self.config.diff_ignore_trim_whitespace ^= true,
+            _ => {}
+        }
         let ranged = matches!(cmd, StageSelectedRanges | RevertSelectedRanges | UnstageSelectedRanges);
-        if !ranged && !matches!(cmd, NextChange | PrevChange | ShowNextChange | ShowPrevChange | ToggleInlineDiff | ToggleUnchangedRegions | StageHunk | RevertHunk | UnstageHunk) {
-            return false;
+        if !ranged && !matches!(cmd, NextChange | PrevChange | ShowNextChange | ShowPrevChange | ToggleUnchangedRegions | StageHunk | RevertHunk | UnstageHunk) {
+            return matches!(cmd, ToggleInlineDiff | ToggleIgnoreTrimWhitespace);
         }
         let at = self.diffs.at.take();
         let Some((g, t)) = self.active_tab() else { return true };
         let tab = &mut self.groups[g].tabs[t];
         let doc_id = tab.doc;
         let Some(doc) = self.docs.get_mut(&doc_id) else { return true };
-        if *cmd == ToggleInlineDiff {
-            if let Some(d) = tab.diff.as_mut() {
-                d.inline ^= true;
-            }
-            return true;
-        }
         if *cmd == ToggleUnchangedRegions {
             if let Some(d) = tab.diff.as_mut() {
                 (d.collapse, d.opened) = (!d.collapse, vec![]);
@@ -1227,11 +1266,11 @@ impl Editors {
                 tab.reveal = tab.sels.first().map(|s| s.head);
             }
             (StageHunk | StageSelectedRanges, Side::Working) => {
-                let target = diff::splice(&a, &b, &hunks, |l| !pick_left(l), pick_right);
+                let target = diff::splice(&a, &b, &hunks, |l| !pick_left(l), pick_right, true);
                 self.diffs.apply(top, rel, &eol(&left, crlf), &eol(&target, crlf), false, ctx);
             }
             (UnstageHunk | UnstageSelectedRanges, Side::Staged) => {
-                let target = diff::splice(&a, &b, &hunks, pick_left, |r| !pick_right(r));
+                let target = diff::splice(&a, &b, &hunks, pick_left, |r| !pick_right(r), false);
                 self.diffs.apply(top, rel, &eol(&target, crlf), &eol(&right, crlf), true, ctx);
             }
             (UnstageHunk | UnstageSelectedRanges, _) => self.banner = notice("Open the staged changes of this file to unstage.".to_owned()),
@@ -1282,8 +1321,12 @@ mod tests {
     }
 
     fn frame(ctx: &egui::Context, editors: &mut Editors, events: Vec<Event>) -> Vec<Command> {
-        let (theme, git, settings) = (Theme::dark(), crate::git::Git::new(), Settings::default());
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), events, focused: true, ..Default::default() };
+        frame_at(ctx, editors, events, 1000.0)
+    }
+
+    fn frame_at(ctx: &egui::Context, editors: &mut Editors, events: Vec<Event>, width: f32) -> Vec<Command> {
+        let (theme, git, settings) = (Theme::dark(), crate::git::Git::new(), editors.config.clone());
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 600.0))), events, focused: true, ..Default::default() };
         let mut cmds = vec![];
         let mut out = ctx.run_ui(input, |ui| editors.ui(ui, &theme, &settings, &git, &mut cmds));
         out.textures_delta.clear();
@@ -1495,7 +1538,7 @@ mod tests {
     #[test]
     fn lists_each_change_with_context_and_screen_reader_labels() {
         let (left, right) = ("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n", "a\nB\nc\nd\ne\nf\ng\nh\nj\nk\nl\n");
-        let m = model(left, right);
+        let m = model(left, right, false);
         let (a, b) = (diff::split(left), diff::split(right));
         let text = |lines: &[&str], at: usize| lines[at].trim_end_matches('\n').to_owned();
         let lines = |index| change_lines(&m.hunks, index, b.len(), |l| text(&a, l), |r| text(&b, r));
@@ -1567,6 +1610,84 @@ mod tests {
         press(&mut editors, key(Key::Escape, false));
         assert!(viewer(&editors).is_none() && editors.has_focus());
         command::set_context(Default::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inline_rows_put_removed_lines_above_their_replacement() {
+        let rows = |left: &str, right: &str| {
+            let hunks = diff::lines(left, right);
+            (diff::inline_pads(&hunks), (0..diff::split(right).len()).map(|r| old_line(&hunks, r)).collect::<Vec<_>>())
+        };
+        assert_eq!(rows("a\nb\nc\n", "a\nB\nc\n"), (vec![(1, 1)], vec![Some(0), None, Some(2)]));
+        assert_eq!(rows("a\nc\n", "a\nb\nc\n"), (vec![], vec![Some(0), None, Some(1)]));
+        assert_eq!(rows("a\nb\nc\n", "a\nc\n"), (vec![(1, 1)], vec![Some(0), Some(2)]));
+        assert_eq!(rows("x\na\nb\n", "a\nb\ny\nz\n"), (vec![(0, 1)], vec![Some(1), Some(2), None, None]));
+        assert_eq!(rows("a\nb\nc\n", "a\nb\n"), (vec![(2, 1)], vec![Some(0), Some(1)]));
+    }
+
+    #[test]
+    fn inline_view_edits_steps_and_stages_and_narrow_editors_fall_back_to_it() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let dir = repo("inline", "one\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+        std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\nfour\nfive\nsix\nSEVEN\n").unwrap();
+        let mut editors = Editors::new();
+        assert!(editors.compare("a.txt (changes)", &strings(&["diff", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the diff tab", |e| e.active_tab().is_some_and(|(g, t)| e.groups[g].tabs[t].diff.is_some()));
+        let inline = |e: &Editors| active(e).0.diff.as_ref().unwrap().inline;
+        frame_at(&ctx, &mut editors, vec![], 700.0);
+        assert!(inline(&editors));
+        frame(&ctx, &mut editors, vec![]);
+        assert!(!inline(&editors));
+        editors.config.diff_inline_when_limited = false;
+        frame_at(&ctx, &mut editors, vec![], 700.0);
+        assert!(!inline(&editors));
+
+        editors.exec(&Command::ToggleInlineDiff, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        assert!(inline(&editors) && !editors.config.diff_side_by_side);
+        assert_eq!(active(&editors).0.rows.1[..4], [0, 2, 3, 4]);
+        frame(&ctx, &mut editors, vec![Event::Text("x".into())]);
+        frame(&ctx, &mut editors, vec![]);
+        let (tab, buf) = active(&editors);
+        assert_eq!(buf.rope.to_string(), "one\nxTWO\nthree\nfour\nfive\nsix\nSEVEN\n");
+        assert!(tab.diff.as_ref().unwrap().computed == buf.version && hunks(&editors) == 2);
+
+        editors.exec(&Command::NextChange, &settings, &ctx);
+        assert_eq!(caret_line(&editors), 6);
+        editors.exec(&Command::PrevChange, &settings, &ctx);
+        assert_eq!(caret_line(&editors), 1);
+        editors.exec(&Command::StageHunk, &settings, &ctx);
+        settle(&ctx, &mut editors, "the staged hunk", |_| cached(&dir).contains("+xTWO"));
+        assert!(!cached(&dir).contains("SEVEN"), "{}", cached(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn ignoring_trim_whitespace_hides_indent_changes_and_stages_the_real_text() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let dir = repo("trim", "fn a() {\n    x\n\n    y\n}\n");
+        std::fs::write(dir.join("a.txt"), "fn a() {\n\tx\n\n    Y  \n}\n").unwrap();
+        let mut editors = Editors::new();
+        assert!(editors.compare("a.txt (changes)", &strings(&["diff", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the diff tab", |e| e.active_tab().is_some_and(|(g, t)| e.groups[g].tabs[t].diff.is_some()));
+        assert_eq!(hunks(&editors), 2);
+        editors.exec(&Command::ToggleIgnoreTrimWhitespace, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        assert_eq!(hunks(&editors), 1);
+        let d = active(&editors).0.diff.as_ref().unwrap();
+        assert_eq!((d.model.left.get(&3), d.model.right.get(&3)), (Some(&vec![4..5]), Some(&vec![4..5])));
+        editors.exec(&Command::GoTo(4, 1), &settings, &ctx);
+        editors.exec(&Command::StageHunk, &settings, &ctx);
+        settle(&ctx, &mut editors, "the staged hunk", |_| cached(&dir).contains("+    Y  "));
+        assert_eq!(crate::git::exec(&dir, &["show", ":a.txt"]).unwrap(), "fn a() {\n    x\n\n    Y  \n}\n");
+        settle(&ctx, &mut editors, "the reloaded diff", |e| hunks(e) == 0);
+        editors.exec(&Command::ToggleIgnoreTrimWhitespace, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        assert_eq!(hunks(&editors), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -673,6 +673,14 @@ impl Halo {
                 self.editors.vim.reset();
                 self.settings.save();
             }
+            ToggleInlineDiff => {
+                self.settings.diff_side_by_side ^= true;
+                self.settings.save();
+            }
+            ToggleIgnoreTrimWhitespace => {
+                self.settings.diff_ignore_trim_whitespace ^= true;
+                self.settings.save();
+            }
             ToggleWordWrap => {
                 self.settings.word_wrap = if self.settings.word_wrap == "off" { "on" } else { "off" }.into();
                 self.settings.save();

@@ -23,6 +23,19 @@ pub fn lines(left: &str, right: &str) -> Vec<Hunk> {
     diff(&split(left), &split(right))
 }
 
+pub fn lines_with(left: &str, right: &str, trim: bool) -> Vec<Hunk> {
+    if !trim {
+        return lines(left, right);
+    }
+    let key = |line: &str| {
+        let (body, nl) = line.strip_suffix('\n').map_or((line, false), |b| (b, true));
+        let (body, cr) = body.strip_suffix('\r').map_or((body, false), |b| (b, true));
+        (body.trim().to_owned(), cr, nl)
+    };
+    let keys = |text: &str| split(text).into_iter().map(key).collect::<Vec<_>>();
+    diff(&keys(left), &keys(right))
+}
+
 pub fn diff<T: Hash + Eq>(a: &[T], b: &[T]) -> Vec<Hunk> {
     let mut ids: HashMap<&T, u32> = HashMap::new();
     let mut id = |item| {
@@ -222,15 +235,15 @@ pub fn hunk_text(left: &[&str], right: &[&str], hunk: &Hunk, keep_left: impl Fn(
     join(out)
 }
 
-pub fn splice(left: &[&str], right: &[&str], hunks: &[Hunk], keep_left: impl Fn(usize) -> bool, keep_right: impl Fn(usize) -> bool) -> String {
+pub fn splice(left: &[&str], right: &[&str], hunks: &[Hunk], keep_left: impl Fn(usize) -> bool, keep_right: impl Fn(usize) -> bool, base_left: bool) -> String {
     let mut out: Vec<&str> = vec![];
-    let mut j = 0;
+    let (mut i, mut j) = (0, 0);
     for hunk in hunks {
-        out.extend(&right[j..hunk.right.start]);
+        out.extend(if base_left { &left[i..hunk.left.start] } else { &right[j..hunk.right.start] });
         kept(&mut out, left, right, hunk, &keep_left, &keep_right);
-        j = hunk.right.end;
+        (i, j) = (hunk.left.end, hunk.right.end);
     }
-    out.extend(&right[j..]);
+    out.extend(if base_left { &left[i..] } else { &right[j..] });
     join(out)
 }
 
@@ -308,8 +321,10 @@ mod tests {
             assert!(hunks.windows(2).all(|w| w[0].left.end < w[1].left.start && w[0].right.end < w[1].right.start));
             let (sa, sb): (Vec<String>, Vec<String>) = (a.iter().map(|c| format!("{c}\n")).collect(), b.iter().map(|c| format!("{c}\n")).collect());
             let (ra, rb): (Vec<&str>, Vec<&str>) = (sa.iter().map(String::as_str).collect(), sb.iter().map(String::as_str).collect());
-            assert_eq!(splice(&ra, &rb, &hunks, |_| false, |_| true), sb.concat());
-            assert_eq!(splice(&ra, &rb, &hunks, |_| true, |_| false), sa.concat());
+            for base in [false, true] {
+                assert_eq!(splice(&ra, &rb, &hunks, |_| false, |_| true, base), sb.concat());
+                assert_eq!(splice(&ra, &rb, &hunks, |_| true, |_| false, base), sa.concat());
+            }
             let widest: usize = hunks.iter().map(|h| h.left.len().max(h.right.len())).sum();
             assert_eq!(align(&hunks, a.len(), b.len()).len(), lcs(&a, &b) + widest);
         }
@@ -327,6 +342,22 @@ mod tests {
         let big: String = (0..3000).map(|i| format!("line {i}\n")).collect();
         let edited = big.replace("line 1500\n", "changed\n").replace("line 10\n", "");
         assert_eq!(lines(&big, &edited), vec![hunk(10..11, 10..10), hunk(1500..1501, 1499..1500)]);
+    }
+
+    #[test]
+    fn ignores_leading_and_trailing_whitespace_only_when_asked() {
+        let (old, new) = ("fn a() {\n    x\ny\nz\n", "fn a() {\n\tx\ny  \nZ\n");
+        assert_eq!(lines_with(old, new, false), vec![hunk(1..4, 1..4)]);
+        assert_eq!(lines_with(old, new, true), vec![hunk(3..4, 3..4)]);
+        assert_eq!(lines_with("a b\n", "a  b\n", true), vec![hunk(0..1, 0..1)]);
+        for trim in [false, true] {
+            assert_eq!(lines_with("a\r\nb\n", "a\nb\n", trim), vec![hunk(0..1, 0..1)]);
+            assert_eq!(lines_with("a\nb", "a\nb\n", trim), vec![hunk(1..2, 1..2)]);
+        }
+        let (a, b) = (split(old), split(new));
+        let hunks = lines_with(old, new, true);
+        assert_eq!(splice(&a, &b, &hunks, |_| false, |_| true, true), "fn a() {\n    x\ny\nZ\n");
+        assert_eq!(splice(&a, &b, &hunks, |_| true, |_| false, false), "fn a() {\n\tx\ny  \nz\n");
     }
 
     #[test]
@@ -390,8 +421,8 @@ mod tests {
         let (left, right) = (split(old), split(new));
         let hunks = diff(&left, &right);
         assert_eq!(hunks, vec![hunk(1..3, 1..3), hunk(4..4, 4..5)]);
-        assert_eq!(splice(&left, &right, &hunks, |l| l != 1, |r| r == 1), "a\nB\nc\nd\n");
-        assert_eq!(splice(&left, &right, &hunks, |_| false, |_| true), new);
+        assert_eq!(splice(&left, &right, &hunks, |l| l != 1, |r| r == 1, false), "a\nB\nc\nd\n");
+        assert_eq!(splice(&left, &right, &hunks, |_| false, |_| true, true), new);
         assert_eq!(hunk_text(&left, &right, &hunks[0], |_| true, |_| false), "b\nc\n");
         assert_eq!(hunk_text(&split("a\nc"), &split("a\nb\n"), &hunk(1..2, 1..2), |_| true, |_| true), "c\nb\n");
     }

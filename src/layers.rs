@@ -16,6 +16,8 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("icon_theme", "workbench.iconTheme"),
     ("shell_integration", "terminal.integrated.shellIntegration.enabled"),
     ("diff_side_by_side", "diffEditor.renderSideBySide"),
+    ("diff_inline_when_limited", "diffEditor.useInlineViewWhenSpaceIsLimited"),
+    ("diff_ignore_trim_whitespace", "diffEditor.ignoreTrimWhitespace"),
     ("files_exclude", "files.exclude"),
     ("compact_folders", "explorer.compactFolders"),
     ("confirm_drag_and_drop", "explorer.confirmDragAndDrop"),
