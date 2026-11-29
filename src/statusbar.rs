@@ -223,6 +223,17 @@ impl Halo {
                                 self.cmds.push(Command::GoToLine);
                             }
                         }
+                        if crate::python::is_python(self.editors.active_path().as_deref()) {
+                            let label = match (&self.python.current, &self.python.label) {
+                                (None, _) => "Select Interpreter".to_owned(),
+                                (Some(_), Some(label)) => label.clone(),
+                                (Some(path), None) => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                            };
+                            let tip = self.python.current.as_ref().map_or("Select a Python interpreter".to_owned(), |p| format!("{} (click to change)", p.display()));
+                            if item(ui, &theme, &label, false, &tip).clicked() {
+                                self.cmds.push(Command::SelectPythonInterpreter);
+                            }
+                        }
                         if let Some((status, tip)) = self.editors.lsp.status() {
                             item(ui, &theme, &format!("{} {status}", icons::PLUGS_CONNECTED), false, &tip);
                         }

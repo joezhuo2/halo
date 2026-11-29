@@ -192,6 +192,8 @@ pub const SETTINGS: &[Meta] = &[
     m("associations", 5, LANG, "File Associations", "Open files with an extension as another language, given by its name or its extension.", Kind::Custom),
     m("lsp", 5, "Language Servers", "Enabled", "Start the language server of a file for diagnostics, completion, hover, navigation, rename and formatting.", Kind::Toggle),
     m("servers", 5, "Language Servers", "Commands", "The command that starts the server for each file extension. It must be on PATH and speak LSP over standard input and output.", Kind::Custom),
+    m("python_default_interpreter", 5, "Python", "Default Interpreter Path", "The Python interpreter used when none is selected with Python: Select Interpreter. ${workspaceFolder} is replaced by the folder.", Kind::Custom),
+    m("python_activate_environment", 5, "Python", "Activate Environment in Terminals", "Start new terminals with the selected virtual or conda environment active.", Kind::Toggle),
     m("inline_values", 5, "Debugging", "Inline Values", "Show variable values beside source lines while debugging is paused.", Kind::Toggle),
     m("debug_adapters", 5, "Debugging", "Debug Adapters", "The command that starts the debug adapter for each launch.json type. {port} makes Halo connect to it over TCP.", Kind::Custom),
 ];
@@ -633,6 +635,7 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
         "terminal_font_family" => font_family(ui, &mut s.terminal_font_family, "Editor font", page),
         "rulers" => rulers(ui, s),
         "word_separators" => drop(field(ui, &mut s.word_separators, 320.0, "separators")),
+        "python_default_interpreter" => drop(field(ui, &mut s.python_default_interpreter, 320.0, "python")),
         "colors" => colors(ui, theme, s),
         "theme" | "icon_theme" => {
             let (themes, icon_themes) = page

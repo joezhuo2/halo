@@ -59,6 +59,8 @@ pub struct Settings {
     pub servers: BTreeMap<String, String>,
     pub inline_values: bool,
     pub debug_adapters: BTreeMap<String, String>,
+    pub python_default_interpreter: String,
+    pub python_activate_environment: bool,
     pub diagnostics: bool,
     pub status_problems: bool,
     pub font_ligatures: bool,
@@ -260,6 +262,8 @@ impl Default for Settings {
             ]
             .map(|(kind, command)| (kind.to_owned(), command.to_owned()))
             .into(),
+            python_default_interpreter: String::new(),
+            python_activate_environment: true,
             diagnostics: true,
             status_problems: true,
             font_ligatures: false,
@@ -557,6 +561,7 @@ pub struct Session {
     pub function_breakpoints: BTreeMap<PathBuf, Vec<crate::debug::FunctionBreakpoint>>,
     pub style_marks: crate::editor::mark_style::Files,
     pub bookmarks: BTreeMap<PathBuf, crate::editor::bookmarks::Files>,
+    pub python: BTreeMap<PathBuf, PathBuf>,
     pub layouts: crate::editor::layouts::Saved,
     pub layout: crate::workbench::Workbench,
 }
@@ -584,6 +589,7 @@ impl Default for Session {
             function_breakpoints: BTreeMap::new(),
             style_marks: BTreeMap::new(),
             bookmarks: BTreeMap::new(),
+            python: BTreeMap::new(),
             layouts: BTreeMap::new(),
             layout: Default::default(),
         }

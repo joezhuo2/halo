@@ -52,6 +52,8 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("local_history", "workbench.localHistory.enabled"),
     ("format_on_save", "editor.formatOnSave"),
     ("code_actions_on_save", "editor.codeActionsOnSave"),
+    ("python_default_interpreter", "python.defaultInterpreterPath"),
+    ("python_activate_environment", "python.terminal.activateEnvironment"),
     ("format_on_paste", "editor.formatOnPaste"),
     ("format_on_type", "editor.formatOnType"),
     ("linked_editing", "editor.linkedEditing"),

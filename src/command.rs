@@ -320,6 +320,9 @@ pub enum Command {
     InlineChat,
     ShowProblems,
     RestartLanguageServers,
+    SelectPythonInterpreter,
+    SetPythonInterpreter(Option<PathBuf>),
+    BrowsePythonInterpreter,
 
     NewTerminal,
     NewTerminalWith(String),
@@ -839,7 +842,7 @@ pub fn all() -> Vec<Command> {
         ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, JumpToVisible, ShowTodos, ReopenClosed,
         KeepEditor, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
         GoToWorkspaceSymbol, ShowCallHierarchy, ShowTypeHierarchy, CursorWordPartLeft, CursorWordPartRight,
-        ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers,
+        ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers, SelectPythonInterpreter,
         TriggerInlineSuggestion, SuggestNextEdit,
         RunFile, StartDebugging, RunWithoutDebugging, StopDebugging, RestartDebugging, PauseDebugging, StepOver, StepInto, StepOut, RunToCursor, JumpToCursor,
         ToggleBreakpoint, EditBreakpoint, AddFunctionBreakpoint, BreakOnValueChange, RemoveAllBreakpoints, AddWatch, AddConfiguration,
@@ -1030,6 +1033,7 @@ impl Command {
             Self::RestCancel => return "rest-client.cancel-request".into(),
             Self::FoldLevel(level) => return format!("foldLevel{level}"),
             Self::InlineChat => return "inlineChat.start".into(),
+            Self::SelectPythonInterpreter => return "python.setInterpreter".into(),
             _ => {}
         }
         let name = format!("{self:?}");
@@ -1078,7 +1082,8 @@ impl Command {
             | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy => "Go",
             NewSearchEditor | OpenSearchEditor | RerunSearchEditorSearch | ToggleSearchEditorContextLines | ToggleSearchEditorCaseSensitive
             | ToggleSearchEditorWholeWord | ToggleSearchEditorRegex => "Go",
-            ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers => "Language",
+            ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers
+            | SelectPythonInterpreter | SetPythonInterpreter(_) | BrowsePythonInterpreter => "Language",
             TriggerInlineSuggestion | SuggestNextEdit => "Language",
             RunFile | RunTask(_) | RunTaskPicker | RunBuildTask | RunTestTask | RerunLastTask | RestRequest | RestRerun | RestCancel | TerminateTask | ShowRunningTasks
             | ConfigureDefaultBuildTask | OpenTasksJson | RunTaskLabel(_) | TerminateTaskLabel(_) | RevealTask(_) | SetDefaultBuild(_)
@@ -1411,6 +1416,9 @@ impl Command {
             InlineChat => "Inline Chat: Start",
             ShowProblems => "Problems",
             RestartLanguageServers => "Restart Language Servers",
+            SelectPythonInterpreter => "Python: Select Interpreter",
+            SetPythonInterpreter(_) => "Python: Use Interpreter",
+            BrowsePythonInterpreter => "Python: Enter Interpreter Path...",
             NewTerminal => "New Terminal",
             NewTerminalWith(_) => "New Terminal",
             SplitTerminal => "Split Terminal",

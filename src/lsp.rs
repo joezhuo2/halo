@@ -669,6 +669,14 @@ pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&paths).find_map(|dir| extensions.iter().map(|e| dir.join(format!("{name}{e}"))).find(|p| p.is_file()))
 }
 
+fn python_section(section: &str, python: Option<&str>) -> Value {
+    match (section, python) {
+        ("python", Some(path)) => json!({"pythonPath": path, "defaultInterpreterPath": path}),
+        ("pylsp", Some(path)) => json!({"plugins": {"jedi": {"environment": path}}}),
+        _ => Value::Null,
+    }
+}
+
 fn workspace_folders(folders: &[(PathBuf, String)]) -> Value {
     Value::Array(folders.iter().map(|(path, name)| json!({"uri": uri(path), "name": name})).collect())
 }
@@ -929,6 +937,7 @@ pub struct Lsp {
     replies: HashMap<u64, Option<Value>>,
     problems: BTreeMap<String, FileProblems>,
     pub edits: Vec<Value>,
+    python: Option<String>,
     pub log: Vec<String>,
     pub epoch: u64,
     pub settled: u64,
@@ -1090,6 +1099,15 @@ impl Lsp {
         }
     }
 
+    pub fn set_python(&mut self, python: Option<String>) {
+        if self.python == python {
+            return;
+        }
+        self.python = python;
+        let settings = json!({"python": python_section("python", self.python.as_deref()), "pylsp": python_section("pylsp", self.python.as_deref())});
+        self.servers.iter_mut().for_each(|s| s.notify("workspace/didChangeConfiguration", json!({"settings": settings})));
+    }
+
     #[cfg(test)]
     pub fn fake(&mut self, path: &Path, caps: Value) -> (Receiver<String>, Sender<Value>) {
         let ((tx, out), (back, rx)) = (channel(), channel());
@@ -1198,7 +1216,7 @@ impl Lsp {
             }
             (_, Some(id)) => {
                 let result = match method.as_str() {
-                    "workspace/configuration" => Value::Array(vec![Value::Null; params["items"].as_array().map_or(0, Vec::len)]),
+                    "workspace/configuration" => params["items"].as_array().into_iter().flatten().map(|item| python_section(item["section"].as_str().unwrap_or_default(), self.python.as_deref())).collect(),
                     "workspace/workspaceFolders" => workspace_folders(&self.folders),
                     "workspace/applyEdit" => {
                         self.edits.push(params["edit"].clone());

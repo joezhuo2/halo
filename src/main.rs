@@ -31,6 +31,7 @@ mod icon_theme;
 mod lsp;
 mod notifications;
 mod output;
+mod python;
 mod run_form;
 mod scm;
 mod scratch;
