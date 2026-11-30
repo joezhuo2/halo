@@ -245,12 +245,27 @@ language you want diagnostics and completion in. Each is optional.
   are not.
 - **Markdown preview** (`Ctrl+Shift+V`, or `Ctrl+K V` to the side) follows
   the source as you type and scroll. Tables size their columns to the
-  content and code blocks have a copy button.
+  content and code blocks have a copy button. It renders the HTML that
+  READMEs use (centred images and badges, `<details>`, `<kbd>`, tables,
+  `<sub>`/`<sup>`, alignment), typesets TeX math (`$...$`, `$$...$$` and
+  `math` code blocks) and draws Mermaid flowcharts, sequence diagrams and
+  pie charts from `mermaid` code blocks. Right-click a diagram to copy its
+  source or save it as SVG.
 - **Markdown editing:** completions for paths and heading anchors inside
   links, warnings for links to missing files and headings
   (`markdown.validate.enabled`), `Ctrl+V` with an image on the clipboard
   saves it as `image.png` next to the file and links it (Windows), and
-  `Shift`+drop of files inserts links to them.
+  `Shift`+drop of files inserts links to them. `Enter` continues lists,
+  task lists and quotes, and `Tab` / `Shift+Tab` indent list items.
+  `Ctrl+B`, `Ctrl+I` and `Alt+S` toggle bold, italic and strikethrough
+  (`halo.markdown.formatKeys` turns the keys off). Markdown: Format Table
+  aligns a table and `Tab` moves between its cells; Markdown: Create Table
+  of Contents inserts one and it is updated on save. The status bar shows a
+  word count for Markdown and plain text files.
+- **File icons:** every supported language and common files such as
+  `Dockerfile`, `Makefile`, `Cargo.toml`, `package.json`, lock files, images,
+  archives and fonts have their own coloured icon in the Explorer, tabs,
+  Quick Open and Source Control.
 - **Vim mode** (off by default; Toggle Vim Mode, or Settings > Text Editor):
   normal, insert, visual and visual line modes with counts, the motions
   `hjkl w b e W B E 0 ^ $ gg G f t F T ; , { } % n N * #`, the operators
@@ -708,7 +723,9 @@ The sun or moon at the right end of the status bar also switches the theme.
   the distro for WSL folders).
 - Debug lenses work for single cargo tests; other runnables fall back to
   Run.
-- The Markdown preview does not render HTML tags.
+- The Markdown preview renders a subset of HTML and TeX, with no scripts or
+  styles, and Mermaid only for flowcharts, sequence diagrams and pie charts;
+  other diagram types show their source.
 - Copy with syntax highlighting, pasting images and audio cues are Windows
   only.
 - Call and type hierarchy list one level at a time.

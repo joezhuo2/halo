@@ -6,6 +6,26 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-11-29
+
+### Added
+
+- Markdown files get list continuation on Enter, Tab and Shift+Tab to indent
+  list items, `Ctrl+B` / `Ctrl+I` / `Alt+S` to toggle bold, italic and
+  strikethrough, a table formatter with Tab between cells, and Create and
+  Update Table of Contents, updated on save (#29).
+- The status bar shows a word count for Markdown and plain text files; click
+  it for characters and reading time (#29).
+- The Markdown preview renders the HTML that READMEs use (centred images and
+  badges, `<details>`, `<kbd>`, tables, alignment) and typesets TeX math in
+  `$...$`, `$$...$$` and `math` code blocks (#30).
+- The Markdown preview draws Mermaid flowcharts, sequence diagrams and pie
+  charts, with Copy Source and Save as SVG on right-click. Other diagram
+  types show their source (#30).
+- Every supported language and common files such as Dockerfile, Makefile,
+  Cargo.toml, package.json, lock files, images, archives and fonts have
+  their own coloured file icon (#23).
+
 ## [0.2.5] - 2026-11-29
 
 ### Added
