@@ -486,8 +486,7 @@ mod tests {
     #[test]
     fn queues_attached_text_until_the_session_runs() {
         let ctx = egui::Context::default();
-        let mut panel = AiPanel::default();
-        panel.pending = Some(("@a.rs ".into(), 0.0));
+        let mut panel = AiPanel { pending: Some(("@a.rs ".into(), 0.0)), ..Default::default() };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, &Theme::dark(), &mut Settings::default(), None, &mut vec![]));
         out.textures_delta.clear();
         assert!(panel.pending.is_none());
