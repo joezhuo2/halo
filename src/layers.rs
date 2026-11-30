@@ -56,6 +56,8 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("breadcrumbs", "breadcrumbs.enabled"),
     ("inline_values", "debug.inlineValues"),
     ("inline_blame", "git.blame.editorDecoration.enabled"),
+    ("github_checks", "halo.github.checks.enabled"),
+    ("github_checks_notify", "halo.github.checks.notify"),
     ("local_history", "workbench.localHistory.enabled"),
     ("format_on_save", "editor.formatOnSave"),
     ("code_actions_on_save", "editor.codeActionsOnSave"),
