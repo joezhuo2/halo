@@ -94,6 +94,23 @@ impl Halo {
                         if item(ui, &theme, &label, self.git.busy(), tip).clicked() {
                             self.cmds.push(Command::GitSync);
                         }
+                        if let Some((state, tip)) = self.github.status() {
+                            use crate::github::Combined;
+                            let spin = state == Combined::Running && ui.input(|i| i.viewport().focused.unwrap_or(true));
+                            let label = match state {
+                                _ if spin => "    ",
+                                Combined::Running => icons::CIRCLE_NOTCH,
+                                Combined::Failure => icons::X_CIRCLE,
+                                _ => icons::CHECK_CIRCLE,
+                            };
+                            let resp = item(ui, &theme, label, state == Combined::Failure, &tip);
+                            if spin {
+                                ui::spinner(ui, resp.rect.center(), 5.0, theme.text_dim);
+                            }
+                            if resp.clicked() {
+                                self.cmds.push(Command::ShowChecks);
+                            }
+                        }
                     }
 
                     if let Some((label, tip, diff)) = self.editors.blame_item(ui.ctx()) {
@@ -147,6 +164,16 @@ impl Halo {
                         crate::notifications::set_bell(resp.rect);
                         if resp.clicked() {
                             self.cmds.push(Command::ShowNotifications);
+                        }
+                        let live = self.live.as_ref().map(|l| l.port);
+                        if live.is_some() || self.editors.has_open(crate::live_server::is_html) {
+                            let (label, tip, cmd) = match live {
+                                Some(port) => (format!("{} Port: {port}", icons::BROADCAST), "Click to stop Live Server", Command::StopLiveServer),
+                                None => (format!("{} Go Live", icons::BROADCAST), "Click to start Live Server and open the page", Command::OpenWithLiveServer),
+                            };
+                            if item(ui, &theme, &label, false, tip).clicked() {
+                                self.cmds.push(cmd);
+                            }
                         }
                         let icon = if theme.dark { icons::SUN } else { icons::MOON };
                         if item(ui, &theme, icon, false, "Color theme").clicked() {
@@ -218,6 +245,21 @@ impl Halo {
                                 Some(Pick::Encoding(encoding, reopen)) => self.editors.set_encoding(encoding, reopen),
                                 Some(Pick::Eol(crlf)) => self.editors.set_eol(crlf),
                                 None => {}
+                            }
+                            if let Some(count) = self.editors.word_count(ui.ctx()) {
+                                let text = match count.selected {
+                                    Some((words, _)) => format!("{words} of {} words", count.words),
+                                    None => format!("{} words", count.words),
+                                };
+                                let words = item(ui, &theme, &text, false, "Word count");
+                                egui::Popup::menu(&words).show(|ui| {
+                                    ui::menu_pad(ui);
+                                    let minutes = count.words.div_ceil(200).max(1);
+                                    ui.label(format!("{} words\n{} characters\n{minutes} min read", count.words, count.chars));
+                                    if let Some((words, chars)) = count.selected {
+                                        ui.label(format!("Selection: {words} words, {chars} characters"));
+                                    }
+                                });
                             }
                             let mut position = format!("Ln {}, Col {}", status.line, status.column);
                             if status.cursors > 1 {

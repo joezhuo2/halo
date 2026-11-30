@@ -68,23 +68,15 @@ fn remote(dir: &Path) -> String {
 }
 
 pub fn web_url(remote: &str, hash: &str) -> Option<(&'static str, String)> {
-    let remote = remote.trim().trim_end_matches('/');
-    let remote = remote.strip_suffix(".git").unwrap_or(remote);
-    let (authority, path) = match remote.split_once("://") {
-        Some((_, rest)) => rest.split_once('/')?,
-        None => remote.split_once(':')?,
+    use crate::github::Forge;
+    let (forge, base) = crate::github::remote_web(remote)?;
+    let (name, route) = match forge {
+        Forge::GitHub => ("GitHub", "commit"),
+        Forge::GitLab => ("GitLab", "-/commit"),
+        Forge::Bitbucket => ("Bitbucket", "commits"),
+        Forge::Other => return None,
     };
-    let host = authority.rsplit('@').next()?.split(':').next()?;
-    let host = host.trim_start_matches("ssh.").trim_start_matches("altssh.");
-    let path = path.trim_matches('/');
-    let lower = host.to_ascii_lowercase();
-    let (name, route) = match () {
-        _ if lower.contains("github") => ("GitHub", "commit"),
-        _ if lower.contains("gitlab") => ("GitLab", "-/commit"),
-        _ if lower.contains("bitbucket") => ("Bitbucket", "commits"),
-        _ => return None,
-    };
-    (!path.is_empty()).then(|| (name, format!("https://{host}/{path}/{route}/{hash}")))
+    Some((name, format!("{base}/{route}/{hash}")))
 }
 
 type Detail = (String, Option<(&'static str, String)>);

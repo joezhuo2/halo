@@ -39,6 +39,7 @@ pub struct Halo {
     pub scm: Scm,
     pub(crate) timeline: Timeline,
     pub compare: crate::history::Compare,
+    pub(crate) github: crate::github::GitHub,
     pub accounts: Accounts,
     pub editors: Editors,
     pub bottom: BottomPanel,
@@ -72,6 +73,7 @@ pub struct Halo {
     pub debug: crate::debug::Debug,
     pub testing: crate::testing::Testing,
     pub(crate) database: crate::database::Database,
+    pub docker: crate::docker::Docker,
     pub(crate) dragging: Option<crate::workbench::View>,
     pub(crate) seen_panel: (crate::terminal::PanelTab, bool),
     last_escape: f64,
@@ -81,6 +83,7 @@ pub struct Halo {
     reveal_at: Option<u64>,
     jump: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
     pub(crate) startup: Option<Startup>,
+    pub(crate) live: Option<crate::live_server::Server>,
 }
 
 pub(crate) struct Startup {
@@ -198,6 +201,7 @@ impl Halo {
             scm: Scm::new(),
             timeline: Timeline::default(),
             compare: Default::default(),
+            github: Default::default(),
             accounts: Accounts::default(),
             editors: Editors::new(),
             bottom: BottomPanel::new(),
@@ -231,6 +235,7 @@ impl Halo {
             debug: Default::default(),
             testing: Default::default(),
             database: Default::default(),
+            docker: Default::default(),
             dragging: None,
             seen_panel: (crate::terminal::PanelTab::Terminal, false),
             last_escape: f64::NEG_INFINITY,
@@ -240,6 +245,7 @@ impl Halo {
             reveal_at: None,
             jump: None,
             startup: None,
+            live: None,
         };
         app.editors.style_marks.clone_from(&app.session.style_marks);
         app.search.recent.clone_from(&app.session.recent_commands);
@@ -299,6 +305,7 @@ impl Halo {
     fn configure_workspace(&mut self, workspace: Workspace, ctx: &egui::Context) {
         let folder = workspace.first();
         if self.session.folder != folder {
+            self.live = None;
             crate::terminal_restore::save(&self.bottom, &self.editors, &self.settings, self.session.folder.as_deref());
         }
         crate::debug::store(&mut self.session, &self.editors.marks);
@@ -511,6 +518,7 @@ impl Halo {
                 }
             },
             CloseFolder => self.set_folder(None, ctx),
+            OpenWithLiveServer | OpenWithLiveServerAt(_) | StopLiveServer => self.live_command(cmd),
             NewWindow | OpenFolderInNewWindow | DuplicateWorkspace => self.window_command(&cmd),
             OpenSettings => self.page.open = true,
             CustomizeMenus => self.page.show_menus(),
@@ -573,6 +581,8 @@ impl Halo {
             ShowTesting => self.reveal(View::Testing),
             ShowDatabase => self.reveal(View::Database),
             Database(_) | DatabaseAt(..) => self.database_exec(&cmd, ctx),
+            ShowDocker => self.reveal(View::Docker),
+            Docker(_) | DockerOn(..) => self.docker_exec(cmd, ctx),
             RunAllTests | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
             | RunAllTestsWithCoverage | ToggleCoverageDisplay => self.testing_exec(&cmd, ctx),
             StartDebugging | RunWithoutDebugging | StopDebugging | RestartDebugging | PauseDebugging | StepOver | StepInto | StepOut
@@ -594,6 +604,38 @@ impl Halo {
                 let folder = self.session.folder.clone();
                 self.ai.review.exec(&cmd, folder.as_deref(), ctx);
             }
+            AiConfigureMcp => {
+                self.reveal(View::Ai);
+                self.ai.mcp.show(self.session.folder.as_deref(), &self.settings.ai_mcp_servers);
+            }
+            AiWriteMcpGemini => self.ai.write_gemini(&self.settings, self.session.folder.as_deref()),
+            AiAddFileToChat | AiAddSelectionToChat | AiAddPathsToChat(_) => {
+                let refs = match &cmd {
+                    AiAddPathsToChat(paths) => paths.iter().cloned().map(crate::ai::Ref::Path).collect(),
+                    _ => self.editors.chat_ref(cmd == AiAddSelectionToChat).into_iter().collect::<Vec<_>>(),
+                };
+                if refs.is_empty() {
+                    crate::ui::notify_info("Open a file to add it to the chat.");
+                } else {
+                    self.reveal(View::Ai);
+                    self.ai.attach(&refs, &self.settings, self.session.folder.as_deref(), ctx);
+                }
+            }
+            AiApplyCodeBlock | AiInsertCodeBlock => match self.ai.last_block(&self.theme) {
+                Some(text) => self.cmds.push(if cmd == AiApplyCodeBlock { AiApplyCode(text) } else { AiInsertCode(text) }),
+                None => crate::ui::notify_info("No code block was found in the AI chat."),
+            },
+            AiApplyCode(text) => {
+                if let Err(error) = self.editors.chat_apply(&text) {
+                    crate::ui::notify(error);
+                }
+            }
+            AiInsertCode(text) => {
+                if !self.editors.chat_insert(&text) {
+                    crate::ui::notify_info("Open a file to insert the code into.");
+                }
+            }
+            AiNewFile(text) => self.editors.open_untitled(&text),
             ToggleFullScreen | ToggleZenMode | ToggleCenteredLayout | ToggleSidebarPosition | ToggleSecondarySidebar | MovePanelLeft
             | MovePanelRight | MovePanelBottom | MovePanelTop | TogglePanelPosition | ToggleMaximizedPanel | AlignPanelCenter
             | AlignPanelJustify | AlignPanelLeft | AlignPanelRight | ActivityBarSide | ActivityBarTop | ActivityBarHidden | MoveView
@@ -947,6 +989,7 @@ impl Halo {
                 self.after_save(ctx);
             }
             other if self.exec_compare(&other, ctx) => {}
+            other if self.exec_github(&other, ctx) => {}
             other if self.python_exec(&other, ctx) => {}
             other => {
                 let _ = match self.zone {
@@ -967,6 +1010,9 @@ impl Halo {
 
     fn after_save(&mut self, ctx: &egui::Context) {
         crate::a11y::saved(ctx.input(|i| i.time));
+        if let Some(live) = &self.live {
+            live.poke();
+        }
         self.git.refresh(ctx);
         self.explorer.refresh();
         let active = self.editors.active_path();
@@ -1045,6 +1091,7 @@ impl Halo {
             ("isLinux", cfg!(target_os = "linux").into()),
             ("isMac", cfg!(target_os = "macos").into()),
             ("config.terminal.integrated.sendKeybindingsToShell", self.settings.send_keybindings_to_shell.into()),
+            ("config.halo.markdown.formatKeys", self.settings.markdown_format_keys.into()),
         ]
         .into_iter()
         .map(|(k, v): (&str, serde_json::Value)| (k.to_owned(), v))
@@ -1257,6 +1304,7 @@ impl Halo {
             self.timeline.reload();
         }
         self.poll_compare(&ctx);
+        self.poll_github(&ctx);
         if self.startup.is_none() {
             self.poll_ipc(&ctx);
         }
@@ -1331,6 +1379,7 @@ impl Halo {
         self.debug_frame(&ctx, window.top() + 44.0);
         self.testing_frame(&ctx);
         self.database_frame(&ctx);
+        self.docker_frame(&ctx);
         self.dialogs(&ctx);
         if std::mem::take(&mut self.editors.escaped) && !overlay && self.showing(View::Explorer)
             && let Some(path) = self.editors.active_path()

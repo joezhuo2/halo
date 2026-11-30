@@ -68,9 +68,11 @@ pub struct Pr {
     pub mergeable: String,
     pub review_decision: String,
     pub is_draft: bool,
+    #[serde(default)]
+    pub status_check_rollup: Option<Vec<crate::github::Rollup>>,
 }
 
-const PR_FIELDS: &str = "number,title,headRefName,mergeable,reviewDecision,isDraft";
+const PR_FIELDS: &str = "number,title,headRefName,mergeable,reviewDecision,isDraft,statusCheckRollup";
 
 #[derive(PartialEq, Eq, Debug)]
 struct Entry {

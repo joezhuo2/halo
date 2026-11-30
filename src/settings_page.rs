@@ -121,6 +121,7 @@ pub const SETTINGS: &[Meta] = &[
     m("linked_editing", 0, ED, "Linked Editing", "Rename the matching HTML, XML or JSX tag while you edit a tag name.", Kind::Toggle),
     m("inline_suggest", 0, ED, "Inline Suggestions", "Show an AI completion as dimmed text after the cursor when you pause typing. Tab accepts it. Each request runs the Claude or Codex CLI and uses its quota.", Kind::Toggle),
     m("inline_edits", 0, ED, "Next Edit Suggestions", "After you edit and pause, ask the AI for the next likely edit in the file. Tab jumps to it and Tab again applies it. Each request uses the CLI's quota.", Kind::Toggle),
+    m("ai_mcp_servers", 0, ED, "AI MCP Servers", "MCP servers given to every AI CLI in every folder. Edit them with AI: Configure MCP Servers; a folder's own servers are in its .mcp.json.", Kind::Custom),
     m("diagnostics", 0, PROBLEMS, "Diagnostics", "Underline errors and warnings, and list them in the Problems panel.", Kind::Toggle),
     m("status_problems", 0, PROBLEMS, "Status Bar Counts", "Show the number of errors and warnings in the status bar.", Kind::Toggle),
     m("markdown_validate", 0, PROBLEMS, "Validate Markdown Links", "Warn about links in Markdown files to files, headings and link definitions that do not exist.", Kind::Toggle),
@@ -132,6 +133,8 @@ pub const SETTINGS: &[Meta] = &[
     m("insert_final_newline", 1, FILES, "Insert Final Newline", "End the file with a line break when it is saved.", Kind::Toggle),
     m("trim_final_newlines", 1, FILES, "Trim Final Newlines", "Remove the empty lines after the last line break when a file is saved.", Kind::Toggle),
     m("eol", 1, FILES, "End of Line", "The line ending of new files.", Kind::Choice(&[("auto", "Default for the system"), ("\n", "LF"), ("\r\n", "CRLF")])),
+    m("github_checks", 1, "GitHub", "Checks in Status Bar", "Show the combined CI check state of the current branch's pushed commit beside the branch name. Needs the GitHub CLI (gh), signed in.", Kind::Toggle),
+    m("github_checks_notify", 1, "GitHub", "Notify When Checks Finish", "Show a notification when the checks of the current branch pass or fail.", Kind::Toggle),
     m("auto_update", 1, "Application", "Auto Update", "When Halo opens, look for a newer release, install it in the background and use it the next time Halo opens.", Kind::Toggle),
     m("zoom_level", 2, A11Y, "Zoom Level", "The zoom of the whole window. Each step is 20% larger or smaller; 0 is 100%.", Kind::Float(-4.0, 6.0)),
     m("auto_detect_high_contrast", 2, A11Y, "Auto Detect High Contrast", "Switch to a high contrast theme while the operating system is in high contrast mode (Windows).", Kind::Toggle),
@@ -198,8 +201,17 @@ pub const SETTINGS: &[Meta] = &[
     m("database_query_timeout", 4, "Database", "Query Timeout", "Seconds a query may run before its database tool is stopped.", Kind::Int(1, 3600)),
     m("database_max_rows", 4, "Database", "Max Rows", "The most rows a query result shows. Later rows are not read.", Kind::Int(1, 1_000_000)),
     m("database_confirm_destructive", 4, "Database", "Confirm Destructive Statements", "Ask before running DROP, TRUNCATE, or DELETE and UPDATE without WHERE.", Kind::Toggle),
+    m("live_host", 4, "Live Server", "Host", "The address Live Server listens on. 127.0.0.1 is this computer only; 0.0.0.0 lets phones and other devices on the network open the page.", Kind::Custom),
+    m("live_port", 4, "Live Server", "Port", "The first port Live Server tries. When it is busy the next ones are tried. 0 picks a free port.", Kind::Int(0, 65535)),
+    m("live_ignore_files", 4, "Live Server", "Ignore Files", "Files and folders whose changes do not reload the page: names, or glob patterns relative to the served folder.", Kind::Custom),
+    m("live_full_reload", 4, "Live Server", "Full Reload", "Reload the whole page when only stylesheets change, instead of swapping the stylesheets in place.", Kind::Toggle),
+    m("live_no_browser", 4, "Live Server", "No Browser", "Start the server without opening the browser.", Kind::Toggle),
     m("grammars", 5, LANG, "Grammars Folder", "A folder of .sublime-syntax grammars. New grammars and associations are loaded when Halo starts.", Kind::Custom),
     m("associations", 5, LANG, "File Associations", "Open files with an extension as another language, given by its name or its extension.", Kind::Custom),
+    m("markdown_list_continuation", 5, "Markdown", "List Continuation", "Enter in a list item starts the next item, Enter on an empty item ends the list, and Tab or Shift+Tab at the start of an item indents or outdents it.", Kind::Toggle),
+    m("markdown_format_keys", 5, "Markdown", "Bold and Italic Keys", "Ctrl+B and Ctrl+I toggle bold and italic in Markdown files instead of toggling the side bar and starting inline chat.", Kind::Toggle),
+    m("markdown_toc_update_on_save", 5, "Markdown", "Update Table of Contents on Save", "Rewrite an existing table of contents when a Markdown file is saved.", Kind::Toggle),
+    m("markdown_toc_levels", 5, "Markdown", "Table of Contents Levels", "The heading levels a table of contents lists.", Kind::Choice(&[("1..6", "All headings"), ("2..6", "Levels 2 to 6"), ("1..3", "Levels 1 to 3"), ("2..3", "Levels 2 to 3"), ("1..2", "Levels 1 and 2")])),
     m("lsp", 5, "Language Servers", "Enabled", "Start the language server of a file for diagnostics, completion, hover, navigation, rename and formatting.", Kind::Toggle),
     m("servers", 5, "Language Servers", "Commands", "The command that starts the server for each file extension. It must be on PATH and speak LSP over standard input and output.", Kind::Custom),
     m("python_default_interpreter", 5, "Python", "Default Interpreter Path", "The Python interpreter used when none is selected with Python: Select Interpreter. ${workspaceFolder} is replaced by the folder.", Kind::Custom),
@@ -227,6 +239,7 @@ pub struct SettingsPage {
     new_save_action: (String, String),
     new_menu_key: (String, String),
     new_exclude: String,
+    new_live_ignore: String,
     menu_location: usize,
     menu_filter: String,
 }
@@ -646,6 +659,8 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
         "rulers" => rulers(ui, s),
         "word_separators" => drop(field(ui, &mut s.word_separators, 320.0, "separators")),
         "python_default_interpreter" => drop(field(ui, &mut s.python_default_interpreter, 320.0, "python")),
+        "live_host" => drop(field(ui, &mut s.live_host, 240.0, "127.0.0.1")),
+        "live_ignore_files" => exclude_editor(ui, theme, &mut s.live_ignore_files, &mut page.new_live_ignore),
         "colors" => colors(ui, theme, s),
         "theme" | "icon_theme" => {
             let (themes, icon_themes) = page
@@ -664,6 +679,7 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
             }
         }
         "menus" => menus_editor(ui, theme, s, page),
+        "ai_mcp_servers" => drop(ui.label(format!("{} user servers: {}", s.ai_mcp_servers.len(), s.ai_mcp_servers.keys().cloned().collect::<Vec<_>>().join(", ")))),
         "menu_key_map" => map_editor(ui, theme, "settings_menu_keys", &mut s.menu_key_map, &mut page.new_menu_key, "key"),
         "files_exclude" => exclude_editor(ui, theme, &mut s.files_exclude, &mut page.new_exclude),
         "default_terminal" => {

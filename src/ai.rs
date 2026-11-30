@@ -1,9 +1,13 @@
 use crate::command::Command;
+use crate::settings::Settings;
 use crate::terminal::Terminal;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::{self, Align, Align2, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+
+const BLOCK_ACTIONS: [(&str, &str); 4] = [(icons::CHECK, "Apply in Editor"), (icons::TEXT_INDENT, "Insert at Cursor"), (icons::COPY, "Copy"), (icons::FILE_PLUS, "New File")];
 
 const CLIS: [(&str, &str, &str); 4] =
     [("Claude", "claude", ""), ("Codex", "codex", "@openai/codex"), ("Gemini", "gemini", "@google/gemini-cli"), ("OpenCode", "opencode", "opencode-ai")];
@@ -26,15 +30,88 @@ fn install(tab: usize) -> (String, Vec<String>) {
     (program.into(), args.iter().filter(|a| !a.is_empty()).map(|a| a.to_string()).collect())
 }
 
-fn launch(cli: &str, cwd: Option<&Path>) -> (String, Vec<String>) {
+fn escape_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_owned();
+    }
+    let mut out = String::from('"');
+    let mut slashes = 0;
+    for c in arg.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        out.extend(std::iter::repeat_n('\\', if c == '"' { slashes * 2 + 1 } else { slashes }));
+        out.push(c);
+        slashes = 0;
+    }
+    out.extend(std::iter::repeat_n('\\', slashes * 2));
+    out.push('"');
+    out
+}
+
+fn native(args: &[String]) -> Vec<String> {
+    args.iter().map(|a| if cfg!(windows) { escape_arg(a) } else { a.clone() }).collect()
+}
+
+type Launch = (String, Vec<String>, Vec<(String, String)>);
+
+fn launch(cli: &str, cwd: Option<&Path>, user: &Map<String, Value>) -> Launch {
+    let (args, env) = crate::mcp::for_cli(cli, user, cwd);
     if cwd.and_then(crate::wsl::parse).is_some() {
-        crate::wsl::wrap(cwd, "bash", &["-lic".into(), cli.into()])
+        let sh = |a: &str| format!("'{}'", a.replace('\'', r"'\''"));
+        let line: String = env.iter().map(|(k, v)| format!("{k}={} ", sh(v))).chain([cli.to_owned()]).chain(args.iter().map(|a| format!(" {}", sh(a)))).collect();
+        let (program, args) = crate::wsl::wrap(cwd, "bash", &["-lic".into(), line]);
+        (program, native(&args), vec![])
     } else if let Some(exe) = locate(cli).filter(|p| !cfg!(windows) || p.extension().is_some_and(|e| e == "exe")) {
-        (exe.to_string_lossy().into_owned(), vec![])
+        (exe.to_string_lossy().into_owned(), native(&args), env)
     } else if cfg!(windows) {
-        ("cmd.exe".into(), vec!["/c".into(), cli.into()])
+        ("cmd.exe".into(), ["/c".to_owned(), cli.to_owned()].into_iter().chain(native(&args)).collect(), env)
     } else {
-        (cli.into(), vec![])
+        (cli.into(), args, env)
+    }
+}
+
+pub enum Ref {
+    Path(PathBuf),
+    Lines(PathBuf, usize, usize),
+    Snippet(String, String, String),
+}
+
+pub fn shown_path(path: &Path, root: Option<&Path>) -> String {
+    if let Some(rel) = root.and_then(|r| path.strip_prefix(r).ok()) {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    if root.and_then(crate::wsl::parse).is_some() {
+        if crate::wsl::parse(path).is_some() {
+            return crate::wsl::shell_path(path);
+        }
+        if let Some((drive, rest)) = path.to_str().and_then(|p| p.split_once(":\\")).filter(|(d, _)| d.len() == 1) {
+            return format!("/mnt/{}/{}", drive.to_lowercase(), rest.replace('\\', "/"));
+        }
+    }
+    path.to_string_lossy().into_owned()
+}
+
+fn mention(cli: &str, item: &Ref, root: Option<&Path>) -> String {
+    let at = |path: &Path| {
+        let text = shown_path(path, root);
+        match (text.contains(char::is_whitespace), cli) {
+            (false, _) => format!("@{text}"),
+            (true, "gemini") => format!("@{}", text.replace(' ', "\\ ")),
+            (true, _) => format!("@\"{text}\""),
+        }
+    };
+    match item {
+        Ref::Path(path) => format!("{} ", at(path)),
+        Ref::Lines(path, a, b) => {
+            let range = if a == b { a.to_string() } else { format!("{a}-{b}") };
+            match cli {
+                "claude" => format!("{}#L{range} ", at(path)),
+                _ => format!("{} lines {range} ", at(path)),
+            }
+        }
+        Ref::Snippet(label, lang, text) => format!("{label}\n```{lang}\n{text}\n```\n"),
     }
 }
 
@@ -46,6 +123,10 @@ pub struct AiPanel {
     found: [Option<bool>; 4],
     focused: bool,
     pub review: crate::agent_changes::Review,
+    pub mcp: crate::mcp::Manager,
+    pending: Option<(String, f64)>,
+    menu: Option<String>,
+    gemini: Option<(PathBuf, String, usize)>,
 }
 
 impl AiPanel {
@@ -57,9 +138,139 @@ impl AiPanel {
         self.focused = false;
     }
 
-    fn spawn(&mut self, (program, args): (String, Vec<String>), cwd: Option<&Path>, ctx: &egui::Context) {
+    fn start(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
+        self.review.started(cwd, ctx);
+        self.spawn(launch(CLIS[self.tab].1, cwd, &settings.ai_mcp_servers), cwd, ctx);
+    }
+
+    pub fn attach(&mut self, refs: &[Ref], settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
+        let cli = CLIS[self.tab].1;
+        let text: String = refs.iter().map(|r| mention(cli, r, cwd)).collect();
+        let now = ctx.input(|i| i.time);
+        let mut wait = 0.0;
+        if !self.sessions[self.tab].as_ref().is_some_and(Terminal::is_alive) {
+            if cwd.and_then(crate::wsl::parse).is_none() && locate(cli).is_none() {
+                ui::notify(format!("The {cli} CLI is not installed. Install it from the AI panel first."));
+                return;
+            }
+            self.start(settings, cwd, ctx);
+            wait = 1.5;
+        }
+        self.pending = Some((text, now + wait));
+        ctx.request_repaint();
+    }
+
+    pub fn last_block(&self, theme: &Theme) -> Option<String> {
+        let session = self.sessions[self.tab].as_ref()?;
+        session.selection().or_else(|| crate::ai_blocks::detect(&session.rows(theme, None).2).pop().map(|b| b.text))
+    }
+
+    pub fn write_gemini(&mut self, settings: &Settings, cwd: Option<&Path>) {
+        let Some(root) = cwd else { return ui::notify_info("Open a folder to write its Gemini settings.") };
+        let workspace = crate::mcp::read(root).unwrap_or_else(|e| {
+            ui::notify(e);
+            vec![]
+        });
+        let list = crate::mcp::merged(&settings.ai_mcp_servers, &workspace, crate::trust::trusted(root));
+        if list.is_empty() {
+            return ui::notify_info("There are no enabled MCP servers to write.");
+        }
+        let path = crate::mcp::gemini_file(root);
+        match crate::mcp::gemini_merge(std::fs::read_to_string(&path).ok().as_deref(), &list) {
+            Ok(text) => self.gemini = Some((path, text, list.len())),
+            Err(error) => ui::notify(error),
+        }
+    }
+
+    fn gemini_dialog(&mut self, ctx: &egui::Context) {
+        let Some((path, text, count)) = self.gemini.clone() else { return };
+        let mut choice = None;
+        let modal = ui::modal(ctx, "mcp_gemini", ui::Enter::Primary, |ui, keys| {
+            ui::outline(ui);
+            ui.set_width(420.0);
+            ui.heading("Write MCP servers to Gemini");
+            ui.label(format!("Add {count} MCP servers to {}? Its other settings are kept, but comments in it are removed.", path.display()));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if keys.primary(ui, "Write", true) {
+                    choice = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if choice.is_none() && modal.should_close() {
+            choice = Some(false);
+        }
+        if let Some(write) = choice {
+            self.gemini = None;
+            if write {
+                let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, text));
+                match result {
+                    Ok(()) => ui::notify_info(format!("Wrote {count} MCP servers to {}. Restart the Gemini session to apply.", path.display())),
+                    Err(error) => ui::notify(format!("{} could not be written: {error}", path.display())),
+                }
+            }
+        }
+    }
+
+    fn blocks_ui(&mut self, ui: &mut Ui, theme: &Theme, cmds: &mut Vec<Command>) {
+        let Some(session) = self.sessions[self.tab].as_ref() else { return };
+        let Some((resp, cell)) = session.hit.clone() else { return };
+        let rect = resp.rect;
+        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
+        if pointer.is_none() && self.menu.is_none() {
+            return;
+        }
+        let (from, offset, rows) = session.rows(theme, Some(200));
+        let top = |row: usize| rect.top() + (from + row as i32 + offset) as f32 * cell.y;
+        let blocks = crate::ai_blocks::detect(&rows);
+        let under = pointer.and_then(|p| blocks.iter().find(|b| (top(b.first)..top(b.last + 1)).contains(&p.y)));
+        if resp.secondary_clicked() {
+            self.menu = session.selection().or_else(|| under.map(|b| b.text.clone()));
+        }
+        let mut chosen = None;
+        if let Some(text) = self.menu.clone() {
+            let shown = resp.context_menu(|ui| {
+                ui.set_min_width(170.0);
+                ui::menu_pad(ui);
+                for (i, (_, label)) in BLOCK_ACTIONS.iter().enumerate() {
+                    if ui::menu_item(ui, label).clicked() {
+                        chosen = Some((i, text.clone()));
+                        ui.close();
+                    }
+                }
+            });
+            if shown.is_none() {
+                self.menu = None;
+            }
+        } else if let Some(block) = under {
+            let width = BLOCK_ACTIONS.len() as f32 * 24.0 + 4.0;
+            let bar = Rect::from_min_size(pos2(rect.right() - width, top(block.first).max(rect.top())), vec2(width, 26.0));
+            ui.painter().rect_filled(bar, CornerRadius::same(4), theme.panel);
+            ui.scope_builder(UiBuilder::new().max_rect(bar.shrink(2.0)), |ui| {
+                ui.horizontal(|ui| {
+                    for (i, (icon, label)) in BLOCK_ACTIONS.iter().enumerate() {
+                        if ui::icon_button(ui, theme, icon, 22.0, false, label).clicked() {
+                            chosen = Some((i, block.text.clone()));
+                        }
+                    }
+                });
+            });
+        }
+        match chosen {
+            Some((0, text)) => cmds.push(Command::AiApplyCode(text)),
+            Some((1, text)) => cmds.push(Command::AiInsertCode(text)),
+            Some((2, text)) => ui.ctx().copy_text(text),
+            Some((_, text)) => cmds.push(Command::AiNewFile(text)),
+            None => {}
+        }
+    }
+
+    fn spawn(&mut self, (program, args, env): Launch, cwd: Option<&Path>, ctx: &egui::Context) {
         self.found = Default::default();
-        match Terminal::spawn(TERMINAL_ID + self.tab as u64, CLIS[self.tab].0, &program, &args, cwd, ctx.clone()) {
+        match Terminal::spawn_with(TERMINAL_ID + self.tab as u64, CLIS[self.tab].0, &program, &args, cwd, &env, ctx.clone()) {
             Ok(terminal) => {
                 self.sessions[self.tab] = Some(terminal);
                 self.errors[self.tab] = None;
@@ -85,9 +296,10 @@ impl AiPanel {
         true
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, font_size: f32, cwd: Option<&Path>, cmds: &mut Vec<Command>) {
+    pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, settings: &mut Settings, cwd: Option<&Path>, cmds: &mut Vec<Command>) {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let ctx = ui.ctx().clone();
+        let font_size = settings.font_size;
         let full = ui.max_rect();
         let header = Rect::from_min_size(full.min, vec2(full.width(), 32.0));
         let mut body = Rect::from_min_max(pos2(full.left(), header.bottom()), full.max);
@@ -101,6 +313,9 @@ impl AiPanel {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui::icon_button(ui, theme, icons::X, 24.0, false, "Close AI Panel (Ctrl+Alt+B)").clicked() {
                         cmds.push(Command::ToggleAi);
+                    }
+                    if ui::icon_button(ui, theme, icons::PLUGS, 24.0, false, "MCP Servers").clicked() {
+                        cmds.push(Command::AiConfigureMcp);
                     }
                     if self.sessions[self.tab].is_some() {
                         if ui::icon_button(ui, theme, icons::STOP, 24.0, false, "Stop Session").clicked() {
@@ -126,6 +341,32 @@ impl AiPanel {
             ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| self.review.ui(ui, theme, cmds));
         }
         self.review.dialog(ui);
+        let running = self.sessions[self.tab].as_ref().is_some_and(Terminal::is_alive);
+        for act in self.mcp.ui(&ctx, theme, cwd, running) {
+            match act {
+                crate::mcp::Act::Restart => start = true,
+                crate::mcp::Act::Open(path) => cmds.push(Command::OpenPath(path)),
+                crate::mcp::Act::WriteGemini => cmds.push(Command::AiWriteMcpGemini),
+                crate::mcp::Act::SaveUser(list) => {
+                    settings.ai_mcp_servers = list;
+                    settings.save();
+                }
+            }
+        }
+        self.gemini_dialog(&ctx);
+        if let Some((text, at)) = self.pending.take() {
+            match &mut self.sessions[self.tab] {
+                Some(s) if s.is_alive() && (s.bracketed() && ctx.input(|i| i.time) >= at || ctx.input(|i| i.time) > at + 20.0) => {
+                    s.paste(&text);
+                    s.focus();
+                }
+                Some(s) if s.is_alive() => {
+                    self.pending = Some((text, at));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                _ => {}
+            }
+        }
 
         let (name, cli, _) = CLIS[self.tab];
         let ended = self.sessions[self.tab].as_ref().is_some_and(|s| !s.is_alive());
@@ -148,6 +389,7 @@ impl AiPanel {
                 Some(session) => {
                     session.ui(ui, theme, font_size, cmds);
                     self.focused = session.has_focus();
+                    self.blocks_ui(ui, theme, cmds);
                 }
                 None => {
                     let wsl = cwd.and_then(crate::wsl::parse).is_some();
@@ -171,10 +413,10 @@ impl AiPanel {
             }
         });
         if start {
-            self.review.started(cwd, &ctx);
-            self.spawn(launch(cli, cwd), cwd, &ctx);
+            self.start(settings, cwd, &ctx);
         } else if setup {
-            self.spawn(install(self.tab), cwd, &ctx);
+            let (program, args) = install(self.tab);
+            self.spawn((program, args, vec![]), cwd, &ctx);
         }
     }
 }
@@ -188,13 +430,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut panel = AiPanel::default();
         let mut cmds = vec![];
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, &Theme::dark(), 13.0, None, &mut cmds));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, &Theme::dark(), &mut Settings::default(), None, &mut cmds));
         out.textures_delta.clear();
         assert!(panel.sessions.iter().all(Option::is_none));
         assert!(!panel.exec(&Command::Copy, &ctx));
 
         assert!(locate("halo-no-such-cli-xyz").is_none());
-        panel.spawn(launch("halo-no-such-cli-xyz", None), None, &ctx);
+        panel.spawn(launch("halo-no-such-cli-xyz", None, &Map::new()), None, &ctx);
         let started = std::time::Instant::now();
         let ended = |p: &AiPanel| p.errors[0].is_some() || p.sessions[0].as_ref().is_some_and(|s| !s.is_alive());
         while !ended(&panel) && started.elapsed() < std::time::Duration::from_secs(15) {
@@ -204,5 +446,49 @@ mod tests {
         assert_eq!(panel.sessions[0].is_some(), cfg!(windows));
         assert_eq!(install(2).1.last().unwrap().split(' ').next_back(), Some("@google/gemini-cli"));
         assert!(install(3).1.iter().any(|a| a.ends_with("opencode-ai")));
+    }
+
+    #[test]
+    fn types_cli_mentions_for_files_selections_and_snippets() {
+        let root = PathBuf::from(if cfg!(windows) { r"C:\work\app" } else { "/work/app" });
+        let file = root.join("src").join("app.rs");
+        let spaced = root.join("my docs").join("a b.md");
+        let lines = Ref::Lines(file.clone(), 10, 20);
+        assert_eq!(mention("claude", &Ref::Path(file.clone()), Some(&root)), "@src/app.rs ");
+        assert_eq!(mention("claude", &lines, Some(&root)), "@src/app.rs#L10-20 ");
+        assert_eq!(mention("claude", &Ref::Lines(file.clone(), 4, 4), Some(&root)), "@src/app.rs#L4 ");
+        for cli in ["codex", "gemini", "opencode"] {
+            assert_eq!(mention(cli, &lines, Some(&root)), "@src/app.rs lines 10-20 ");
+        }
+        assert_eq!(mention("claude", &Ref::Path(spaced.clone()), Some(&root)), "@\"my docs/a b.md\" ");
+        assert_eq!(mention("gemini", &Ref::Path(spaced.clone()), Some(&root)), "@my\\ docs/a\\ b.md ");
+        let outside = PathBuf::from(if cfg!(windows) { r"D:\notes\x.txt" } else { "/notes/x.txt" });
+        assert_eq!(mention("codex", &Ref::Path(outside.clone()), Some(&root)), format!("@{} ", outside.display()));
+        let snippet = Ref::Snippet("Untitled-1:1-2".into(), "rust".into(), "fn a() {}\nfn b() {}".into());
+        assert_eq!(mention("opencode", &snippet, None), "Untitled-1:1-2\n```rust\nfn a() {}\nfn b() {}\n```\n");
+        let wsl = PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\app");
+        assert_eq!(shown_path(&PathBuf::from(r"C:\Users\me\x.rs"), Some(&wsl)), "/mnt/c/Users/me/x.rs");
+        assert_eq!(shown_path(&PathBuf::from(r"\\wsl.localhost\Ubuntu\etc\hosts"), Some(&wsl)), "/etc/hosts");
+    }
+
+    #[test]
+    fn escapes_arguments_for_the_windows_command_line() {
+        assert_eq!(escape_arg("plain"), "plain");
+        assert_eq!(escape_arg(""), "\"\"");
+        assert_eq!(escape_arg("a b"), "\"a b\"");
+        assert_eq!(escape_arg(r#"x={"k"="v"}"#), r#""x={\"k\"=\"v\"}""#);
+        assert_eq!(escape_arg(r"C:\dir with space\"), r#""C:\dir with space\\""#);
+        let user = serde_json::json!({"web": {"type": "http", "url": "https://h/mcp"}});
+        let (_, args, env) = launch("halo-no-such-cli-xyz", None, user.as_object().unwrap());
+        assert!(env.is_empty() && args.iter().all(|a| !a.contains("mcp")));
+    }
+
+    #[test]
+    fn queues_attached_text_until_the_session_runs() {
+        let ctx = egui::Context::default();
+        let mut panel = AiPanel { pending: Some(("@a.rs ".into(), 0.0)), ..Default::default() };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, &Theme::dark(), &mut Settings::default(), None, &mut vec![]));
+        out.textures_delta.clear();
+        assert!(panel.pending.is_none());
     }
 }

@@ -69,7 +69,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
         ]),
         "menubar.view" => (&[APPEARANCE], vec![
             None,
-            Some(ShowExplorer), Some(ShowSourceControl), Some(ShowRunAndDebug), Some(ShowTesting), Some(ShowDatabase), None,
+            Some(ShowExplorer), Some(ShowSourceControl), Some(ShowRunAndDebug), Some(ShowTesting), Some(ShowDocker), Some(ShowDatabase), None,
             Some(ToggleSidebar), Some(TogglePanel), Some(ToggleAi), Some(ShowProblems), Some(ShowOutput), Some(ShowNotifications), None,
             Some(SplitEditor), Some(SplitEditorDown), Some(ToggleMaximizeGroup), Some(ResetGroupSizes), Some(ToggleMinimap), Some(ToggleHideSecrets), Some(MarkdownPreview), Some(MarkdownPreviewSide), None,
             Some(ToggleTheme), Some(ZoomIn), Some(ZoomOut), Some(ZoomReset),
@@ -100,8 +100,9 @@ pub fn defaults(location: &str) -> Vec<Entry> {
         "editor.context" => (&[MARK_STYLE], vec![
             Some(GoToDefinition), Some(PeekDefinition), Some(GoToImplementation), Some(FindReferences), Some(ShowCallHierarchy), None,
             Some(RenameSymbol), Some(QuickFix), Some(FormatDocument), None,
-            Some(InlineChat), None,
-            Some(Cut), Some(Copy), Some(Paste),
+            Some(InlineChat), Some(AiAddSelectionToChat), Some(AiAddFileToChat), None,
+            Some(Cut), Some(Copy), Some(Paste), None,
+            Some(CopyPermalink(None)), Some(CopyFileLink(None)), Some(OpenFileOnGitHub(None)),
         ]),
         "editor.toolbar" => (&[], vec![Some(MarkdownPreview), Some(ToggleAi), Some(SplitEditor)]),
         _ => (&[], vec![]),

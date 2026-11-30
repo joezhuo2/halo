@@ -6,6 +6,99 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-11-29
+
+### Added
+
+- The AI panel has an MCP server manager (AI: Configure MCP Servers, or the
+  plug button). Servers are saved in the folder's `.mcp.json` or in your
+  user settings, and Claude Code, Codex and OpenCode get them when Halo
+  starts them; Gemini gets them through AI: Write MCP Servers to Gemini
+  Config (#41).
+- Add a file or the selected lines to the AI chat from the editor, tab or
+  Explorer menu: Halo types an `@` mention, or the code itself for unsaved
+  changes, into the running CLI (#41).
+- Code blocks in the AI chat get Apply in Editor, Insert at Cursor, Copy and
+  New File. Apply shows the change in the editor first; `Tab` applies it
+  (#41).
+
+## [0.2.6] - 2026-11-29
+
+### Added
+
+- Markdown files get list continuation on Enter, Tab and Shift+Tab to indent
+  list items, `Ctrl+B` / `Ctrl+I` / `Alt+S` to toggle bold, italic and
+  strikethrough, a table formatter with Tab between cells, and Create and
+  Update Table of Contents, updated on save (#29).
+- The status bar shows a word count for Markdown and plain text files; click
+  it for characters and reading time (#29).
+- The Markdown preview renders the HTML that READMEs use (centred images and
+  badges, `<details>`, `<kbd>`, tables, alignment) and typesets TeX math in
+  `$...$`, `$$...$$` and `math` code blocks (#30).
+- The Markdown preview draws Mermaid flowcharts, sequence diagrams and pie
+  charts, with Copy Source and Save as SVG on right-click. Other diagram
+  types show their source (#30).
+- Every supported language and common files such as Dockerfile, Makefile,
+  Cargo.toml, package.json, lock files, images, archives and fonts have
+  their own coloured file icon (#23).
+
+## [0.2.5] - 2026-11-29
+
+### Added
+
+- Live Server: Open with Live Server (`Alt+L Alt+O`, the Explorer and editor
+  menus, or Go Live in the status bar) serves your folder on localhost and
+  opens the page in your browser. Changing a file reloads the page, and
+  CSS-only changes update the styles without a reload (#31).
+- A Docker view in the side bar lists containers (grouped by Compose
+  project), images, volumes and networks. Start, stop, restart, pause,
+  remove, follow logs, open a shell, inspect, open published ports in the
+  browser, run and pull images, and prune dangling images. It uses the
+  `docker` command, inside WSL for WSL folders (#32).
+- GitHub: Copy Permalink, Copy Link to File and Open File on GitHub link the
+  current file and selected lines, or a file or folder from the Explorer or
+  tab menu, on GitHub, GitLab or Bitbucket, and say when the commit has not
+  been pushed yet (#27).
+- The status bar shows the CI checks of the current branch. Click it or run
+  GitHub: Show Checks to open a run, read a job's log, re-run or cancel it,
+  and get a notification when CI finishes. Pull requests in Source Control
+  show their check state too (#28).
+
+## [0.2.4] - 2026-11-29
+
+### Added
+
+- `editor.codeActionsOnSave`: organize imports, fix all and other code
+  actions run before a file is saved, as one undo step with the save. Set
+  each kind to `"explicit"`, `"always"` or `"never"`, also per language. New
+  Fix All command (#24).
+- The diff editor's inline view shows old and new line numbers and `+`/`-`
+  marks, and a diff editor narrower than 900 px switches to it by itself
+  (`diffEditor.useInlineViewWhenSpaceIsLimited`). Toggle Inline View now
+  saves the Side by Side setting (#25).
+- Toggle Ignore Trim Whitespace in the diff editor (button, command and
+  `diffEditor.ignoreTrimWhitespace`, off by default): lines that differ only
+  in leading or trailing spaces are not shown as changes, and staging still
+  stages the real text (#25).
+- TODO, FIXME, HACK, BUG, XXX and NOTE are highlighted inside comments, and
+  comments that start with `!`, `?`, `*` or TODO get their own colour;
+  commented-out `//` comments are struck through. Both can be turned off in
+  Settings (#34).
+- Resting the pointer on a path or link to an image shows the image, with
+  its pixel size and file size, in the hover (#35).
+- Path completion works in any file: typing `./`, `../`, `/` or `~/` in a
+  string, an import, a CSS `url(` or an HTML `src`/`href` lists files and
+  folders, folders first (#36).
+- Python: Select Interpreter and a status bar item pick a virtual
+  environment, conda, pyenv or system Python per workspace folder. New
+  terminals start with it active and Python language servers use it (#37).
+
+### Fixed
+
+- Search: Find TODO and FIXME Comments found nothing; it lists them again.
+- Staging one hunk in the diff editor no longer depends on the rest of the
+  working file: it stages only that hunk's text.
+
 ## [0.2.3] - 2026-11-29
 
 ### Added

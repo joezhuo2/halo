@@ -192,20 +192,142 @@ fn validate(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn file_icon(name: &str) -> &'static str {
-    let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
-    match ext.as_str() {
-        "rs" | "c" | "h" | "cpp" | "hpp" | "cc" | "ino" | "py" | "js" | "ts" | "tsx" | "jsx" | "go" | "java" | "cs"
-        | "rb" | "php" | "swift" | "kt" | "lua" | "sh" | "ps1" | "bat" | "html" | "css" | "scss" | "sql" | "vue" => {
-            icons::FILE_CODE
-        }
-        "md" | "txt" | "rst" | "log" => icons::FILE_TEXT,
-        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "bmp" => icons::FILE_IMAGE,
-        "json" | "toml" | "yaml" | "yml" | "ini" | "cfg" | "conf" | "xml" | "env" => icons::GEAR_SIX,
-        "lock" => icons::LOCK_SIMPLE,
-        "zip" | "tar" | "gz" | "7z" | "rar" => icons::FILE_ZIP,
-        "pdf" => icons::FILE_PDF,
-        _ => icons::FILE,
+pub fn file_icon(name: &str, theme: &Theme) -> (&'static str, Color32) {
+    let (icon, hex) = builtin_icon(name);
+    let color = Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    (icon, match hex {
+        0 => theme.text_dim,
+        _ if theme.dark => color,
+        _ => ui::mix(color, theme.text, 0.35),
+    })
+}
+
+fn lowered<'a>(text: &str, buf: &'a mut [u8; 48]) -> &'a str {
+    let Some(out) = buf.get_mut(..text.len()) else { return "" };
+    out.copy_from_slice(text.as_bytes());
+    out.make_ascii_lowercase();
+    std::str::from_utf8(out).unwrap_or("")
+}
+
+fn builtin_icon(name: &str) -> (&'static str, u32) {
+    const RUBY: (&str, u32) = (icons::DIAMOND, 0xe0524a);
+    const MAKE: (&str, u32) = (icons::WRENCH, 0xef8f3c);
+    const SHELL: (&str, u32) = (icons::TERMINAL, 0x8dc149);
+    const DOCKER: (&str, u32) = (icons::CUBE, 0x4aa8f0);
+    let (mut a, mut b) = ([0; 48], [0; 48]);
+    let raw = name;
+    let name = lowered(raw, &mut a);
+    let found = match name {
+        "dockerfile" | "containerfile" => DOCKER,
+        "makefile" | "gnumakefile" | "ocamlmakefile" => MAKE,
+        ".gitignore" | ".gitattributes" | ".gitmodules" | ".gitkeep" => (icons::GIT_BRANCH, 0xe8543e),
+        "cargo.toml" => (icons::PACKAGE, 0xdea584),
+        "cargo.lock" => (icons::LOCK_SIMPLE, 0xdea584),
+        "package.json" => (icons::PACKAGE, 0xe05d5d),
+        "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml" | "bun.lockb" => (icons::LOCK_SIMPLE, 0xe05d5d),
+        "license" | "license.md" | "license.txt" | "licence" | "copying" => (icons::CERTIFICATE, 0xcbcb41),
+        "readme" | "readme.md" | "readme.txt" | "readme.rst" => (icons::INFO, 0x519aba),
+        "gemfile" | "rakefile" | "vagrantfile" | "guardfile" | "brewfile" | "config.ru" => RUBY,
+        ".bashrc" | ".bash_profile" | ".profile" | ".zshrc" | ".zprofile" => SHELL,
+        _ if name.starts_with(".env") => (icons::KEY, 0xe0b341),
+        _ => (icons::FILE, 0),
+    };
+    if found.1 != 0 {
+        return found;
+    }
+    let ext = match name {
+        "" => lowered(raw.rsplit_once('.').map_or("", |(_, ext)| ext), &mut b),
+        _ => name.rsplit_once('.').map_or("", |(_, ext)| ext),
+    };
+    match ext {
+        "rs" => (icons::FILE_RS, 0xdea584),
+        "py" | "pyw" | "pyi" | "py3" | "pyx" | "pxd" | "pxi" | "rpy" | "cpy" | "gyp" | "gypi" => (icons::FILE_PY, 0x4b8bbe),
+        "js" | "mjs" | "cjs" | "htc" => (icons::FILE_JS, 0xcbcb41),
+        "jsx" => (icons::FILE_JSX, 0x61dafb),
+        "ts" | "mts" | "cts" => (icons::FILE_TS, 0x519aba),
+        "tsx" => (icons::FILE_TSX, 0x61dafb),
+        "c" => (icons::FILE_C, 0x599eff),
+        "h" => (icons::FILE_C, 0xa074c4),
+        "cpp" | "cc" | "cp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "inl" | "ipp" | "ino" => (icons::FILE_CPP, 0xf34b7d),
+        "cs" | "csx" => (icons::FILE_C_SHARP, 0x9b6bd6),
+        "css" => (icons::FILE_CSS, 0x519aba),
+        "scss" | "sass" => (icons::FILE_CSS, 0xf55385),
+        "less" => (icons::FILE_CSS, 0x7d9ad6),
+        "html" | "htm" | "shtml" | "xhtml" | "inc" | "tmpl" | "tpl" => (icons::FILE_HTML, 0xe37933),
+        "asp" => (icons::FILE_HTML, 0x7b7bd0),
+        "asa" => (icons::FILE_CODE, 0x7b7bd0),
+        "yaws" => (icons::FILE_HTML, 0xd457b0),
+        "adp" => (icons::FILE_HTML, 0xe4cc98),
+        "rails" | "rhtml" | "erb" => (icons::FILE_HTML, 0xcc3e44),
+        "erbsql" => (icons::DATABASE, 0xcc3e44),
+        "rxml" | "builder" => (icons::BRACKETS_ANGLE, 0xcc3e44),
+        "vue" => (icons::FILE_VUE, 0x41b883),
+        "svelte" => (icons::FILE_CODE, 0xff5a1f),
+        "json" | "jsonc" | "json5" => (icons::BRACKETS_CURLY, 0xcbcb41),
+        "yaml" | "yml" => (icons::LIST_DASHES, 0xa074c4),
+        "toml" => (icons::GEAR_SIX, 0xc0a07a),
+        "properties" => (icons::GEAR, 0xd4a04a),
+        "ini" | "cfg" | "conf" | "editorconfig" => (icons::GEAR_SIX, 0x8fa1b3),
+        "xml" | "xsd" | "xslt" | "tld" | "dtml" | "rss" | "opml" | "plist" | "csproj" => (icons::BRACKETS_ANGLE, 0xe37933),
+        "md" | "mdown" | "markdown" | "markdn" | "mdx" => (icons::MARKDOWN_LOGO, 0x519aba),
+        "txt" => (icons::FILE_TXT, 0),
+        "log" => (icons::FILE_TEXT, 0),
+        "rst" | "rest" => (icons::FILE_TEXT, 0x6fa8dc),
+        "textile" => (icons::FILE_TEXT, 0xd8c48a),
+        "rd" => (icons::FILE_TEXT, 0x4a90e2),
+        "go" => (icons::FILE_CODE, 0x00add8),
+        "java" | "bsh" => (icons::COFFEE, 0xf0932b),
+        "jsp" => (icons::COFFEE, 0xa074c4),
+        "kt" | "kts" => (icons::FILE_CODE, 0xa97bff),
+        "scala" | "sbt" => (icons::FILE_CODE, 0xe2504a),
+        "groovy" | "gvy" | "gradle" => (icons::FILE_CODE, 0x4298b8),
+        "rb" | "rake" | "gemspec" | "podspec" | "rbx" | "jbuilder" | "thor" => RUBY,
+        "haml" => (icons::DIAMOND, 0xece2a9),
+        "php" | "php3" | "php4" | "php5" | "php7" | "phps" | "phpt" | "phtml" => (icons::FILE_CODE, 0x8993be),
+        "swift" => (icons::BIRD, 0xf05138),
+        "lua" => (icons::MOON, 0x51a0cf),
+        "sh" | "bash" | "zsh" | "fish" | "ksh" => SHELL,
+        "bat" | "cmd" => (icons::TERMINAL, 0xc4c44a),
+        "ps1" | "psm1" | "psd1" => (icons::TERMINAL, 0x5391fe),
+        "sql" | "ddl" | "dml" => (icons::DATABASE, 0xf29111),
+        "hs" => (icons::FUNCTION, 0xa074c4),
+        "lhs" => (icons::FUNCTION, 0xcbcb41),
+        "lisp" | "cl" | "clisp" | "l" | "mud" | "el" | "scm" | "ss" | "lsp" | "fasl" => (icons::BRACKETS_ROUND, 0x3fb68b),
+        "clj" | "cljs" | "cljc" | "edn" => (icons::BRACKETS_ROUND, 0x91dc47),
+        "erl" | "hrl" => (icons::FILE_CODE, 0xd457b0),
+        "ml" | "mli" => (icons::FILE_CODE, 0xef7a08),
+        "mll" => (icons::FILE_CODE, 0xe0a33a),
+        "mly" => (icons::FILE_CODE, 0xc8783a),
+        "d" | "di" => (icons::FILE_CODE, 0xba595e),
+        "as" => (icons::FILE_CODE, 0xd65b4f),
+        "applescript" | "scpt" => (icons::APPLE_LOGO, 0x9aa5b1),
+        "matlab" => (icons::CHART_LINE, 0xe16737),
+        "m" => (icons::FILE_CODE, 0x438eff),
+        "mm" => (icons::FILE_CODE, 0x6866fb),
+        "pas" | "p" | "dpr" => (icons::FILE_CODE, 0xb0ce4e),
+        "pl" | "pm" | "pod" | "t" => (icons::FILE_CODE, 0x6f86c9),
+        "r" | "s" | "rprofile" => (icons::CHART_BAR, 0x4a90e2),
+        "re" => (icons::ASTERISK, 0xe37933),
+        "tcl" => (icons::FILE_CODE, 0xe4cc98),
+        "tex" | "ltx" => (icons::TEXT_T, 0x8dc149),
+        "sty" | "cls" => (icons::TEXT_T, 0x6a9955),
+        "bib" => (icons::BOOK, 0x8dc149),
+        "diff" | "patch" => (icons::GIT_DIFF, 0xcbcb41),
+        "dot" | "gv" => (icons::GRAPH, 0x6a9fb5),
+        "build" => (icons::HAMMER, 0xb08a5a),
+        "make" | "mak" | "mk" => MAKE,
+        "dockerfile" => DOCKER,
+        "csv" | "tsv" => (icons::FILE_CSV, 0x8dc149),
+        "lock" => (icons::LOCK_SIMPLE, 0),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp" | "tif" | "tiff" | "avif" => (icons::FILE_IMAGE, 0xa074c4),
+        "svg" => (icons::FILE_SVG, 0xffb13b),
+        "zip" | "tar" | "gz" | "tgz" | "7z" | "rar" | "xz" | "bz2" | "zst" => (icons::FILE_ZIP, 0xb8a57a),
+        "pdf" => (icons::FILE_PDF, 0xe05d5d),
+        "ttf" | "otf" | "woff" | "woff2" | "eot" => (icons::TEXT_AA, 0xb4b8c0),
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus" => (icons::FILE_AUDIO, 0xd77ee6),
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "wmv" => (icons::FILE_VIDEO, 0xf55385),
+        "env" => (icons::KEY, 0xe0b341),
+        _ => (icons::FILE, 0),
     }
 }
 
@@ -980,6 +1102,16 @@ impl Explorer {
             *action = Some(Action::Compare(Command::FindInFolder(Some(dir.clone()))));
             ui.close();
         }
+        if let Some(path) = path {
+            ui.separator();
+            let at = Some(path.to_path_buf());
+            for cmd in [Command::CopyPermalink(at.clone()), Command::CopyFileLink(at.clone()), Command::OpenFileOnGitHub(at)] {
+                if ui::menu_item(ui, cmd.label()).clicked() {
+                    *action = Some(Action::Compare(cmd));
+                    ui.close();
+                }
+            }
+        }
         if let Some(root) = path.filter(|p| self.is_root(p)) {
             ui.separator();
             if self.clipboard.is_some() && ui::menu_item(ui, "Paste").clicked() {
@@ -1000,6 +1132,10 @@ impl Explorer {
             }
             if ui::menu_item(ui, "Reveal in File Explorer").clicked() {
                 *action = Some(Action::Reveal(root.to_path_buf()));
+                ui.close();
+            }
+            if ui::menu_item(ui, "Open with Live Server").clicked() {
+                *action = Some(Action::Compare(Command::OpenWithLiveServerAt(root.to_path_buf())));
                 ui.close();
             }
             return;
@@ -1049,6 +1185,10 @@ impl Explorer {
             }
         }
         ui.separator();
+        if path.is_some() && ui::menu_item(ui, "Add to Chat").clicked() {
+            *action = Some(Action::Compare(Command::AiAddPathsToChat(targets.clone())));
+            ui.close();
+        }
         if ui::menu_item(ui, "Copy Path").clicked() {
             let text = targets.iter().map(|t| t.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n");
             *action = Some(Action::Copy(text));
@@ -1061,6 +1201,12 @@ impl Explorer {
         }
         if ui::menu_item(ui, "Reveal in File Explorer").clicked() {
             *action = Some(Action::Reveal(targets[0].clone()));
+            ui.close();
+        }
+        if let Some(path) = path.filter(|p| !many && (p.is_dir() || crate::live_server::is_html(p)))
+            && ui::menu_item(ui, "Open with Live Server").clicked()
+        {
+            *action = Some(Action::Compare(Command::OpenWithLiveServerAt(path.to_path_buf())));
             ui.close();
         }
     }
@@ -1426,12 +1572,12 @@ impl Explorer {
                         if row.is_dir || !row.kids.is_empty() {
                             ui::caret(&painter, pos2(x, y), ui::anim(ui, id.with("caret"), open), dim);
                         }
-                        let icon = match (row.is_dir, open) {
-                            (true, true) => icons::FOLDER_OPEN,
-                            (true, false) => icons::FOLDER,
-                            _ => file_icon(&row.name),
+                        let (icon, icon_color) = match (row.is_dir, open) {
+                            (true, true) => (icons::FOLDER_OPEN, ui::with_alpha(theme.accent, fade * 0.85 * dimmed)),
+                            (true, false) => (icons::FOLDER, ui::with_alpha(theme.accent, fade * 0.85 * dimmed)),
+                            _ => file_icon(&row.name, theme),
                         };
-                        let icon_color = if row.is_dir { ui::with_alpha(theme.accent, fade * 0.85 * dimmed) } else { dim };
+                        let icon_color = if row.is_dir { icon_color } else { ui::with_alpha(icon_color, fade * dimmed) };
                         let kind = match (row.is_dir, open) {
                             _ if row.depth == 0 && self.root.is_none() => match open {
                                 true => crate::icon_theme::Kind::RootOpen,

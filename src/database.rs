@@ -1005,7 +1005,7 @@ mod tests {
         assert_eq!(db.entries(&Settings::default()).len(), 2);
         let ctx = egui::Context::default();
         let theme = Theme::of(&Settings::default());
-        let mut frame = |db: &mut Database, events: Vec<egui::Event>| {
+        let frame = |db: &mut Database, events: Vec<egui::Event>| {
             let mut cmds = vec![];
             let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 600.0))), ..Default::default() };
             let _ = ctx.run_ui(input, |ui| db.ui(ui, &theme, &Settings::default(), &mut cmds));

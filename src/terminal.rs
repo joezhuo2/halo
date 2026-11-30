@@ -337,6 +337,7 @@ pub struct Terminal {
     suggest_for: Option<String>,
     force_suggest: bool,
     fixes: (i64, Vec<(String, Fix)>),
+    pub hit: Option<(egui::Response, egui::Vec2)>,
 }
 
 impl Drop for Terminal {
@@ -346,6 +347,7 @@ impl Drop for Terminal {
 }
 
 impl Terminal {
+    #[cfg(test)]
     pub fn spawn(id: u64, name: &str, program: &str, args: &[String], cwd: Option<&Path>, ctx: egui::Context) -> std::io::Result<Self> {
         Self::start(id, name, program, args, &HashMap::new(), cwd, None, "", ctx)
     }
@@ -438,6 +440,7 @@ impl Terminal {
             suggest_for: None,
             force_suggest: false,
             fixes: (i64::MIN, vec![]),
+            hit: None,
         })
     }
 
@@ -592,6 +595,33 @@ impl Terminal {
 
     pub fn selection(&self) -> Option<String> {
         self.term.lock().selection_to_string().filter(|s| !s.is_empty())
+    }
+
+    pub fn bracketed(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    pub fn rows(&self, theme: &Theme, visible_above: Option<usize>) -> (i32, i32, Vec<crate::ai_blocks::Row>) {
+        let term = self.term.lock();
+        let (top, bottom, offset) = (term.topmost_line().0, term.bottommost_line().0, term.grid().display_offset() as i32);
+        let from = visible_above.map_or(top, |above| (-offset - above as i32).max(top));
+        let last = term.last_column();
+        let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        let rows = (from..=bottom)
+            .map(|line| {
+                let row = &term.grid()[Line(line)];
+                let cells: Vec<_> = (0..=last.0).map(|c| &row[Column(c)]).filter(|c| !c.flags.intersects(spacer)).collect();
+                let text = cells.iter().map(|c| c.c).collect::<String>().trim_end().to_owned();
+                let shade = |c: &&alacritty_terminal::term::cell::Cell| resolve(c.bg, theme).filter(|_| c.bg != AnsiColor::Named(NamedColor::Background));
+                let mut colors: Vec<AnsiColor> = cells.iter().filter(|c| c.c != ' ').map(|c| c.fg).collect();
+                colors.dedup();
+                colors.sort_by_key(|c| format!("{c:?}"));
+                colors.dedup();
+                let bg = cells.iter().find(|c| c.c != ' ').and_then(shade).or_else(|| cells.first().and_then(shade));
+                crate::ai_blocks::Row { text, bg, colors: colors.len(), wrapped: row[last].flags.contains(Flags::WRAPLINE) }
+            })
+            .collect();
+        (from, offset, rows)
     }
 
     fn point_at(&self, rect: Rect, pos: Pos2, cell: egui::Vec2, offset: usize) -> (Point, Side) {
@@ -777,6 +807,7 @@ impl Terminal {
         let cell = vec2(cw, (rh * look.line_height.clamp(1.0, 3.0)).round());
         let cols = ((rect.width() / cell.x) as usize).max(2);
         let rows = ((rect.height() / cell.y) as usize).max(1);
+        self.hit = Some((resp.clone(), cell));
         if (cols, rows) != self.size {
             self.size = (cols, rows);
             self.term.lock().resize(Size { cols, rows });

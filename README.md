@@ -186,7 +186,10 @@ language you want diagnostics and completion in. Each is optional.
   optional Base and an editable Result, with accept per conflict and Complete
   Merge, which saves and stages the file.
 - **Diff editor:** changes open side by side, and the working tree side is
-  the live file, so you can edit it there. `Alt+F5` and `Shift+Alt+F5` step
+  the live file, so you can edit it there. Toggle Inline View shows one
+  column with old and new line numbers instead (automatic when the editor is
+  under 900 px wide), and Toggle Ignore Trim Whitespace hides changes that
+  are only leading or trailing spaces. `Alt+F5` and `Shift+Alt+F5` step
   through changes. Stage, unstage or revert a single hunk or the selected
   lines. Click a change mark in the gutter to peek at the change. `F7` and
   `Shift+F7` open the **accessible diff viewer**, which lists one change at
@@ -212,7 +215,9 @@ language you want diagnostics and completion in. Each is optional.
   commands (the status bar shows it), `Ctrl+K Ctrl+P` plays them back.
 - **TODO list:** Search: Find TODO and FIXME Comments lists every TODO,
   FIXME, HACK, XXX and BUG in the workspace in the Search view, grouped by
-  file.
+  file. In the editor those words and NOTE are highlighted inside comments,
+  and comments that start with `!`, `?`, `*` or TODO get their own colour
+  (Better Comments); `//` commented-out comments are struck through.
 - **Window color:** Window: Set Color... tints the title bar for the open
   folder (saved in its `.vscode/settings.json` as `peacock.color`, so
   colors set with the Peacock extension carry over).
@@ -240,12 +245,27 @@ language you want diagnostics and completion in. Each is optional.
   are not.
 - **Markdown preview** (`Ctrl+Shift+V`, or `Ctrl+K V` to the side) follows
   the source as you type and scroll. Tables size their columns to the
-  content and code blocks have a copy button.
+  content and code blocks have a copy button. It renders the HTML that
+  READMEs use (centred images and badges, `<details>`, `<kbd>`, tables,
+  `<sub>`/`<sup>`, alignment), typesets TeX math (`$...$`, `$$...$$` and
+  `math` code blocks) and draws Mermaid flowcharts, sequence diagrams and
+  pie charts from `mermaid` code blocks. Right-click a diagram to copy its
+  source or save it as SVG.
 - **Markdown editing:** completions for paths and heading anchors inside
   links, warnings for links to missing files and headings
   (`markdown.validate.enabled`), `Ctrl+V` with an image on the clipboard
   saves it as `image.png` next to the file and links it (Windows), and
-  `Shift`+drop of files inserts links to them.
+  `Shift`+drop of files inserts links to them. `Enter` continues lists,
+  task lists and quotes, and `Tab` / `Shift+Tab` indent list items.
+  `Ctrl+B`, `Ctrl+I` and `Alt+S` toggle bold, italic and strikethrough
+  (`halo.markdown.formatKeys` turns the keys off). Markdown: Format Table
+  aligns a table and `Tab` moves between its cells; Markdown: Create Table
+  of Contents inserts one and it is updated on save. The status bar shows a
+  word count for Markdown and plain text files.
+- **File icons:** every supported language and common files such as
+  `Dockerfile`, `Makefile`, `Cargo.toml`, `package.json`, lock files, images,
+  archives and fonts have their own coloured icon in the Explorer, tabs,
+  Quick Open and Source Control.
 - **Vim mode** (off by default; Toggle Vim Mode, or Settings > Text Editor):
   normal, insert, visual and visual line modes with counts, the motions
   `hjkl w b e W B E 0 ^ $ gg G f t F T ; , { } % n N * #`, the operators
@@ -319,6 +339,20 @@ file extension.
   unsaved, for you to review.
 - **Format Document** (`Shift+Alt+F`) and **Format Selection**
   (`Ctrl+K Ctrl+F`), with optional format on save, on paste and on type.
+- **Code actions on save:** `editor.codeActionsOnSave` runs `source.fixAll`,
+  `source.organizeImports` and other kinds before the file is written
+  (`"explicit"`, `"always"` or `"never"`, also per language), as one undo
+  step with the save. Fix All is a command too.
+- **Path completion in any file:** typing `./`, `../`, `/` or `~/` in a
+  string, an import, a CSS `url(` or an HTML `src`/`href` lists files and
+  folders, folders first.
+- **Image preview on hover:** rest the pointer on a path or link to an image
+  to see it, with its pixel size and file size.
+- **Python interpreter:** Python: Select Interpreter, or the status bar item
+  on a Python file, picks a virtual environment, conda, pyenv or system
+  Python per workspace folder. New terminals start with it active and the
+  Python language servers use it. In a WSL folder terminals are not
+  activated, and tasks and the debugger still run plain `python`.
 - **Symbols:** `Ctrl+T` searches the workspace, the **Outline** section under
   the explorer lists the active file (it follows the caret and sorts by
   position, name or kind), and the breadcrumbs above the text show
@@ -393,6 +427,14 @@ Each of these can be switched off under **Settings > Text Editor**.
 - **Pull requests** through the `gh` CLI: list, create, check out, approve,
   request changes and comment. Review in Diff shows review threads on their
   lines, where you can comment, reply and resolve.
+- **CI checks:** the status bar shows whether the checks of the current
+  branch passed, failed or are running. Click it (GitHub: Show Checks) to
+  open a run, read a job's log, re-run or cancel it; Halo tells you when CI
+  finishes. Pull requests in the list show their check state too. Needs
+  `gh`.
+- **Links to the remote:** GitHub: Copy Permalink, Copy Link to File and
+  Open File on GitHub link the current file and selected lines, or a file or
+  folder from the Explorer or tab menu, on GitHub, GitLab or Bitbucket.
 - **Accounts:** list and switch the GitHub accounts `gh` is signed in to.
 - **Open a GitHub repository without cloning** (GitHub: Open Repository
   Without Cloning...): type `owner/name`, `owner/name@branch` or a GitHub
@@ -437,6 +479,19 @@ Each of these can be switched off under **Settings > Text Editor**.
 - If a CLI is missing, the tab offers **Install <name> CLI**, which runs the
   official installer (Claude's install script, or `npm install -g` for the
   others) in the panel's terminal.
+- **MCP servers:** AI: Configure MCP Servers, or the plug button in the
+  panel, lists the servers the CLIs get. Workspace servers are saved in the
+  folder's `.mcp.json`, your own in `halo.ai.mcpServers`. Claude Code, Codex
+  and OpenCode receive them when Halo starts them; Gemini gets them through
+  AI: Write MCP Servers to Gemini Config. Workspace servers are only passed
+  in a trusted folder.
+- **Add to chat:** AI: Add File to Chat and AI: Add Selection to Chat (editor,
+  tab and Explorer menus) type an `@` mention of the file or lines into the
+  running CLI, or the code itself when it has unsaved changes.
+- **Apply in Editor:** hover a code block in the chat, or right-click it or
+  a selection, for Apply in Editor, Insert at Cursor, Copy and New File.
+  Apply shows the change in the editor first; `Tab` applies it and `Esc`
+  discards it.
 - **Inline suggestions**: `Alt+\` asks the CLI for a completion at the
   cursor and shows it as dimmed ghost text, with further lines below the
   cursor line. `Tab` accepts it, `Ctrl+Right` accepts the next word, `Esc`
@@ -471,6 +526,25 @@ Each of these can be switched off under **Settings > Text Editor**.
   `&`, headers and a body (or `< ./file`). The response opens beside the file
   with its status, headers and pretty-printed JSON. Requests go through the
   system `curl`, so it must be on `PATH` (it ships with Windows 10 and later).
+
+### Live Server
+
+- **Open with Live Server** (`Alt+L Alt+O`, the Explorer and editor menus,
+  or Go Live in the status bar) serves the open folder on
+  `http://127.0.0.1:5500` and opens the page in your browser. Changing a file
+  reloads the page; a change to CSS only swaps the styles without a reload.
+  `Alt+L Alt+C` or the status bar item stops it. Settings under
+  `liveServer.settings.*` set the host, port, ignored folders and whether a
+  browser opens.
+
+### Docker
+
+- The **Docker** view in the side bar lists containers (grouped by Compose
+  project), images, volumes and networks through the `docker` command (inside
+  WSL for WSL folders). Start, stop, restart, pause or remove a container,
+  follow its logs or open a shell in a terminal, inspect it, open a published
+  port in the browser, run or pull an image and prune dangling images. The
+  list follows Docker's events while the view is showing.
 
 ### Search
 
@@ -662,7 +736,9 @@ The sun or moon at the right end of the status bar also switches the theme.
   the distro for WSL folders).
 - Debug lenses work for single cargo tests; other runnables fall back to
   Run.
-- The Markdown preview does not render HTML tags.
+- The Markdown preview renders a subset of HTML and TeX, with no scripts or
+  styles, and Mermaid only for flowcharts, sequence diagrams and pie charts;
+  other diagram types show their source.
 - Copy with syntax highlighting, pasting images and audio cues are Windows
   only.
 - Call and type hierarchy list one level at a time.

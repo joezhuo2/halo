@@ -29,6 +29,12 @@ pub enum Command {
     OpenAllChanges,
     OpenProcessExplorer,
     OpenRemoteRepository,
+    CopyPermalink(Option<PathBuf>),
+    CopyFileLink(Option<PathBuf>),
+    OpenFileOnGitHub(Option<PathBuf>),
+    ShowChecks,
+    CheckItem(usize),
+    CheckRun(crate::github::CheckOp, usize, bool),
     OpenText(String, String, PathBuf),
     RestoreSnapshot(PathBuf, PathBuf),
     Save,
@@ -148,6 +154,9 @@ pub enum Command {
     ShowDatabase,
     Database(crate::database::Op),
     DatabaseAt(crate::database::Op, String),
+    ShowDocker,
+    Docker(crate::docker::Op),
+    DockerOn(crate::docker::Op, crate::docker::Target),
     ToggleSidebar,
     TogglePanel,
     ToggleAi,
@@ -155,6 +164,16 @@ pub enum Command {
     AgentChangesUndoAll,
     AgentChangesShow,
     AgentChangesResetBaseline,
+    AiConfigureMcp,
+    AiWriteMcpGemini,
+    AiAddFileToChat,
+    AiAddSelectionToChat,
+    AiAddPathsToChat(Vec<PathBuf>),
+    AiApplyCodeBlock,
+    AiInsertCodeBlock,
+    AiApplyCode(String),
+    AiInsertCode(String),
+    AiNewFile(String),
     SplitEditor,
     SplitEditorDown,
     SplitEditorLeft,
@@ -293,6 +312,13 @@ pub enum Command {
     ReopenInHexEditor,
     ToggleTableView,
     MarkdownPreviewSide,
+    MarkdownToggleBold,
+    MarkdownToggleItalic,
+    MarkdownToggleStrikethrough,
+    MarkdownToggleCodeSpan,
+    MarkdownFormatTable,
+    MarkdownCreateToc,
+    MarkdownUpdateToc,
     StageHunk,
     RevertHunk,
     UnstageHunk,
@@ -447,6 +473,9 @@ pub enum Command {
     About,
     InstallInPath,
     ConfirmInstallInPath,
+    OpenWithLiveServer,
+    OpenWithLiveServerAt(PathBuf),
+    StopLiveServer,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -770,6 +799,11 @@ fn defaults() -> Vec<Binding> {
         e(Modifiers::ALT, Key::C, ToggleSearchEditorCaseSensitive),
         e(Modifiers::ALT, Key::W, ToggleSearchEditorWholeWord),
         e(Modifiers::ALT, Key::R, ToggleSearchEditorRegex),
+        bind(key(Modifiers::ALT, Key::L), Some(key(Modifiers::ALT, Key::O)), Scope::Global, OpenWithLiveServer),
+        bind(key(Modifiers::ALT, Key::L), Some(key(Modifiers::ALT, Key::C)), Scope::Global, StopLiveServer),
+        g(C, Key::B, MarkdownToggleBold),
+        e(C, Key::I, MarkdownToggleItalic),
+        g(Modifiers::ALT, Key::S, MarkdownToggleStrikethrough),
     ];
     let shell = crate::when::parse(SEND_TO_SHELL).ok().map(Arc::new);
     for b in list.iter_mut().filter(|b| b.scope == Scope::Global && b.shortcut.modifiers == C) {
@@ -803,8 +837,15 @@ fn defaults() -> Vec<Binding> {
         b.when = if b.command == OpenSearchEditor { "searchViewletFocus" } else { "inSearchEditor" }.to_owned();
         b.cond = crate::when::parse(&b.when).ok().map(Arc::new);
     }
+    for b in list.iter_mut().filter(|b| matches!(b.command, OpenWithLiveServer | StopLiveServer)) {
+        (b.when, b.cond) = ("!inSearchEditor".to_owned(), crate::when::parse("!inSearchEditor").ok().map(Arc::new));
+    }
     for b in list.iter_mut().filter(|b| b.command == MarkdownPreview) {
         (b.when, b.cond) = ("editorLangId == markdown".to_owned(), crate::when::parse("editorLangId == markdown").ok().map(Arc::new));
+    }
+    for b in list.iter_mut().filter(|b| matches!(b.command, MarkdownToggleBold | MarkdownToggleItalic | MarkdownToggleStrikethrough)) {
+        b.when = format!("editorTextFocus && editorLangId == markdown{}", if b.command == MarkdownToggleStrikethrough { "" } else { " && config.halo.markdown.formatKeys" });
+        b.cond = crate::when::parse(&b.when).ok().map(Arc::new);
     }
     list
 }
@@ -845,15 +886,17 @@ pub fn all() -> Vec<Command> {
         SortLinesAscending, SortLinesDescending, RemoveDuplicateLines, ReverseLines, TransformToUppercase, TransformToLowercase,
         TransformToTitlecase, TransformToSnakecase, TransformToCamelcase, TransformToKebabcase,
         RenameSymbol, QuickFix, OrganizeImports, FixAll, FormatDocument, FormatSelection, InlineChat, DeleteWordPartLeft, DeleteWordPartRight,
+        MarkdownToggleBold, MarkdownToggleItalic, MarkdownToggleStrikethrough, MarkdownToggleCodeSpan, MarkdownFormatTable, MarkdownCreateToc, MarkdownUpdateToc,
         SelectAll, AddCursorAbove, AddCursorBelow, AddCursorsToLineEnds, SelectNextOccurrence, MoveSelectionToNextFindMatch, SelectAllOccurrences, ExpandSelection, ShrinkSelection,
         CursorWordPartLeftSelect, CursorWordPartRightSelect,
         SelectToBracket, CursorUndo, ToggleColumnSelection, CursorColumnSelectLeft, CursorColumnSelectRight, CursorColumnSelectUp,
-        CursorColumnSelectDown, ShowExplorer, ShowSourceControl, ShowRunAndDebug, ShowTesting, ToggleSidebar, TogglePanel, ToggleAi, SplitEditor, ToggleMinimap, ToggleHideSecrets, ToggleElasticTabstops, ToggleWordWrap, ToggleVimMode,
+        CursorColumnSelectDown, ShowExplorer, ShowSourceControl, ShowRunAndDebug, ShowTesting, ShowDocker, ToggleSidebar, TogglePanel, ToggleAi, SplitEditor, ToggleMinimap, ToggleHideSecrets, ToggleElasticTabstops, ToggleWordWrap, ToggleVimMode,
         SplitEditorDown, SplitEditorLeft, SplitEditorUp, LayoutSingle, LayoutTwoColumns, LayoutThreeColumns, LayoutTwoRows, LayoutThreeRows,
         LayoutGrid, LayoutTwoRowsRight, LayoutTwoColumnsBottom, ToggleMaximizeGroup, ToggleEditorGroupLock, ResetGroupSizes, FocusGroupLeft, FocusGroupRight,
         FocusGroupUp, FocusGroupDown, MoveEditorLeft, MoveEditorRight, MoveEditorUp, MoveEditorDown, CloseGroup, MoveEditorToNewWindow,
         CopyEditorToNewWindow, MoveEditorToMainWindow,
         AgentChangesKeepAll, AgentChangesUndoAll, AgentChangesShow, AgentChangesResetBaseline,
+        AiConfigureMcp, AiWriteMcpGemini, AiAddFileToChat, AiAddSelectionToChat, AiApplyCodeBlock, AiInsertCodeBlock,
         ToggleTheme, ZoomIn, ZoomOut, ZoomReset, ShowProblems, RefreshExplorer, ToggleInlineDiff, ToggleUnchangedRegions, ToggleIgnoreTrimWhitespace, FilterExplorer, ToggleFileNesting, FocusOpenEditors,
         MarkdownPreview, MarkdownPreviewSide, OpenInLogViewer, ReopenInHexEditor, ToggleTableView, ToggleFullScreen, ToggleZenMode, ToggleCenteredLayout, ToggleSidebarPosition, ToggleSecondarySidebar,
         MovePanelLeft, MovePanelRight, MovePanelBottom, MovePanelTop, TogglePanelPosition, ToggleMaximizedPanel, AlignPanelCenter, AlignPanelJustify,
@@ -871,13 +914,16 @@ pub fn all() -> Vec<Command> {
         EditLaunchForm, OpenDisassembly, OpenMemory, SelectAndStartDebugging,
         RunTaskPicker, RunBuildTask, RunTestTask, RerunLastTask, RestRequest, RestRerun, RestCancel, TerminateTask, ShowRunningTasks, ConfigureDefaultBuildTask,
         EditTaskForm, OpenTasksJson, RunAllTests, RunFailedTests, RunTestAtCursor, DebugTestAtCursor, RerunLastTestRun, CancelTestRun, RefreshTests,
-        ShowTestOutput, RunAllTestsWithCoverage, ToggleCoverageDisplay, NewTerminal, SplitTerminal, KillTerminal, ScrollToPrevMark, ScrollToNextMark, RunRecentLine,
+        ShowTestOutput, RunAllTestsWithCoverage, ToggleCoverageDisplay, OpenWithLiveServer, StopLiveServer, NewTerminal, SplitTerminal, KillTerminal, ScrollToPrevMark, ScrollToNextMark, RunRecentLine,
         CopyLastCommandOutput, RenameTerminal, ChangeTerminalColor, NewTerminalInEditor, MoveTerminalToEditor, MoveTerminalToPanel, ClearRestoredHistory, OpenInTerminal(None), QuickOpenTerminal,
         GitSync, ToggleInlineBlame, ShowLineHistory, OpenLineChanges, OpenLineCommitOnRemote, OpenAllChanges, OpenRemoteRepository,
+        CopyPermalink(None), CopyFileLink(None), OpenFileOnGitHub(None), ShowChecks,
         StageHunk, RevertHunk, UnstageHunk, StageSelectedRanges, RevertSelectedRanges, UnstageSelectedRanges,
         MergeOpen, MergeAcceptIncoming, MergeAcceptCurrent, MergeAcceptBoth, MergeAcceptAllIncoming, MergeAcceptAllCurrent,
         MergeNextConflict, MergePrevConflict, MergeToggleBase, MergeComplete, PickPullRequestReview, AddReviewComment,
     ];
+    let at = commands.iter().position(|c| *c == ShowDocker).unwrap_or_default() + 1;
+    commands.splice(at..at, crate::docker::OPS.map(Docker));
     commands.extend(GitCommand::ALL.iter().copied().map(Git));
     commands.extend(std::iter::once(ShowDatabase).chain(crate::database::Op::PALETTE.iter().copied().map(Database)));
     commands.extend([ShowOutput, ShowOutputChannels, ClearOutput, OpenOutputInEditor, ShowNotifications, ClearNotifications, ToggleDoNotDisturb, FocusNotification]);
@@ -1041,6 +1087,9 @@ impl Command {
         if let Self::Database(op) | Self::DatabaseAt(op, _) = self {
             return format!("database.{}", op.id());
         }
+        if let Self::Docker(op) | Self::DockerOn(op, _) = self {
+            return format!("docker{op:?}");
+        }
         match self {
             Self::MarkStyle(s) => return format!("halo.markStyle{}", *s as usize + 1),
             Self::UnmarkStyle(s) => return format!("halo.unmarkStyle{}", *s as usize + 1),
@@ -1069,11 +1118,23 @@ impl Command {
             Self::RevealActiveFile => return "workbench.files.action.showActiveFileInExplorer".into(),
             Self::FindInFolder(_) => return "filesExplorer.findInFolder".into(),
             Self::OpenInTerminal(_) => return "openInIntegratedTerminal".into(),
+            Self::CopyPermalink(_) => return "issue.copyGithubPermalink".into(),
+            Self::CopyFileLink(_) => return "issue.copyGithubHeadLink".into(),
+            Self::OpenFileOnGitHub(_) => return "issue.openGithubPermalink".into(),
+            Self::ShowChecks => return "github.showChecks".into(),
             Self::ShowAllEditors => return "workbench.action.showAllEditorsByMostRecentlyUsed".into(),
             Self::QuickOpenView => return "workbench.action.openView".into(),
             Self::QuickOpenTerminal => return "workbench.action.quickOpenTerm".into(),
             Self::SelectAndStartDebugging => return "workbench.action.debug.selectandstart".into(),
             Self::SelectPythonInterpreter => return "python.setInterpreter".into(),
+            Self::OpenWithLiveServer => return "extension.liveServer.goOnline".into(),
+            Self::StopLiveServer => return "extension.liveServer.goOffline".into(),
+            Self::MarkdownToggleBold => return "markdown.extension.editing.toggleBold".into(),
+            Self::MarkdownToggleItalic => return "markdown.extension.editing.toggleItalic".into(),
+            Self::MarkdownToggleStrikethrough => return "markdown.extension.editing.toggleStrikethrough".into(),
+            Self::MarkdownToggleCodeSpan => return "markdown.extension.editing.toggleCodeSpan".into(),
+            Self::MarkdownCreateToc => return "markdown.extension.toc.create".into(),
+            Self::MarkdownUpdateToc => return "markdown.extension.toc.update".into(),
             _ => {}
         }
         let name = format!("{self:?}");
@@ -1098,13 +1159,15 @@ impl Command {
             | RenameSymbol | QuickFix | OrganizeImports | FixAll | FormatDocument | FormatSelection
             | MarkStyle(_) | UnmarkStyle(_) | UnmarkAll | UnmarkAtCursor | InlineChat
             | SortLinesAscending | SortLinesDescending | RemoveDuplicateLines | ReverseLines | TransformToUppercase | TransformToLowercase
-            | TransformToTitlecase | TransformToSnakecase | TransformToCamelcase | TransformToKebabcase | DeleteWordPartLeft | DeleteWordPartRight => "Edit",
+            | TransformToTitlecase | TransformToSnakecase | TransformToCamelcase | TransformToKebabcase | DeleteWordPartLeft | DeleteWordPartRight
+            | MarkdownToggleBold | MarkdownToggleItalic | MarkdownToggleStrikethrough | MarkdownToggleCodeSpan | MarkdownFormatTable | MarkdownCreateToc | MarkdownUpdateToc => "Edit",
             SelectAll | AddCursorAbove | AddCursorBelow | AddCursorsToLineEnds | SelectNextOccurrence | MoveSelectionToNextFindMatch | SelectAllOccurrences
             | CursorWordPartLeftSelect | CursorWordPartRightSelect
             | ExpandSelection | ShrinkSelection | SelectToBracket | CursorUndo | ToggleColumnSelection | CursorColumnSelectLeft
             | CursorColumnSelectRight | CursorColumnSelectUp | CursorColumnSelectDown => "Selection",
-            ShowExplorer | ShowSourceControl | ShowRunAndDebug | ShowTesting | ToggleSidebar | TogglePanel | ToggleAi | SplitEditor | ToggleMinimap | ToggleHideSecrets | ToggleElasticTabstops
+            ShowExplorer | ShowSourceControl | ShowRunAndDebug | ShowTesting | ShowDocker | Docker(_) | DockerOn(..) | ToggleSidebar | TogglePanel | ToggleAi | SplitEditor | ToggleMinimap | ToggleHideSecrets | ToggleElasticTabstops
             | AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline
+            | AiConfigureMcp | AiWriteMcpGemini | AiAddFileToChat | AiAddSelectionToChat | AiAddPathsToChat(_) | AiApplyCodeBlock | AiInsertCodeBlock | AiApplyCode(_) | AiInsertCode(_) | AiNewFile(_)
             | ToggleWordWrap | ToggleVimMode | ToggleTheme | ZoomIn | ZoomOut | ZoomReset | ShowProblems | RefreshExplorer | ToggleInlineDiff | ToggleUnchangedRegions | ToggleIgnoreTrimWhitespace | FilterExplorer | ToggleFileNesting
             | FocusOpenEditors | MarkdownPreview | MarkdownPreviewSide | OpenInLogViewer | ReopenInHexEditor | ToggleTableView | SplitEditorDown | SplitEditorLeft | SplitEditorUp | LayoutSingle
             | LayoutTwoColumns | LayoutThreeColumns | LayoutTwoRows | LayoutThreeRows | LayoutGrid | LayoutTwoRowsRight | LayoutTwoColumnsBottom
@@ -1130,7 +1193,7 @@ impl Command {
             | StartDebugging | RunWithoutDebugging | StopDebugging | RestartDebugging | PauseDebugging | StepOver
             | StepInto | StepOut | RunToCursor | JumpToCursor | ToggleBreakpoint | EditBreakpoint | AddFunctionBreakpoint | BreakOnValueChange | RemoveAllBreakpoints | AddWatch | AddConfiguration | RunAllTests
             | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
-            | RunAllTestsWithCoverage | ToggleCoverageDisplay | SelectAndStartDebugging | StartDebuggingWith(_) => "Run",
+            | RunAllTestsWithCoverage | ToggleCoverageDisplay | SelectAndStartDebugging | StartDebuggingWith(_) | OpenWithLiveServer | OpenWithLiveServerAt(_) | StopLiveServer => "Run",
             OpenDisassembly | OpenMemory | AttachProcess(_) | EditLaunchForm | EditTaskForm | RunForm(..) => "Run",
             NewTerminal | NewTerminalWith(_) | NewTerminalIn(_) | SplitTerminal | KillTerminal | ScrollToPrevMark | ScrollToNextMark | RunRecentLine
             | RunCommandLine(_) | CopyLastCommandOutput | RenameTerminal | ChangeTerminalColor | SetTerminalColor(_)
@@ -1138,6 +1201,7 @@ impl Command {
             CompareFile | CompareClipboard | CompareSaved | SelectForCompare | CompareWithSelected | SelectComparePath(_) | ComparePath(_)
             | CompareFolders | CompareFoldersAgain | NewScratch | NewScratchAs(_) | OpenScratch => "File",
             OpenDiff(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
+            | CopyPermalink(_) | CopyFileLink(_) | OpenFileOnGitHub(_) | ShowChecks | CheckItem(_) | CheckRun(..)
             | UnstageHunk | StageSelectedRanges | RevertSelectedRanges | UnstageSelectedRanges | MergeOpen | OpenMerge(_)
             | MergeAcceptIncoming | MergeAcceptCurrent | MergeAcceptBoth | MergeAcceptAllIncoming | MergeAcceptAllCurrent
             | MergeNextConflict | MergePrevConflict | MergeToggleBase | MergeComplete | ReviewPullRequest(_) | PickPullRequestReview
@@ -1172,6 +1236,12 @@ impl Command {
             OpenAllChanges => "Git: Open All Changes",
             OpenProcessExplorer => "Developer: Open Process Explorer",
             OpenRemoteRepository => "GitHub: Open Repository Without Cloning...",
+            CopyPermalink(_) => "GitHub: Copy Permalink",
+            CopyFileLink(_) => "GitHub: Copy Link to File",
+            OpenFileOnGitHub(_) => "GitHub: Open File on GitHub",
+            ShowChecks => "GitHub: Show Checks",
+            CheckItem(_) => "GitHub: Check Actions",
+            CheckRun(op, ..) => op.label(),
             OpenText(..) => "Open Text",
             OpenLineCommitOnRemote => "Git: Open Current Line's Commit on Remote",
             RestoreSnapshot(..) => "Restore Contents",
@@ -1288,6 +1358,8 @@ impl Command {
             ShowTesting => "Test: Focus on Test Explorer View",
             ShowDatabase => "View: Show Database",
             Database(op) | DatabaseAt(op, _) => op.label(),
+            ShowDocker => "View: Show Docker",
+            Docker(op) | DockerOn(op, _) => op.label(),
             ToggleSidebar => "Toggle Side Bar",
             TogglePanel => "Toggle Panel",
             ToggleAi => "Toggle AI Panel",
@@ -1295,6 +1367,13 @@ impl Command {
             AgentChangesUndoAll => "Agent Changes: Undo All",
             AgentChangesShow => "Agent Changes: Show",
             AgentChangesResetBaseline => "Agent Changes: Reset Baseline",
+            AiConfigureMcp => "AI: Configure MCP Servers",
+            AiWriteMcpGemini => "AI: Write MCP Servers to Gemini Config",
+            AiAddFileToChat | AiAddPathsToChat(_) => "AI: Add File to Chat",
+            AiAddSelectionToChat => "AI: Add Selection to Chat",
+            AiApplyCodeBlock | AiApplyCode(_) => "AI: Apply Code Block in Editor",
+            AiInsertCodeBlock | AiInsertCode(_) => "AI: Insert Code Block at Cursor",
+            AiNewFile(_) => "New File",
             SplitEditor => "Split Editor Right",
             SplitEditorDown => "Split Editor Down",
             SplitEditorLeft => "Split Editor Left",
@@ -1432,6 +1511,13 @@ impl Command {
             ReopenInHexEditor => "View: Reopen Active File in Hex Editor",
             ToggleTableView => "CSV: Toggle Table View",
             MarkdownPreviewSide => "Markdown: Open Preview to the Side",
+            MarkdownToggleBold => "Markdown: Toggle Bold",
+            MarkdownToggleItalic => "Markdown: Toggle Italic",
+            MarkdownToggleStrikethrough => "Markdown: Toggle Strikethrough",
+            MarkdownToggleCodeSpan => "Markdown: Toggle Code Span",
+            MarkdownFormatTable => "Markdown: Format Table",
+            MarkdownCreateToc => "Markdown: Create Table of Contents",
+            MarkdownUpdateToc => "Markdown: Update Table of Contents",
             StageHunk => "Stage Hunk",
             RevertHunk => "Revert Hunk",
             UnstageHunk => "Unstage Hunk",
@@ -1577,6 +1663,8 @@ impl Command {
             PathChanged(..) => "Path Changed",
             About => "About Halo",
             InstallInPath | ConfirmInstallInPath => "Shell Command: Install 'halo' command in PATH",
+            OpenWithLiveServer | OpenWithLiveServerAt(_) => "Live Server: Open with Live Server",
+            StopLiveServer => "Live Server: Stop Live Server",
         }
     }
 }
@@ -1628,6 +1716,22 @@ mod tests {
         let pos = |c: Command| built.iter().position(|b| b.command == c).unwrap();
         assert!(pos(Command::GoToSymbol) < pos(Command::OpenFile));
         assert!(of(Command::Save).is_empty() && of(Command::SaveAll)[0].when == SEND_TO_SHELL);
+    }
+
+    #[test]
+    fn ctrl_b_and_ctrl_i_format_markdown_only_in_a_markdown_editor() {
+        let (built, _) = build(defaults(), &[]);
+        let pick = |k: &str, keys: serde_json::Value| {
+            let shortcut = parse_key(k).unwrap();
+            built.iter().find(|b| b.shortcut == shortcut && b.active(keys.as_object().unwrap())).map(|b| b.command.clone())
+        };
+        let md = |on: bool| serde_json::json!({"editorTextFocus": true, "editorLangId": "markdown", "config.halo.markdown.formatKeys": on});
+        assert_eq!(pick("ctrl+b", md(true)), Some(Command::MarkdownToggleBold));
+        assert_eq!(pick("ctrl+i", md(true)), Some(Command::MarkdownToggleItalic));
+        assert_eq!(pick("alt+s", md(false)), Some(Command::MarkdownToggleStrikethrough));
+        assert_eq!(pick("ctrl+b", md(false)), Some(Command::ToggleSidebar));
+        assert_eq!(pick("ctrl+i", md(false)), Some(Command::InlineChat));
+        assert_eq!(pick("ctrl+b", serde_json::json!({"editorTextFocus": true, "editorLangId": "rust", "config.halo.markdown.formatKeys": true})), Some(Command::ToggleSidebar));
     }
 
     #[test]
