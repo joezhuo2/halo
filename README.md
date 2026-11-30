@@ -412,6 +412,14 @@ Each of these can be switched off under **Settings > Text Editor**.
 - **Pull requests** through the `gh` CLI: list, create, check out, approve,
   request changes and comment. Review in Diff shows review threads on their
   lines, where you can comment, reply and resolve.
+- **CI checks:** the status bar shows whether the checks of the current
+  branch passed, failed or are running. Click it (GitHub: Show Checks) to
+  open a run, read a job's log, re-run or cancel it; Halo tells you when CI
+  finishes. Pull requests in the list show their check state too. Needs
+  `gh`.
+- **Links to the remote:** GitHub: Copy Permalink, Copy Link to File and
+  Open File on GitHub link the current file and selected lines, or a file or
+  folder from the Explorer or tab menu, on GitHub, GitLab or Bitbucket.
 - **Accounts:** list and switch the GitHub accounts `gh` is signed in to.
 - **Open a GitHub repository without cloning** (GitHub: Open Repository
   Without Cloning...): type `owner/name`, `owner/name@branch` or a GitHub
@@ -490,6 +498,25 @@ Each of these can be switched off under **Settings > Text Editor**.
   `&`, headers and a body (or `< ./file`). The response opens beside the file
   with its status, headers and pretty-printed JSON. Requests go through the
   system `curl`, so it must be on `PATH` (it ships with Windows 10 and later).
+
+### Live Server
+
+- **Open with Live Server** (`Alt+L Alt+O`, the Explorer and editor menus,
+  or Go Live in the status bar) serves the open folder on
+  `http://127.0.0.1:5500` and opens the page in your browser. Changing a file
+  reloads the page; a change to CSS only swaps the styles without a reload.
+  `Alt+L Alt+C` or the status bar item stops it. Settings under
+  `liveServer.settings.*` set the host, port, ignored folders and whether a
+  browser opens.
+
+### Docker
+
+- The **Docker** view in the side bar lists containers (grouped by Compose
+  project), images, volumes and networks through the `docker` command (inside
+  WSL for WSL folders). Start, stop, restart, pause or remove a container,
+  follow its logs or open a shell in a terminal, inspect it, open a published
+  port in the browser, run or pull an image and prune dangling images. The
+  list follows Docker's events while the view is showing.
 
 ### Search
 

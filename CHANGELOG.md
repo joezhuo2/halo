@@ -6,6 +6,28 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-11-29
+
+### Added
+
+- Live Server: Open with Live Server (`Alt+L Alt+O`, the Explorer and editor
+  menus, or Go Live in the status bar) serves your folder on localhost and
+  opens the page in your browser. Changing a file reloads the page, and
+  CSS-only changes update the styles without a reload (#31).
+- A Docker view in the side bar lists containers (grouped by Compose
+  project), images, volumes and networks. Start, stop, restart, pause,
+  remove, follow logs, open a shell, inspect, open published ports in the
+  browser, run and pull images, and prune dangling images. It uses the
+  `docker` command, inside WSL for WSL folders (#32).
+- GitHub: Copy Permalink, Copy Link to File and Open File on GitHub link the
+  current file and selected lines, or a file or folder from the Explorer or
+  tab menu, on GitHub, GitLab or Bitbucket, and say when the commit has not
+  been pushed yet (#27).
+- The status bar shows the CI checks of the current branch. Click it or run
+  GitHub: Show Checks to open a run, read a job's log, re-run or cancel it,
+  and get a notification when CI finishes. Pull requests in Source Control
+  show their check state too (#28).
+
 ## [0.2.4] - 2026-11-29
 
 ### Added
