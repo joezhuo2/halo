@@ -151,6 +151,9 @@ pub enum Command {
     ShowSourceControl,
     ShowRunAndDebug,
     ShowTesting,
+    ShowDatabase,
+    Database(crate::database::Op),
+    DatabaseAt(crate::database::Op, String),
     ShowDocker,
     Docker(crate::docker::Op),
     DockerOn(crate::docker::Op, crate::docker::Target),
@@ -470,6 +473,8 @@ pub enum Command {
     About,
     InstallInPath,
     ConfirmInstallInPath,
+    RestartToUpdate,
+    ShowReleaseNotes,
     OpenWithLiveServer,
     OpenWithLiveServerAt(PathBuf),
     StopLiveServer,
@@ -638,6 +643,7 @@ fn defaults() -> Vec<Binding> {
         t(C, Key::C, DebugTestAtCursor),
         t(NONE, Key::L, RerunLastTestRun),
         t(C, Key::X, CancelTestRun),
+        bind(key(C, Key::E), Some(key(C, Key::E)), Scope::Editor, Database(crate::database::Op::RunQuery)),
         k(C, Key::F, FormatSelection),
         k(NONE, Key::V, MarkdownPreviewSide),
         e(cs, Key::V, MarkdownPreview),
@@ -921,9 +927,10 @@ pub fn all() -> Vec<Command> {
     let at = commands.iter().position(|c| *c == ShowDocker).unwrap_or_default() + 1;
     commands.splice(at..at, crate::docker::OPS.map(Docker));
     commands.extend(GitCommand::ALL.iter().copied().map(Git));
+    commands.extend(std::iter::once(ShowDatabase).chain(crate::database::Op::PALETTE.iter().copied().map(Database)));
     commands.extend([ShowOutput, ShowOutputChannels, ClearOutput, OpenOutputInEditor, ShowNotifications, ClearNotifications, ToggleDoNotDisturb, FocusNotification]);
     commands.extend([FocusNextRegion, FocusPrevRegion, ToggleTabFocus, ShowAccessibilityHelp, AnnounceCursorPosition, ToggleScreenReaderMode]);
-    commands.extend([About, InstallInPath, OpenProcessExplorer]);
+    commands.extend([About, InstallInPath, OpenProcessExplorer, ShowReleaseNotes, RestartToUpdate]);
     commands
 }
 
@@ -1079,6 +1086,9 @@ impl Command {
         if let Self::Git(op) | Self::GitAt(op, _) = self {
             return format!("git{op:?}");
         }
+        if let Self::Database(op) | Self::DatabaseAt(op, _) = self {
+            return format!("database.{}", op.id());
+        }
         if let Self::Docker(op) | Self::DockerOn(op, _) = self {
             return format!("docker{op:?}");
         }
@@ -1198,10 +1208,11 @@ impl Command {
             | MergeAcceptIncoming | MergeAcceptCurrent | MergeAcceptBoth | MergeAcceptAllIncoming | MergeAcceptAllCurrent
             | MergeNextConflict | MergePrevConflict | MergeToggleBase | MergeComplete | ReviewPullRequest(_) | PickPullRequestReview
             | AddReviewComment => "Source Control",
+            ShowDatabase | Database(_) | DatabaseAt(..) => "Database",
             ShowOutput | ShowOutputChannels | ClearOutput | OpenOutputInEditor | SelectOutputChannel(_) => "Output",
             ShowNotifications | ClearNotifications | ToggleDoNotDisturb | FocusNotification => "Notifications",
             FocusNextRegion | FocusPrevRegion | ToggleTabFocus | ShowAccessibilityHelp | AnnounceCursorPosition | ToggleScreenReaderMode => "Help",
-            About | InstallInPath | ConfirmInstallInPath | OpenProcessExplorer => "Help",
+            About | InstallInPath | ConfirmInstallInPath | OpenProcessExplorer | RestartToUpdate | ShowReleaseNotes => "Help",
         }
     }
 
@@ -1347,6 +1358,8 @@ impl Command {
             ShowSourceControl => "Source Control",
             ShowRunAndDebug => "Run and Debug",
             ShowTesting => "Test: Focus on Test Explorer View",
+            ShowDatabase => "View: Show Database",
+            Database(op) | DatabaseAt(op, _) => op.label(),
             ShowDocker => "View: Show Docker",
             Docker(op) | DockerOn(op, _) => op.label(),
             ToggleSidebar => "Toggle Side Bar",
@@ -1651,6 +1664,8 @@ impl Command {
             FocusOpenEditors => "Explorer: Focus on Open Editors View",
             PathChanged(..) => "Path Changed",
             About => "About Halo",
+            RestartToUpdate => "Restart to Update",
+            ShowReleaseNotes => "Help: Show Release Notes",
             InstallInPath | ConfirmInstallInPath => "Shell Command: Install 'halo' command in PATH",
             OpenWithLiveServer | OpenWithLiveServerAt(_) => "Live Server: Open with Live Server",
             StopLiveServer => "Live Server: Stop Live Server",
@@ -1666,7 +1681,7 @@ mod tests {
     fn commands_are_grouped_in_category_order() {
         let mut groups: Vec<_> = all().iter().map(Command::category).collect();
         groups.dedup();
-        assert_eq!(groups, ["File", "Edit", "Selection", "View", "Go", "Language", "Run", "Terminal", "Source Control", "Output", "Notifications", "Help"]);
+        assert_eq!(groups, ["File", "Edit", "Selection", "View", "Go", "Language", "Run", "Terminal", "Source Control", "Database", "Output", "Notifications", "Help"]);
     }
 
     #[test]

@@ -128,8 +128,10 @@ impl Halo {
                     }
 
                     if let Some(version) = &self.updated {
-                        let tip = "This version is installed and is used the next time Halo opens";
-                        item(ui, &theme, &format!("{} {version}", icons::ARROW_CIRCLE_UP), true, tip);
+                        let tip = format!("Halo {version} is installed. Click to restart Halo and apply the update.");
+                        if item(ui, &theme, &format!("{} {version}", icons::ARROW_CIRCLE_UP), true, &tip).clicked() {
+                            self.cmds.push(Command::RestartToUpdate);
+                        }
                     }
 
                     if let Some((label, tip)) = self.debug.status()
@@ -142,6 +144,12 @@ impl Halo {
                         && item(ui, &theme, &label, false, &tip).clicked()
                     {
                         self.cmds.push(Command::ShowTesting);
+                    }
+
+                    if let Some((label, tip)) = self.database_status()
+                        && item(ui, &theme, &label, false, &tip).clicked()
+                    {
+                        self.cmds.push(Command::Database(crate::database::Op::SelectConnection));
                     }
 
                     if let Some(first) = self.chord {
@@ -172,6 +180,9 @@ impl Halo {
                         let icon = if theme.dark { icons::SUN } else { icons::MOON };
                         if item(ui, &theme, icon, false, "Color theme").clicked() {
                             self.cmds.push(Command::SelectTheme);
+                        }
+                        if item(ui, &theme, icons::ROBOT, self.editors.ai_open, "Toggle AI Panel").clicked() {
+                            self.cmds.push(Command::ToggleAi);
                         }
                         if let Some(text) = self.editors.image_status() {
                             item(ui, &theme, &text, false, "Image size, file size and zoom");

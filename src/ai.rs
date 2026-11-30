@@ -138,6 +138,10 @@ impl AiPanel {
         self.focused = false;
     }
 
+    pub fn running(&self) -> Vec<&'static str> {
+        self.sessions.iter().zip(CLIS).filter(|(s, _)| s.as_ref().is_some_and(Terminal::is_alive)).map(|(_, cli)| cli.0).collect()
+    }
+
     fn start(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
         self.review.started(cwd, ctx);
         self.spawn(launch(CLIS[self.tab].1, cwd, &settings.ai_mcp_servers), cwd, ctx);
@@ -296,7 +300,7 @@ impl AiPanel {
         true
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, settings: &mut Settings, cwd: Option<&Path>, cmds: &mut Vec<Command>) {
+    pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, settings: &mut Settings, cwd: Option<&Path>, strip: &mut crate::agent_changes::Strip, cmds: &mut Vec<Command>) {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let ctx = ui.ctx().clone();
         let font_size = settings.font_size;
@@ -334,11 +338,13 @@ impl AiPanel {
 
         let alive = self.sessions.iter().flatten().any(Terminal::is_alive);
         self.review.tick(alive, &ctx, cmds);
-        let strip = self.review.height(body.height());
-        if strip > 0.0 {
-            let rect = Rect::from_min_size(body.min, vec2(body.width(), strip));
+        let max = body.height();
+        let height = self.review.height(max, strip);
+        if height > 0.0 {
+            let rect = Rect::from_min_size(body.min, vec2(body.width(), height));
             body.min.y = rect.bottom();
-            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| self.review.ui(ui, theme, cmds));
+            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| self.review.ui(ui, theme, strip, cmds));
+            self.review.splitter(ui, theme, rect, strip, max);
         }
         self.review.dialog(ui);
         let running = self.sessions[self.tab].as_ref().is_some_and(Terminal::is_alive);
@@ -430,7 +436,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut panel = AiPanel::default();
         let mut cmds = vec![];
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, &Theme::dark(), &mut Settings::default(), None, &mut cmds));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, &Theme::dark(), &mut Settings::default(), None, &mut Default::default(), &mut cmds));
         out.textures_delta.clear();
         assert!(panel.sessions.iter().all(Option::is_none));
         assert!(!panel.exec(&Command::Copy, &ctx));
@@ -487,7 +493,7 @@ mod tests {
     fn queues_attached_text_until_the_session_runs() {
         let ctx = egui::Context::default();
         let mut panel = AiPanel { pending: Some(("@a.rs ".into(), 0.0)), ..Default::default() };
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, &Theme::dark(), &mut Settings::default(), None, &mut vec![]));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, &Theme::dark(), &mut Settings::default(), None, &mut Default::default(), &mut vec![]));
         out.textures_delta.clear();
         assert!(panel.pending.is_none());
     }

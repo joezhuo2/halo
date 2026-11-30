@@ -115,9 +115,12 @@ fn install(exe: &Path, version: &str, url: &str, digest: &str) -> Result<(), Str
     done
 }
 
+static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 fn update() -> Option<Result<String, String>> {
     let suffix = asset_suffix()?;
     let exe = std::env::current_exe().ok()?;
+    let _ = EXE.set(exe.clone());
     let _ = std::fs::remove_file(exe.with_extension("old"));
     let api = REPO.replace("https://github.com/", "https://api.github.com/repos/") + "/releases/latest";
     let body = run("curl", &["-fsSL", "--max-time", "30", "-A", "halo-updater", "-H", "Accept: application/vnd.github+json", &api]).ok()?;
@@ -135,6 +138,157 @@ pub fn start(ctx: &egui::Context) -> Receiver<Result<String, String>> {
         }
     });
     rx
+}
+
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+static SINCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn sections(changelog: &str, keep: impl Fn(&[u64]) -> bool) -> String {
+    let (mut out, mut on) = (String::new(), false);
+    for line in changelog.lines() {
+        if let Some(rest) = line.strip_prefix("## [") {
+            on = rest.split(']').next().is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()) && keep(&numbers(v)));
+        } else if line.starts_with('[') && line.contains("]: ") {
+            on = false;
+        }
+        if on {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn upgraded_from(file: &Path, current: &str) -> Option<String> {
+    let last = std::fs::read_to_string(file).ok().map(|text| text.trim().to_owned());
+    if last.as_deref() != Some(current) {
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(file, current);
+    }
+    last.filter(|last| numbers(last) < numbers(current))
+}
+
+pub fn upgraded() -> bool {
+    std::env::var_os("HALO_COMMANDS").is_none()
+        && upgraded_from(&crate::settings::dir().join("last-version"), env!("CARGO_PKG_VERSION")).is_some_and(|last| SINCE.set(last).is_ok())
+}
+
+pub fn release_notes() -> String {
+    let current = numbers(env!("CARGO_PKG_VERSION"));
+    let since = SINCE.get().map(|v| numbers(v));
+    let text = sections(CHANGELOG, |v| v <= current.as_slice() && since.as_ref().map_or(v == current.as_slice(), |s| v > s.as_slice()));
+    match text.is_empty() {
+        true => format!("# Release Notes\n\nThere are no release notes for Halo {}.\n", env!("CARGO_PKG_VERSION")),
+        false => format!("# Release Notes\n\n{text}"),
+    }
+}
+
+pub fn restart(args: &crate::cli::Args) -> Result<(), String> {
+    let exe = EXE.get().cloned().or_else(|| std::env::current_exe().ok()).ok_or("the program file could not be found")?;
+    let mut command = Command::new(exe);
+    command.env("HALO_ARGS", serde_json::to_string(args).unwrap_or_default()).env("HALO_RESTART", "1");
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x8 | 0x200);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    crate::cli::allow_foreground();
+    command.spawn().map(drop).map_err(|e| e.to_string())
+}
+
+impl crate::app::Halo {
+    pub(crate) fn restart_risks(&self) -> Vec<String> {
+        let mut risks = vec![];
+        let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+        let dirty = self.editors.dirty_count();
+        if dirty > 0 {
+            let kept = self.settings.hot_exit && !crate::windows::secondary() && !self.editors.hex_dirty();
+            risks.push(format!("{} with unsaved changes{}", plural(dirty, "file"), if kept { " (Hot Exit brings them back)" } else { "" }));
+        }
+        let ai = self.ai.running();
+        if !ai.is_empty() {
+            risks.push(format!("AI sessions: {}", ai.join(", ")));
+        }
+        let tasks = self.tasks.running_count();
+        if tasks > 0 {
+            risks.push(format!("{} running", plural(tasks, "task")));
+        }
+        if self.debug.active() {
+            risks.push("The debug session".to_owned());
+        }
+        let busy = self.bottom.busy_terminals();
+        if !busy.is_empty() {
+            risks.push(format!("Terminals running a program: {}", busy.join(", ")));
+        }
+        risks
+    }
+
+    pub(crate) fn restart_to_update(&mut self, ctx: &egui::Context) {
+        if self.updated.is_none() {
+            return;
+        }
+        let risks = self.restart_risks();
+        match risks.is_empty() {
+            true => self.restart_now(None, ctx),
+            false => self.restart = Some(risks),
+        }
+    }
+
+    pub(crate) fn restart_dialog(&mut self, ctx: &egui::Context) {
+        let (Some(risks), Some(version)) = (self.restart.clone(), self.updated.clone()) else { return };
+        let unsaved = self.editors.any_dirty() && !(self.settings.hot_exit && !crate::windows::secondary() && !self.editors.hex_dirty());
+        let mut choice = None;
+        let modal = crate::ui::modal(ctx, "confirm_restart", crate::ui::Enter::Primary, |ui, keys| {
+            crate::ui::outline(ui);
+            ui.set_width(380.0);
+            ui.heading(format!("Restart to update to {version}?"));
+            ui.label("Restarting Halo stops:");
+            for risk in &risks {
+                ui.label(format!("  •  {risk}"));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if keys.primary(ui, if unsaved { "Save All and Restart" } else { "Restart" }, true) {
+                    choice = Some(unsaved.then_some(true));
+                }
+                if unsaved && ui.button("Restart Without Saving").clicked() {
+                    choice = Some(Some(false));
+                }
+                if ui.button("Cancel").clicked() {
+                    self.restart = None;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.restart = None;
+        }
+        if let Some(save) = choice {
+            self.restart = None;
+            self.restart_now(save, ctx);
+        }
+    }
+
+    fn restart_now(&mut self, save: Option<bool>, ctx: &egui::Context) {
+        match save {
+            Some(true) => drop(self.editors.exec(&crate::command::Command::SaveAll, &self.settings, ctx)),
+            Some(false) => self.editors.discard_all(),
+            None => {}
+        }
+        if save.is_some() && self.editors.any_dirty() {
+            return crate::ui::notify("Some files could not be saved, so Halo did not restart.".to_owned());
+        }
+        self.save_session();
+        let secondary = crate::windows::secondary();
+        let folder = self.session.folder.clone().filter(|_| secondary).map(|path| crate::cli::Target { path, ..Default::default() });
+        let args = crate::cli::Args { new_window: secondary, paths: folder.into_iter().collect(), ..Default::default() };
+        match restart(&args) {
+            Ok(()) => {
+                self.exiting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(error) => crate::ui::notify(format!("Halo could not restart: {error}")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +320,47 @@ mod tests {
         swap(&exe, &fresh).unwrap();
         assert_eq!((std::fs::read_to_string(&exe).unwrap().as_str(), std::fs::read_to_string(dir.join("halo.old")).unwrap().as_str()), ("abc", "old"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn release_notes_pick_the_versions_newer_than_the_last_run() {
+        let log = "# Changelog\n\n## [Unreleased]\n\n- soon\n\n## [0.10.0] - 2026-12-01\n\n- ten\n\n## [0.9.1] - 2026-11-30\n\n- nine one\n\n## [0.9.0] - 2026-11-29\n\n- nine\n\n[0.10.0]: https://example.com/a\n[0.9.0]: https://example.com/b\n";
+        let since = |last: &str, current: &str| sections(log, |v| v <= numbers(current).as_slice() && v > numbers(last).as_slice());
+        assert_eq!(since("0.9.0", "0.10.0"), "## [0.10.0] - 2026-12-01\n\n- ten\n\n## [0.9.1] - 2026-11-30\n\n- nine one\n\n");
+        assert_eq!(since("0.9.1", "0.9.1"), "");
+        assert!(since("0.1.0", "0.9.1").starts_with("## [0.9.1]") && since("0.1.0", "0.9.1").trim_end().ends_with("- nine"));
+        assert_eq!(sections(log, |v| v == [0, 9, 0]), "## [0.9.0] - 2026-11-29\n\n- nine\n\n");
+        assert!(release_notes().starts_with("# Release Notes"));
+        assert!(CHANGELOG.contains(&format!("## [{}]", env!("CARGO_PKG_VERSION"))) == release_notes().contains(&format!("## [{}]", env!("CARGO_PKG_VERSION"))));
+
+        let dir = std::env::temp_dir().join(format!("halo-last-version-{}", std::process::id()));
+        let file = dir.join("last-version");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(upgraded_from(&file, "0.2.7"), None);
+        assert_eq!(upgraded_from(&file, "0.2.7"), None);
+        assert_eq!(upgraded_from(&file, "0.2.10"), Some("0.2.7".to_owned()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "0.2.10");
+        assert_eq!(upgraded_from(&file, "0.2.9"), None);
+        assert_eq!(upgraded_from(&file, "0.2.10"), Some("0.2.9".to_owned()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_needs_a_waiting_update_and_lists_what_it_would_stop() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::Halo::build(&ctx, crate::settings::Settings::default(), crate::settings::Session::default());
+        app.restart_to_update(&ctx);
+        assert!(app.restart.is_none() && !app.exiting);
+        assert!(app.restart_risks().is_empty());
+        app.editors.open_untitled("draft");
+        app.editors.exec(&crate::command::Command::PasteText("more".into()), &app.settings, &ctx);
+        app.settings.hot_exit = false;
+        assert_eq!(app.restart_risks(), ["1 file with unsaved changes"]);
+        app.settings.hot_exit = true;
+        assert_eq!(app.restart_risks(), ["1 file with unsaved changes (Hot Exit brings them back)"]);
+        app.updated = Some("9.9.9".into());
+        app.restart_to_update(&ctx);
+        assert!(app.restart.is_some() && !app.exiting);
     }
 
     #[test]

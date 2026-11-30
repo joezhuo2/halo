@@ -69,7 +69,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
         ]),
         "menubar.view" => (&[APPEARANCE], vec![
             None,
-            Some(ShowExplorer), Some(ShowSourceControl), Some(ShowRunAndDebug), Some(ShowTesting), Some(ShowDocker), None,
+            Some(ShowExplorer), Some(ShowSourceControl), Some(ShowRunAndDebug), Some(ShowTesting), Some(ShowDocker), Some(ShowDatabase), None,
             Some(ToggleSidebar), Some(TogglePanel), Some(ToggleAi), Some(ShowProblems), Some(ShowOutput), Some(ShowNotifications), None,
             Some(SplitEditor), Some(SplitEditorDown), Some(ToggleMaximizeGroup), Some(ResetGroupSizes), Some(ToggleMinimap), Some(ToggleHideSecrets), Some(MarkdownPreview), Some(MarkdownPreviewSide), None,
             Some(ToggleTheme), Some(ZoomIn), Some(ZoomOut), Some(ZoomReset),
@@ -96,7 +96,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             Some(NewTerminal), Some(SplitTerminal), Some(KillTerminal), Some(NewTerminalInEditor), Some(MoveTerminalToEditor), Some(MoveTerminalToPanel), None,
             Some(RenameTerminal), Some(ChangeTerminalColor), Some(RunRecentLine), Some(CopyLastCommandOutput), Some(ClearRestoredHistory), None,
         ]),
-        "menubar.help" => (&[], vec![Some(InstallInPath), None, Some(About)]),
+        "menubar.help" => (&[], vec![Some(ShowReleaseNotes), None, Some(InstallInPath), None, Some(About)]),
         "editor.context" => (&[MARK_STYLE], vec![
             Some(GoToDefinition), Some(PeekDefinition), Some(GoToImplementation), Some(FindReferences), Some(ShowCallHierarchy), None,
             Some(RenameSymbol), Some(QuickFix), Some(FormatDocument), None,
@@ -104,7 +104,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             Some(Cut), Some(Copy), Some(Paste), None,
             Some(CopyPermalink(None)), Some(CopyFileLink(None)), Some(OpenFileOnGitHub(None)),
         ]),
-        "editor.toolbar" => (&[], vec![Some(MarkdownPreview), Some(ToggleAi), Some(SplitEditor)]),
+        "editor.toolbar" => (&[], vec![Some(MarkdownPreview), Some(SplitEditor)]),
         _ => (&[], vec![]),
     };
     let mut out: Vec<Entry> = special.iter().map(|s| Entry::Special(s)).collect();

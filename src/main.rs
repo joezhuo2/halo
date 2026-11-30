@@ -12,6 +12,7 @@ mod command;
 mod commit_ai;
 mod crash;
 mod dap;
+mod database;
 mod debug;
 mod docker;
 mod editor;
@@ -78,8 +79,10 @@ use eframe::egui;
 fn main() -> eframe::Result {
     crash::install();
     let child = std::env::var("HALO_ARGS").ok();
+    let restart = std::env::var_os("HALO_RESTART").is_some();
     if child.is_some() {
         unsafe { std::env::remove_var("HALO_ARGS") };
+        unsafe { std::env::remove_var("HALO_RESTART") };
     }
     let console = child.is_none() && cli::attach_console();
     let mut args = match &child {
@@ -110,7 +113,7 @@ fn main() -> eframe::Result {
         }
     }
     windows::set_secondary(args.new_window);
-    let server = if test { None } else { ipc::listen(&dir).ok().flatten() };
+    let server = if test { None } else { ipc::claim(&dir, restart) };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Halo")
         .with_app_id("halo")

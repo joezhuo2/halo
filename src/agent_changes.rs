@@ -3,7 +3,8 @@ use crate::explorer::{file_icon, state_color};
 use crate::git::{Change, FileState};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use eframe::egui::{self, Align2, CornerRadius, FontId, Id, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, CornerRadius, FontId, Id, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -13,8 +14,9 @@ const BASE: &str = "halo-agent-base";
 const CURRENT: &str = "halo-agent-current";
 const POLL: Duration = Duration::from_secs(2);
 const NOTE: f32 = 26.0;
-const HEADER: f32 = 26.0;
+const HEADER: f32 = ui::SECTION;
 const ROW: f32 = 22.0;
+const MIN_LIST: f32 = HEADER + ROW + 4.0;
 const NOT_GIT: &str = "Reviewing agent changes needs a Git folder.";
 const ALL: [(&str, &str); 3] =
     [(icons::ARROW_CLOCKWISE, "Refresh"), (icons::CHECK, "Keep All"), (icons::ARROW_COUNTER_CLOCKWISE, "Undo All")];
@@ -125,6 +127,23 @@ fn trash(path: &Path) -> Result<(), String> {
     trash::delete(path).map_err(|e| e.to_string())
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Strip {
+    pub open: bool,
+    pub size: Option<f32>,
+}
+
+impl Default for Strip {
+    fn default() -> Self {
+        Self { open: true, size: None }
+    }
+}
+
+fn clamp_list(size: f32, max: f32) -> f32 {
+    size.clamp(MIN_LIST, (max * 0.8).max(MIN_LIST))
+}
+
 #[derive(Default)]
 pub struct Review {
     dir: Option<PathBuf>,
@@ -220,16 +239,33 @@ impl Review {
         }
     }
 
-    pub fn height(&self, max: f32) -> f32 {
-        let note = if self.error.is_some() { NOTE } else { 0.0 };
-        let list = match self.count() {
-            0 => 0.0,
-            rows => HEADER + rows as f32 * ROW + 4.0,
-        };
-        (note + list).min((max * 0.45).max(note))
+    fn note(&self) -> f32 {
+        if self.error.is_some() { NOTE } else { 0.0 }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, cmds: &mut Vec<Command>) {
+    pub fn height(&self, max: f32, strip: &Strip) -> f32 {
+        let list = match self.count() {
+            0 => 0.0,
+            _ if !strip.open => HEADER,
+            rows => strip.size.map_or_else(|| clamp_list(max * 0.45, max).min(HEADER + rows as f32 * ROW + 4.0), |size| clamp_list(size, max)),
+        };
+        self.note() + list
+    }
+
+    pub fn splitter(&self, ui: &mut Ui, theme: &Theme, rect: Rect, strip: &mut Strip, max: f32) {
+        if !strip.open || self.count() == 0 {
+            return;
+        }
+        let line = Rect::from_x_y_ranges(rect.x_range(), rect.bottom() - 0.5..=rect.bottom() + 0.5);
+        let resp = ui::splitter(ui, theme, Id::new("agent_changes_split"), line, false);
+        if resp.double_clicked() {
+            strip.size = None;
+        } else if resp.dragged() {
+            strip.size = Some(clamp_list(rect.height() - self.note() + resp.drag_delta().y, max));
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, strip: &mut Strip, cmds: &mut Vec<Command>) {
         let rect = ui.max_rect();
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme.border));
         if let Some(error) = &self.error {
@@ -241,10 +277,8 @@ impl Review {
         }
         let Some(snapshot) = self.snapshot.as_ref().filter(|s| !s.entries.is_empty()) else { return };
         let busy = self.job.is_some();
-        let (_, head) = ui.allocate_space(vec2(rect.width(), HEADER));
+        let head = ui::section(ui, theme, &format!("AGENT CHANGES  {}", snapshot.entries.len()), &mut strip.open).rect;
         let y = head.center().y;
-        let title = format!("AGENT CHANGES  {}", snapshot.entries.len());
-        ui.painter().text(pos2(head.left() + 12.0, y), Align2::LEFT_CENTER, title, FontId::proportional(11.0), theme.text_dim);
         if busy {
             ui::spinner(ui, pos2(head.right() - 80.0, y), 5.0, theme.text_dim);
         }
@@ -256,6 +290,9 @@ impl Review {
             None => {}
         }
         ScrollArea::vertical().id_salt("agent_changes").auto_shrink([false; 2]).show(ui, |ui| {
+            if !strip.open {
+                return;
+            }
             for (change, lines) in &snapshot.entries {
                 let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
                 let id = Id::new(("agent_change", &change.path));
@@ -440,11 +477,11 @@ mod tests {
         let mut review = Review::default();
         let change = Change { path: "src/a.rs".into(), state: FileState::Modified };
         review.snapshot = Some(Snapshot { tree: "abc123".into(), entries: vec![(change, Some((3, 1)))], undone: vec![] });
-        assert_eq!(review.height(600.0), HEADER + ROW + 4.0);
+        assert_eq!(review.height(600.0, &Strip::default()), HEADER + ROW + 4.0);
         let frame = |review: &mut Review, events: Vec<Event>| {
             let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 600.0))), events, focused: true, ..Default::default() };
             let mut cmds = vec![];
-            let mut out = ctx.run_ui(input, |ui| review.ui(ui, &Theme::dark(), &mut cmds));
+            let mut out = ctx.run_ui(input, |ui| review.ui(ui, &Theme::dark(), &mut Strip::default(), &mut cmds));
             out.textures_delta.clear();
             cmds
         };
@@ -461,5 +498,48 @@ mod tests {
         assert!(review.confirm.is_none());
         click(&mut review, 244.0, HEADER / 2.0);
         assert_eq!(review.confirm, Some(None));
+    }
+
+    #[test]
+    fn strip_collapses_resizes_within_limits_and_round_trips() {
+        let mut review = Review::default();
+        let rows = (0..30).map(|i| (Change { path: format!("f{i}.rs"), state: FileState::Modified }, None)).collect();
+        review.snapshot = Some(Snapshot { tree: "abc".into(), entries: rows, undone: vec![] });
+        let mut strip = Strip::default();
+        assert_eq!(review.height(600.0, &strip), 270.0);
+        strip.size = Some(5.0);
+        assert_eq!(review.height(600.0, &strip), MIN_LIST);
+        strip.size = Some(5000.0);
+        assert_eq!(review.height(600.0, &strip), 480.0);
+        assert_eq!(review.height(20.0, &strip), MIN_LIST);
+        strip.open = false;
+        assert_eq!(review.height(600.0, &strip), HEADER);
+        let back: Strip = serde_json::from_str(&serde_json::to_string(&strip).unwrap()).unwrap();
+        assert_eq!(back, strip);
+        assert_eq!(serde_json::from_str::<Strip>("{}").unwrap(), Strip::default());
+
+        let ctx = egui::Context::default();
+        let mut strip = Strip::default();
+        let mut frame = |strip: &mut Strip, events: Vec<Event>| {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 600.0))), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, review.height(600.0, strip)));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| review.ui(ui, &Theme::dark(), strip, &mut vec![]));
+                review.splitter(ui, &Theme::dark(), rect, strip, 600.0);
+            });
+            out.textures_delta.clear();
+        };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let (from, to) = (pos2(150.0, 270.0), pos2(150.0, 370.0));
+        frame(&mut strip, vec![Event::PointerMoved(from)]);
+        frame(&mut strip, vec![button(from, true)]);
+        frame(&mut strip, vec![Event::PointerMoved(to)]);
+        frame(&mut strip, vec![button(to, false)]);
+        assert_eq!(strip.size, Some(370.0));
+        let head = pos2(60.0, HEADER / 2.0);
+        frame(&mut strip, vec![Event::PointerMoved(head)]);
+        frame(&mut strip, vec![button(head, true)]);
+        frame(&mut strip, vec![button(head, false)]);
+        assert!(!strip.open);
     }
 }

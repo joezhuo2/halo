@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::path::Path;
 
 const MAX_CHARS: usize = 40;
+pub const NULL: &str = "\u{2400}";
 
 #[derive(Default)]
 pub struct TableView {
@@ -14,6 +15,24 @@ pub struct TableView {
     widths: Vec<usize>,
     order: Vec<usize>,
     sort: Option<(usize, bool)>,
+    menu_at: (usize, usize),
+}
+
+pub fn quote(field: &str) -> String {
+    match field.contains([',', '"', '\n', '\r']) {
+        true => format!("\"{}\"", field.replace('"', "\"\"")),
+        false => field.to_owned(),
+    }
+}
+
+fn copy_text(rows: &[&Vec<String>], json: bool) -> String {
+    let Some((head, body)) = rows.split_first() else { return String::new() };
+    if !json {
+        return rows.iter().map(|r| r.iter().map(|f| quote(if f == NULL { "" } else { f })).collect::<Vec<_>>().join(",")).collect::<Vec<_>>().join("\n");
+    }
+    let value = |f: &String| if f == NULL { serde_json::Value::Null } else { f.clone().into() };
+    let list: Vec<serde_json::Value> = body.iter().map(|r| head.iter().zip(r.iter()).map(|(k, f)| (k.clone(), value(f))).collect::<serde_json::Map<_, _>>().into()).collect();
+    serde_json::to_string_pretty(&list).unwrap_or_default()
 }
 
 pub fn delimiter(path: Option<&Path>, text: &str) -> char {
@@ -102,12 +121,34 @@ impl TableView {
         let mut clicked = None;
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             ScrollArea::both().id_salt(("table_view", buf.path.as_deref())).auto_shrink(false).show_viewport(ui, |ui, view| {
-                let (_, area) = ui.allocate_space(total);
+                let (area, body) = ui.allocate_exact_size(total, Sense::click());
                 let origin = area.min;
                 let painter = ui.painter().clone();
                 let first = ((view.min.y / row_h).floor() as usize).saturating_sub(1);
                 let last = ((view.max.y / row_h).ceil() as usize + 1).min(self.order.len());
+                if body.secondary_clicked() && let Some(p) = body.interact_pointer_pos() {
+                    let (mut x, i) = (origin.x + number_w, ((p.y - origin.y) / row_h) as usize);
+                    let col = col_w.iter().position(|w| { x += w; p.x < x }).unwrap_or(0);
+                    self.menu_at = (if i == 0 { 0 } else { self.order.get(i - 1).copied().unwrap_or(0) }, col);
+                }
+                body.context_menu(|ui| {
+                    ui::menu_pad(ui);
+                    let (row, col) = self.menu_at;
+                    let all: Vec<&Vec<String>> = std::iter::once(&self.rows[0]).chain(self.order.iter().map(|&r| &self.rows[r])).collect();
+                    let text = match () {
+                        _ if ui::menu_item(ui, "Copy Cell").clicked() => self.rows.get(row).and_then(|r| r.get(col)).map(|f| if f == NULL { String::new() } else { f.clone() }),
+                        _ if ui::menu_item(ui, "Copy Row").clicked() => self.rows.get(row).map(|r| copy_text(&[r], false)),
+                        _ if ui::menu_item(ui, "Copy All as CSV").clicked() => Some(copy_text(&all, false)),
+                        _ if ui::menu_item(ui, "Copy All as JSON").clicked() => Some(copy_text(&all, true)),
+                        _ => None,
+                    };
+                    if let Some(text) = text {
+                        ui.ctx().copy_text(text);
+                        ui.close();
+                    }
+                });
                 let cell = |painter: &egui::Painter, x: f32, y: f32, w: f32, text: &str, color| {
+                    let (text, color) = if text == NULL { ("NULL", theme.text_dim) } else { (text, color) };
                     let shown: String = text.chars().take(MAX_CHARS).map(|c| if c.is_control() { ' ' } else { c }).collect();
                     let clip = Rect::from_min_size(pos2(x, y), vec2(w - 8.0, row_h));
                     painter.with_clip_rect(clip.intersect(painter.clip_rect())).text(pos2(x + 8.0, y + row_h / 2.0), Align2::LEFT_CENTER, shown, font.clone(), color);
@@ -180,5 +221,12 @@ mod tests {
         table.sort = Some((1, true));
         table.resort();
         assert_eq!(table.order, [3, 1, 2]);
+    }
+
+    #[test]
+    fn copies_rows_as_csv_and_json_with_nulls() {
+        let (head, row) = (vec!["a".to_owned(), "b".to_owned()], vec![NULL.to_owned(), "x,\"y\"".to_owned()]);
+        assert_eq!(copy_text(&[&head, &row], false), "a,b\n,\"x,\"\"y\"\"\"");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&copy_text(&[&head, &row], true)).unwrap(), serde_json::json!([{"a": null, "b": "x,\"y\""}]));
     }
 }

@@ -6,6 +6,40 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-11-30
+
+### Added
+
+- A Database view in the side bar. It lists connections from the folder's
+  `.env` files, SQLite files in the folder and connections you save, and
+  runs queries through the `psql`, `mysql`/`mariadb` and `sqlite3`
+  command-line tools. Browse tables and columns, run the query under the
+  cursor with `Ctrl+E Ctrl+E`, and see results in a table tab with Copy as
+  CSV or JSON. Halo asks before a statement that deletes or drops, and SQL
+  files complete table and column names (#33).
+- Clicking the update item in the status bar, or Restart to Update,
+  restarts Halo into the installed update. Halo asks first when files are
+  unsaved or an AI session, task, debug session or terminal command is
+  running (#47).
+- The first start after an update opens the release notes for the new
+  versions. Help: Show Release Notes opens them any time, and
+  `update.showReleaseNotes` turns the tab off (#48).
+- The Agent Changes section in the AI panel collapses from its header and
+  resizes by dragging its bottom edge; double-click the edge to reset. Halo
+  remembers both between sessions (#46).
+
+### Changed
+
+- The AI panel button moved from the editor toolbar to the status bar, left
+  of the theme button (#45).
+
+### Fixed
+
+- Searching settings for `@lang:rust` lists every setting that can be set
+  for that language, instead of only the ones already overridden. The
+  filter accepts a language name, id or file extension in any casing, and
+  an unknown language says so (#49).
+
 ## [0.2.7] - 2026-11-29
 
 ### Added

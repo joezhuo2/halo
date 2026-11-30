@@ -304,7 +304,11 @@ language you want diagnostics and completion in. Each is optional.
   adapters, AI CLIs) as a tree, with a button to stop each one.
 - **Auto update** (on by default): when Halo opens it looks for a newer
   release, checks its SHA-256, installs it in the background and uses it the
-  next time Halo opens. It needs `curl` on `PATH`.
+  next time Halo opens. It needs `curl` on `PATH`. Click the update item in
+  the status bar (or run Restart to Update) to restart into it right away;
+  Halo asks first when files are unsaved or something is still running. The
+  first start after an update opens the release notes
+  (`update.showReleaseNotes`; Help: Show Release Notes shows them any time).
 
 ### Language servers
 
@@ -472,7 +476,7 @@ Each of these can be switched off under **Settings > Text Editor**.
 
 ### AI panel
 
-- `Ctrl+Alt+B`, or the robot button beside Split Editor, opens a panel with a
+- `Ctrl+Alt+B`, or the robot button in the status bar, opens a panel with a
   **Claude**, **Codex**, **Gemini** and **OpenCode** tab. Each runs that CLI
   in the open folder when you press **Start session**. Nothing starts until
   you ask.
@@ -508,7 +512,8 @@ Each of these can be switched off under **Settings > Text Editor**.
   stashes). Files the agent then adds, edits or deletes are listed at the top
   of the panel with A/M/D badges and line counts. Click one to open its diff,
   and **Keep** or **Undo** it per file or all at once (Undo asks first and
-  sends created files to the recycle bin). The palette has **Agent Changes:
+  sends created files to the recycle bin). Click the section's header to
+  collapse it and drag its bottom edge to resize it. The palette has **Agent Changes:
   Keep All**, **Undo All**, **Show** and **Reset Baseline**.
 - **Inline chat** (`Ctrl+I`, also in the editor's right-click menu) opens a
   prompt above the selected lines, or the cursor line. Describe the change and
@@ -545,6 +550,20 @@ Each of these can be switched off under **Settings > Text Editor**.
   follow its logs or open a shell in a terminal, inspect it, open a published
   port in the browser, run or pull an image and prune dangling images. The
   list follows Docker's events while the view is showing.
+
+### Database
+
+- The **Database** view in the side bar lists connections found in the
+  folder's `.env` files, SQLite files in the folder and connections you save.
+  It drives the `psql`, `mysql`/`mariadb` and `sqlite3` command-line tools
+  (inside WSL for WSL folders), so those must be installed. Nothing runs in
+  an untrusted folder.
+- Browse schemas, tables and columns, then Show Records, Describe or
+  generate a SELECT or INSERT. `Ctrl+E Ctrl+E` runs the query under the
+  cursor or the selection, and Run File runs the whole file. Results open in
+  a table tab with Copy as CSV or JSON. Halo asks before running a statement
+  that deletes or drops, and SQL files complete the table and column names
+  of the active connection.
 
 ### Search
 
@@ -663,7 +682,8 @@ halo [options] [paths...]
 | Keyboard Shortcuts | Every command with its key, grouped by category |
 
 A search box at the top filters the settings; `@modified` lists the ones you
-changed. Settings can also live in the folder's `.vscode/settings.json`
+changed, and `@lang:rust` (a language name, id or file extension) lists the
+settings you can set for that language. Settings can also live in the folder's `.vscode/settings.json`
 (the Workspace tab) and in `"[language]"` blocks, and both files accept VS
 Code's setting names. VS Code color themes and file icon themes can be
 imported from a file or from installed VS Code extensions.
