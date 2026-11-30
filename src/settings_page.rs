@@ -187,6 +187,11 @@ pub const SETTINGS: &[Meta] = &[
     m("terminal_images", 3, "Terminal", "Images", "Show Sixel and iTerm inline images that programs print in a terminal. Not available on Windows, whose pseudo console drops them.", Kind::Toggle),
     m("run", 4, "Run", "Commands", "The command Run File uses for each file extension. {file} is replaced by the path of the file.", Kind::Custom),
     m("tasks", 4, "Run", "Tasks", "Named commands that are listed in the Run menu.", Kind::Custom),
+    m("live_host", 4, "Live Server", "Host", "The address Live Server listens on. 127.0.0.1 is this computer only; 0.0.0.0 lets phones and other devices on the network open the page.", Kind::Custom),
+    m("live_port", 4, "Live Server", "Port", "The first port Live Server tries. When it is busy the next ones are tried. 0 picks a free port.", Kind::Int(0, 65535)),
+    m("live_ignore_files", 4, "Live Server", "Ignore Files", "Files and folders whose changes do not reload the page: names, or glob patterns relative to the served folder.", Kind::Custom),
+    m("live_full_reload", 4, "Live Server", "Full Reload", "Reload the whole page when only stylesheets change, instead of swapping the stylesheets in place.", Kind::Toggle),
+    m("live_no_browser", 4, "Live Server", "No Browser", "Start the server without opening the browser.", Kind::Toggle),
     m("grammars", 5, LANG, "Grammars Folder", "A folder of .sublime-syntax grammars. New grammars and associations are loaded when Halo starts.", Kind::Custom),
     m("associations", 5, LANG, "File Associations", "Open files with an extension as another language, given by its name or its extension.", Kind::Custom),
     m("lsp", 5, "Language Servers", "Enabled", "Start the language server of a file for diagnostics, completion, hover, navigation, rename and formatting.", Kind::Toggle),
@@ -213,6 +218,7 @@ pub struct SettingsPage {
     new_nesting: (String, String),
     new_menu_key: (String, String),
     new_exclude: String,
+    new_live_ignore: String,
     menu_location: usize,
     menu_filter: String,
 }
@@ -631,6 +637,8 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
         "terminal_font_family" => font_family(ui, &mut s.terminal_font_family, "Editor font", page),
         "rulers" => rulers(ui, s),
         "word_separators" => drop(field(ui, &mut s.word_separators, 320.0, "separators")),
+        "live_host" => drop(field(ui, &mut s.live_host, 240.0, "127.0.0.1")),
+        "live_ignore_files" => exclude_editor(ui, theme, &mut s.live_ignore_files, &mut page.new_live_ignore),
         "colors" => colors(ui, theme, s),
         "theme" | "icon_theme" => {
             let (themes, icon_themes) = page

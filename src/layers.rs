@@ -136,6 +136,11 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("zen_show_tabs", "zenMode.showTabs"),
     ("zen_hide_line_numbers", "zenMode.hideLineNumbers"),
     ("zen_restore", "zenMode.restore"),
+    ("live_host", "liveServer.settings.host"),
+    ("live_port", "liveServer.settings.port"),
+    ("live_ignore_files", "liveServer.settings.ignoreFiles"),
+    ("live_full_reload", "liveServer.settings.fullReload"),
+    ("live_no_browser", "liveServer.settings.noBrowser"),
 ];
 
 pub fn vscode_key(key: &str) -> Option<String> {

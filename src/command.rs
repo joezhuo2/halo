@@ -425,6 +425,9 @@ pub enum Command {
     About,
     InstallInPath,
     ConfirmInstallInPath,
+    OpenWithLiveServer,
+    OpenWithLiveServerAt(PathBuf),
+    StopLiveServer,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -744,6 +747,8 @@ fn defaults() -> Vec<Binding> {
         e(Modifiers::ALT, Key::C, ToggleSearchEditorCaseSensitive),
         e(Modifiers::ALT, Key::W, ToggleSearchEditorWholeWord),
         e(Modifiers::ALT, Key::R, ToggleSearchEditorRegex),
+        bind(key(Modifiers::ALT, Key::L), Some(key(Modifiers::ALT, Key::O)), Scope::Global, OpenWithLiveServer),
+        bind(key(Modifiers::ALT, Key::L), Some(key(Modifiers::ALT, Key::C)), Scope::Global, StopLiveServer),
     ];
     let shell = crate::when::parse(SEND_TO_SHELL).ok().map(Arc::new);
     for b in list.iter_mut().filter(|b| b.scope == Scope::Global && b.shortcut.modifiers == C) {
@@ -776,6 +781,9 @@ fn defaults() -> Vec<Binding> {
     for b in list.iter_mut().filter(|b| b.command.label().starts_with("Search Editor:")) {
         b.when = if b.command == OpenSearchEditor { "searchViewletFocus" } else { "inSearchEditor" }.to_owned();
         b.cond = crate::when::parse(&b.when).ok().map(Arc::new);
+    }
+    for b in list.iter_mut().filter(|b| matches!(b.command, OpenWithLiveServer | StopLiveServer)) {
+        (b.when, b.cond) = ("!inSearchEditor".to_owned(), crate::when::parse("!inSearchEditor").ok().map(Arc::new));
     }
     for b in list.iter_mut().filter(|b| b.command == MarkdownPreview) {
         (b.when, b.cond) = ("editorLangId == markdown".to_owned(), crate::when::parse("editorLangId == markdown").ok().map(Arc::new));
@@ -845,7 +853,7 @@ pub fn all() -> Vec<Command> {
         EditLaunchForm, OpenDisassembly, OpenMemory,
         RunTaskPicker, RunBuildTask, RunTestTask, RerunLastTask, RestRequest, RestRerun, RestCancel, TerminateTask, ShowRunningTasks, ConfigureDefaultBuildTask,
         EditTaskForm, OpenTasksJson, RunAllTests, RunFailedTests, RunTestAtCursor, DebugTestAtCursor, RerunLastTestRun, CancelTestRun, RefreshTests,
-        ShowTestOutput, RunAllTestsWithCoverage, ToggleCoverageDisplay, NewTerminal, SplitTerminal, KillTerminal, ScrollToPrevMark, ScrollToNextMark, RunRecentLine,
+        ShowTestOutput, RunAllTestsWithCoverage, ToggleCoverageDisplay, OpenWithLiveServer, StopLiveServer, NewTerminal, SplitTerminal, KillTerminal, ScrollToPrevMark, ScrollToNextMark, RunRecentLine,
         CopyLastCommandOutput, RenameTerminal, ChangeTerminalColor, NewTerminalInEditor, MoveTerminalToEditor, MoveTerminalToPanel, ClearRestoredHistory,
         GitSync, ToggleInlineBlame, ShowLineHistory, OpenLineChanges, OpenLineCommitOnRemote, OpenAllChanges, OpenRemoteRepository,
         StageHunk, RevertHunk, UnstageHunk, StageSelectedRanges, RevertSelectedRanges, UnstageSelectedRanges,
@@ -1029,6 +1037,8 @@ impl Command {
             Self::RestCancel => return "rest-client.cancel-request".into(),
             Self::FoldLevel(level) => return format!("foldLevel{level}"),
             Self::InlineChat => return "inlineChat.start".into(),
+            Self::OpenWithLiveServer => return "extension.liveServer.goOnline".into(),
+            Self::StopLiveServer => return "extension.liveServer.goOffline".into(),
             _ => {}
         }
         let name = format!("{self:?}");
@@ -1084,7 +1094,7 @@ impl Command {
             | StartDebugging | RunWithoutDebugging | StopDebugging | RestartDebugging | PauseDebugging | StepOver
             | StepInto | StepOut | RunToCursor | JumpToCursor | ToggleBreakpoint | EditBreakpoint | AddFunctionBreakpoint | BreakOnValueChange | RemoveAllBreakpoints | AddWatch | AddConfiguration | RunAllTests
             | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
-            | RunAllTestsWithCoverage | ToggleCoverageDisplay => "Run",
+            | RunAllTestsWithCoverage | ToggleCoverageDisplay | OpenWithLiveServer | OpenWithLiveServerAt(_) | StopLiveServer => "Run",
             OpenDisassembly | OpenMemory | AttachProcess(_) | EditLaunchForm | EditTaskForm | RunForm(..) => "Run",
             NewTerminal | NewTerminalWith(_) | NewTerminalIn(_) | SplitTerminal | KillTerminal | ScrollToPrevMark | ScrollToNextMark | RunRecentLine
             | RunCommandLine(_) | CopyLastCommandOutput | RenameTerminal | ChangeTerminalColor | SetTerminalColor(_)
@@ -1509,6 +1519,8 @@ impl Command {
             PathChanged(..) => "Path Changed",
             About => "About Halo",
             InstallInPath | ConfirmInstallInPath => "Shell Command: Install 'halo' command in PATH",
+            OpenWithLiveServer | OpenWithLiveServerAt(_) => "Live Server: Open with Live Server",
+            StopLiveServer => "Live Server: Stop Live Server",
         }
     }
 }
