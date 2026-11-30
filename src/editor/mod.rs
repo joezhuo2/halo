@@ -24,6 +24,8 @@ mod load;
 mod http;
 mod markdown;
 mod markdown_edit;
+mod markdown_html;
+mod math;
 mod md_insert;
 mod path_complete;
 mod md_links;
