@@ -308,6 +308,14 @@ impl Database {
         out
     }
 
+    fn names(&self) -> Vec<String> {
+        let Some(catalog) = self.active.as_ref().and_then(|id| self.catalogs.get(id)) else { return vec![] };
+        let tables = catalog.tables.iter().flatten().flatten().map(|t| t.name.clone());
+        let columns = catalog.columns.values().flatten().flatten().map(|c| c.name.clone());
+        let set: std::collections::BTreeSet<String> = tables.chain(columns).collect();
+        set.into_iter().collect()
+    }
+
     fn trusted(&self) -> bool {
         self.roots.iter().all(|r| crate::trust::trusted(r))
     }
@@ -749,6 +757,10 @@ impl Halo {
         for req in std::mem::take(&mut self.database.queue) {
             self.database.submit(req, false, &self.settings, ctx);
         }
+        let names = if self.database_status().is_some() { self.database.names() } else { vec![] };
+        if self.editors.sql_names != names {
+            self.editors.sql_names = names;
+        }
     }
 
     fn database_save(&mut self, edit: impl FnOnce(&mut Vec<Saved>), workspace: Option<bool>, ctx: &egui::Context) {
@@ -987,6 +999,12 @@ mod tests {
         let run = crate::command::bindings().iter().find(|b| b.command == Command::Database(Op::RunQuery)).map(|b| b.keys());
         assert_eq!(run.map(|k| k.iter().map(crate::command::key_text).collect::<Vec<_>>()), Some(vec!["ctrl+e".to_owned(), "ctrl+e".to_owned()]));
         assert!(crate::command::all().iter().any(|c| c.id() == "database.runFile" && c.label() == "Database: Run File"));
+        let mut db = Database::default();
+        let catalog = Catalog { tables: Some(Ok(vec![Table { schema: "main".into(), name: "users".into(), view: false }])), columns: HashMap::from([(("main".into(), "users".into()), Ok(cols))]) };
+        db.catalogs.insert("c".into(), catalog);
+        assert!(db.names().is_empty());
+        db.active = Some("c".into());
+        assert_eq!(db.names(), ["id", "name", "users"]);
     }
 
     #[test]
@@ -1008,7 +1026,7 @@ mod tests {
         let frame = |db: &mut Database, events: Vec<egui::Event>| {
             let mut cmds = vec![];
             let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 600.0))), ..Default::default() };
-            let _ = ctx.run_ui(input, |ui| db.ui(ui, &theme, &Settings::default(), &mut cmds));
+            ctx.run_ui(input, |ui| db.ui(ui, &theme, &Settings::default(), &mut cmds)).textures_delta.clear();
             cmds
         };
         frame(&mut db, vec![]);

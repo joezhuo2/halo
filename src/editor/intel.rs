@@ -1450,7 +1450,9 @@ impl Editors {
             if !is_word(c) || prose || tab.snippet.is_some() {
                 self.intel.suggest = None;
             } else if !self.intel.suggest.as_ref().is_some_and(|p| p.doc == id && p.start == start) {
-                let items = local_items(buf, true);
+                let mut items = local_items(buf, true);
+                let known: std::collections::HashSet<String> = items.iter().map(|i| i.label.clone()).collect();
+                items.extend(self.sql_names.iter().filter(|n| !known.contains(*n)).map(|n| Completion { label: n.clone(), detail: "database".into(), kind: 22, filter: n.clone(), sort: n.clone(), text: n.clone(), range: None, extra: vec![], snippet: false }));
                 self.intel.suggest = Some(Suggest { doc: id, start, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true });
             }
             return;

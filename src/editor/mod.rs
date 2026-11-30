@@ -366,6 +366,7 @@ pub struct Editors {
     ai: ai_inline::Ai,
     chat: chat::Chat,
     pub vim: vim::Vim,
+    pub sql_names: Vec<String>,
 }
 
 pub fn clip_history() -> Vec<String> {
@@ -737,6 +738,7 @@ impl Editors {
             layouts: Default::default(),
             jump: None,
             vim: vim::Vim::default(),
+            sql_names: vec![],
             tests: Default::default(),
             root: None,
             intel: Intel::default(),
