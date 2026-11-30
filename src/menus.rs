@@ -96,7 +96,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             Some(NewTerminal), Some(SplitTerminal), Some(KillTerminal), Some(NewTerminalInEditor), Some(MoveTerminalToEditor), Some(MoveTerminalToPanel), None,
             Some(RenameTerminal), Some(ChangeTerminalColor), Some(RunRecentLine), Some(CopyLastCommandOutput), Some(ClearRestoredHistory), None,
         ]),
-        "menubar.help" => (&[], vec![Some(InstallInPath), None, Some(About)]),
+        "menubar.help" => (&[], vec![Some(ShowReleaseNotes), None, Some(InstallInPath), None, Some(About)]),
         "editor.context" => (&[MARK_STYLE], vec![
             Some(GoToDefinition), Some(PeekDefinition), Some(GoToImplementation), Some(FindReferences), Some(ShowCallHierarchy), None,
             Some(RenameSymbol), Some(QuickFix), Some(FormatDocument), None,

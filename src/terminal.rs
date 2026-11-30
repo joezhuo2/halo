@@ -1555,6 +1555,11 @@ impl BottomPanel {
         }
     }
 
+    pub fn busy_terminals(&self) -> Vec<String> {
+        let busy = |p: &&Terminal| p.task.is_none() && p.is_alive() && p.integration.lock().unwrap().commands.last().is_some_and(|r| r.output.is_some() && r.end.is_none());
+        self.groups.iter().flat_map(|g| &g.panes).filter(busy).map(Terminal::title).collect()
+    }
+
     pub fn terminal_list(&self) -> Vec<(u64, String)> {
         self.groups.iter().flat_map(|g| &g.panes).map(|p| (p.id, p.title())).collect()
     }

@@ -59,7 +59,7 @@ pub struct Halo {
     pub(crate) profiles: crate::profiles::Dialog,
     sync: crate::sync::Sync,
     pub(crate) trust: crate::trust::Prompt,
-    exiting: bool,
+    pub(crate) exiting: bool,
     focused: bool,
     pub chord: Option<egui::KeyboardShortcut>,
     pub macros: crate::macros::Macro,
@@ -70,6 +70,7 @@ pub struct Halo {
     icon_dark: Option<bool>,
     update: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     pub updated: Option<String>,
+    pub(crate) restart: Option<Vec<String>>,
     pub debug: crate::debug::Debug,
     pub testing: crate::testing::Testing,
     pub(crate) database: crate::database::Database,
@@ -115,7 +116,10 @@ impl Halo {
         let restore = app.settings.restore_session && !crate::windows::secondary();
         let fresh = arg.is_none() && args.paths.is_empty() && args.add.is_empty() && args.diff.is_none() && args.stdin.is_none();
         let startup = std::env::var("HALO_COMMANDS").unwrap_or_default();
-        let cmds = command::all().into_iter().filter(|c| startup.split(',').any(|id| id == c.id())).collect();
+        let mut cmds: Vec<Command> = command::all().into_iter().filter(|c| startup.split(',').any(|id| id == c.id())).collect();
+        if crate::update::upgraded() && app.settings.show_release_notes {
+            cmds.push(Command::ShowReleaseNotes);
+        }
         if let Some(key) = app.session.workspace_key() {
             app.session.folder_states.entry(key).or_insert_with(|| crate::settings::FolderState {
                 grid: app.session.grid.clone(), files: app.session.files.clone(), pinned: app.session.pinned.clone(), ..Default::default()
@@ -232,6 +236,7 @@ impl Halo {
             icon_dark: None,
             update: None,
             updated: None,
+            restart: None,
             debug: Default::default(),
             testing: Default::default(),
             database: Default::default(),
@@ -399,7 +404,7 @@ impl Halo {
         self.session.workspace.name()
     }
 
-    fn save_session(&mut self) {
+    pub(crate) fn save_session(&mut self) {
         if self.startup.is_some() {
             return;
         }
@@ -752,6 +757,8 @@ impl Halo {
             ZoomOut => ctx.set_zoom_factor((ctx.zoom_factor() - 0.1).max(0.5)),
             ZoomReset => ctx.set_zoom_factor(1.0),
             About => self.about = true,
+            RestartToUpdate => self.restart_to_update(ctx),
+            ShowReleaseNotes => self.editors.open_markdown_text("Release Notes", &crate::update::release_notes()),
             InstallInPath | ConfirmInstallInPath => crate::cli::install(&cmd),
             GoToFile => self.search.open(""),
             ShowCommands => self.search.open(">"),
@@ -1206,6 +1213,7 @@ impl Halo {
                 self.about = false;
             }
         }
+        self.restart_dialog(ctx);
         if self.confirm_exit {
             let mut choice = None;
             let modal = ui::modal(ctx, "confirm_exit", ui::Enter::Primary, |ui, keys| {
@@ -1321,7 +1329,7 @@ impl Halo {
         if let Some(result) = self.update.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.update = None;
             match result {
-                Ok(version) => self.updated = Some(version),
+                Ok(version) => (self.updated, self.search.update_ready) = (Some(version), true),
                 Err(error) => ui::notify(format!("Halo could not update itself: {error}")),
             }
         }

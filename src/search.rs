@@ -47,6 +47,7 @@ pub struct Search {
     stale: bool,
     cursor: crate::debug::CursorCommands,
     breakpoint_commands: crate::debug::BreakpointCommands,
+    pub update_ready: bool,
     opened: u32,
     pick: Option<(String, Vec<Choice>)>,
     source: Option<(&'static str, Vec<Choice>)>,
@@ -314,7 +315,7 @@ impl Search {
         }
         if let Some(q) = query.strip_prefix('>') {
             let (mut recent, rest): (Vec<Command>, Vec<Command>) =
-                command::all().into_iter().filter(|c| self.cursor.allows(c) && self.breakpoint_commands.allows(c)).partition(|c| self.recent.contains(&c.id()));
+                command::all().into_iter().filter(|c| self.cursor.allows(c) && self.breakpoint_commands.allows(c) && (self.update_ready || *c != Command::RestartToUpdate)).partition(|c| self.recent.contains(&c.id()));
             recent.sort_by_key(|c| self.recent.iter().position(|id| *id == c.id()));
             return none(rank(q, recent.into_iter().chain(rest).map(Item::Command), |i| match i {
                 Item::Command(c) => score(q, c.label()),

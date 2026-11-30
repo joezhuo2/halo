@@ -1903,6 +1903,10 @@ impl Editors {
         self.docs.values().any(Doc::dirty)
     }
 
+    pub fn dirty_count(&self) -> usize {
+        self.docs.values().filter(|d| d.dirty()).count()
+    }
+
     pub fn hex_dirty(&self) -> bool {
         self.docs.values().any(|d| d.dirty() && !d.buf.is_dirty())
     }
