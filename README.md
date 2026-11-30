@@ -479,6 +479,19 @@ Each of these can be switched off under **Settings > Text Editor**.
 - If a CLI is missing, the tab offers **Install <name> CLI**, which runs the
   official installer (Claude's install script, or `npm install -g` for the
   others) in the panel's terminal.
+- **MCP servers:** AI: Configure MCP Servers, or the plug button in the
+  panel, lists the servers the CLIs get. Workspace servers are saved in the
+  folder's `.mcp.json`, your own in `halo.ai.mcpServers`. Claude Code, Codex
+  and OpenCode receive them when Halo starts them; Gemini gets them through
+  AI: Write MCP Servers to Gemini Config. Workspace servers are only passed
+  in a trusted folder.
+- **Add to chat:** AI: Add File to Chat and AI: Add Selection to Chat (editor,
+  tab and Explorer menus) type an `@` mention of the file or lines into the
+  running CLI, or the code itself when it has unsaved changes.
+- **Apply in Editor:** hover a code block in the chat, or right-click it or
+  a selection, for Apply in Editor, Insert at Cursor, Copy and New File.
+  Apply shows the change in the editor first; `Tab` applies it and `Esc`
+  discards it.
 - **Inline suggestions**: `Alt+\` asks the CLI for a completion at the
   cursor and shows it as dimmed ghost text, with further lines below the
   cursor line. `Tab` accepts it, `Ctrl+Right` accepts the next word, `Esc`

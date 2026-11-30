@@ -6,6 +6,22 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-11-29
+
+### Added
+
+- The AI panel has an MCP server manager (AI: Configure MCP Servers, or the
+  plug button). Servers are saved in the folder's `.mcp.json` or in your
+  user settings, and Claude Code, Codex and OpenCode get them when Halo
+  starts them; Gemini gets them through AI: Write MCP Servers to Gemini
+  Config (#41).
+- Add a file or the selected lines to the AI chat from the editor, tab or
+  Explorer menu: Halo types an `@` mention, or the code itself for unsaved
+  changes, into the running CLI (#41).
+- Code blocks in the AI chat get Apply in Editor, Insert at Cursor, Copy and
+  New File. Apply shows the change in the editor first; `Tab` applies it
+  (#41).
+
 ## [0.2.6] - 2026-11-29
 
 ### Added
