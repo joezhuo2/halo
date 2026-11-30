@@ -933,7 +933,7 @@ impl Testing {
     }
 }
 
-fn hover_button(ui: &mut Ui, theme: &Theme, r: Rect, slot: usize, icon: &str, tip: &str) -> bool {
+pub(crate) fn hover_button(ui: &mut Ui, theme: &Theme, r: Rect, slot: usize, icon: &str, tip: &str) -> bool {
     let rect = Rect::from_center_size(pos2(r.right() - 14.0 - slot as f32 * 22.0, r.center().y), vec2(20.0, 20.0));
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
     ui::icon_button(&mut child, theme, icon, 20.0, false, tip).clicked()
