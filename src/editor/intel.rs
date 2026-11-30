@@ -1925,6 +1925,9 @@ impl Editors {
                     let kind = if index + 1 == path_parts { crate::icon_theme::Kind::File } else { crate::icon_theme::Kind::Folder };
                     let (slot, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                     crate::icon_theme::paint(ui.painter(), slot.center(), 13.0, name, kind, 1.0);
+                } else if index + 1 == path_parts {
+                    let (glyph, color) = crate::explorer::file_icon(name, theme);
+                    ui.label(RichText::new(glyph).size(13.0).color(color));
                 }
                 let text = if icon.is_empty() { name.clone() } else { format!("{icon} {name}") };
                 let label = egui::Label::new(RichText::new(text).size(12.0).color(theme.text_dim));
