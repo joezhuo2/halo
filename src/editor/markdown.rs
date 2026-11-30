@@ -1115,6 +1115,18 @@ impl Editors {
         self.show_preview(doc, to);
     }
 
+    pub fn open_markdown_text(&mut self, title: &str, text: &str) {
+        let shown = self.text_doc(title).and_then(|id| self.groups.iter().enumerate().find_map(|(g, group)| Some((g, group.tabs.iter().position(|t| t.doc == id && t.md.is_some())?))));
+        if let Some((g, t)) = shown {
+            (self.active, self.groups[g].active, self.want_focus) = (g, t, true);
+            return;
+        }
+        self.open_text(title, text, Some(Path::new("notes.md")));
+        if let Some((g, t)) = self.active_tab() {
+            self.groups[g].tabs[t].md = Some(Default::default());
+        }
+    }
+
     fn show_preview(&mut self, doc: u64, group: usize) {
         self.active = group.min(self.groups.len() - 1);
         match self.groups[self.active].tabs.iter().position(|t| t.doc == doc && t.md.is_some()) {
@@ -1413,6 +1425,19 @@ mod tests {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))), focused: true, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| editors.ui(ui, &theme, &settings, &git, &mut vec![]));
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn text_opens_once_as_a_read_only_preview() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::new();
+        editors.open_markdown_text("Release Notes", "# Release Notes\n\n## [0.2.8]\n\n- new\n");
+        editors.open_markdown_text("Release Notes", "# Release Notes\n");
+        let tabs: Vec<_> = editors.groups.iter().flat_map(|g| &g.tabs).collect();
+        assert!(tabs.len() == 1 && tabs[0].md.is_some());
+        let doc = &editors.docs[&tabs[0].doc];
+        assert!(doc.buf.read_only && doc.buf.rope.to_string().contains("- new"));
+        frame(&ctx, &mut editors);
     }
 
     #[test]

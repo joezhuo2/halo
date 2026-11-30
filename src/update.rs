@@ -140,6 +140,49 @@ pub fn start(ctx: &egui::Context) -> Receiver<Result<String, String>> {
     rx
 }
 
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+static SINCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn sections(changelog: &str, keep: impl Fn(&[u64]) -> bool) -> String {
+    let (mut out, mut on) = (String::new(), false);
+    for line in changelog.lines() {
+        if let Some(rest) = line.strip_prefix("## [") {
+            on = rest.split(']').next().is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()) && keep(&numbers(v)));
+        } else if line.starts_with('[') && line.contains("]: ") {
+            on = false;
+        }
+        if on {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn upgraded_from(file: &Path, current: &str) -> Option<String> {
+    let last = std::fs::read_to_string(file).ok().map(|text| text.trim().to_owned());
+    if last.as_deref() != Some(current) {
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(file, current);
+    }
+    last.filter(|last| numbers(last) < numbers(current))
+}
+
+pub fn upgraded() -> bool {
+    std::env::var_os("HALO_COMMANDS").is_none()
+        && upgraded_from(&crate::settings::dir().join("last-version"), env!("CARGO_PKG_VERSION")).is_some_and(|last| SINCE.set(last).is_ok())
+}
+
+pub fn release_notes() -> String {
+    let current = numbers(env!("CARGO_PKG_VERSION"));
+    let since = SINCE.get().map(|v| numbers(v));
+    let text = sections(CHANGELOG, |v| v <= current.as_slice() && since.as_ref().map_or(v == current.as_slice(), |s| v > s.as_slice()));
+    match text.is_empty() {
+        true => format!("# Release Notes\n\nThere are no release notes for Halo {}.\n", env!("CARGO_PKG_VERSION")),
+        false => format!("# Release Notes\n\n{text}"),
+    }
+}
+
 pub fn restart(args: &crate::cli::Args) -> Result<(), String> {
     let exe = EXE.get().cloned().or_else(|| std::env::current_exe().ok()).ok_or("the program file could not be found")?;
     let mut command = Command::new(exe);
@@ -276,6 +319,29 @@ mod tests {
         assert_eq!(sha256(&fresh).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         swap(&exe, &fresh).unwrap();
         assert_eq!((std::fs::read_to_string(&exe).unwrap().as_str(), std::fs::read_to_string(dir.join("halo.old")).unwrap().as_str()), ("abc", "old"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn release_notes_pick_the_versions_newer_than_the_last_run() {
+        let log = "# Changelog\n\n## [Unreleased]\n\n- soon\n\n## [0.10.0] - 2026-12-01\n\n- ten\n\n## [0.9.1] - 2026-11-30\n\n- nine one\n\n## [0.9.0] - 2026-11-29\n\n- nine\n\n[0.10.0]: https://example.com/a\n[0.9.0]: https://example.com/b\n";
+        let since = |last: &str, current: &str| sections(log, |v| v <= numbers(current).as_slice() && v > numbers(last).as_slice());
+        assert_eq!(since("0.9.0", "0.10.0"), "## [0.10.0] - 2026-12-01\n\n- ten\n\n## [0.9.1] - 2026-11-30\n\n- nine one\n\n");
+        assert_eq!(since("0.9.1", "0.9.1"), "");
+        assert!(since("0.1.0", "0.9.1").starts_with("## [0.9.1]") && since("0.1.0", "0.9.1").trim_end().ends_with("- nine"));
+        assert_eq!(sections(log, |v| v == [0, 9, 0]), "## [0.9.0] - 2026-11-29\n\n- nine\n\n");
+        assert!(release_notes().starts_with("# Release Notes"));
+        assert!(CHANGELOG.contains(&format!("## [{}]", env!("CARGO_PKG_VERSION"))) == release_notes().contains(&format!("## [{}]", env!("CARGO_PKG_VERSION"))));
+
+        let dir = std::env::temp_dir().join(format!("halo-last-version-{}", std::process::id()));
+        let file = dir.join("last-version");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(upgraded_from(&file, "0.2.7"), None);
+        assert_eq!(upgraded_from(&file, "0.2.7"), None);
+        assert_eq!(upgraded_from(&file, "0.2.10"), Some("0.2.7".to_owned()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "0.2.10");
+        assert_eq!(upgraded_from(&file, "0.2.9"), None);
+        assert_eq!(upgraded_from(&file, "0.2.10"), Some("0.2.9".to_owned()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

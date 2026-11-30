@@ -115,7 +115,10 @@ impl Halo {
         let restore = app.settings.restore_session && !crate::windows::secondary();
         let fresh = arg.is_none() && args.paths.is_empty() && args.add.is_empty() && args.diff.is_none() && args.stdin.is_none();
         let startup = std::env::var("HALO_COMMANDS").unwrap_or_default();
-        let cmds = command::all().into_iter().filter(|c| startup.split(',').any(|id| id == c.id())).collect();
+        let mut cmds: Vec<Command> = command::all().into_iter().filter(|c| startup.split(',').any(|id| id == c.id())).collect();
+        if crate::update::upgraded() && app.settings.show_release_notes {
+            cmds.push(Command::ShowReleaseNotes);
+        }
         if let Some(key) = app.session.workspace_key() {
             app.session.folder_states.entry(key).or_insert_with(|| crate::settings::FolderState {
                 grid: app.session.grid.clone(), files: app.session.files.clone(), pinned: app.session.pinned.clone(), ..Default::default()
@@ -751,6 +754,7 @@ impl Halo {
             ZoomReset => ctx.set_zoom_factor(1.0),
             About => self.about = true,
             RestartToUpdate => self.restart_to_update(ctx),
+            ShowReleaseNotes => self.editors.open_markdown_text("Release Notes", &crate::update::release_notes()),
             InstallInPath | ConfirmInstallInPath => crate::cli::install(&cmd),
             GoToFile => self.search.open(""),
             ShowCommands => self.search.open(">"),

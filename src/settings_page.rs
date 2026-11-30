@@ -136,6 +136,7 @@ pub const SETTINGS: &[Meta] = &[
     m("github_checks", 1, "GitHub", "Checks in Status Bar", "Show the combined CI check state of the current branch's pushed commit beside the branch name. Needs the GitHub CLI (gh), signed in.", Kind::Toggle),
     m("github_checks_notify", 1, "GitHub", "Notify When Checks Finish", "Show a notification when the checks of the current branch pass or fail.", Kind::Toggle),
     m("auto_update", 1, "Application", "Auto Update", "When Halo opens, look for a newer release, install it in the background and use it the next time Halo opens.", Kind::Toggle),
+    m("show_release_notes", 1, "Application", "Show Release Notes", "Open the release notes in a tab the first time Halo starts after an update.", Kind::Toggle),
     m("zoom_level", 2, A11Y, "Zoom Level", "The zoom of the whole window. Each step is 20% larger or smaller; 0 is 100%.", Kind::Float(-4.0, 6.0)),
     m("auto_detect_high_contrast", 2, A11Y, "Auto Detect High Contrast", "Switch to a high contrast theme while the operating system is in high contrast mode (Windows).", Kind::Toggle),
     m("preferred_high_contrast_theme", 2, A11Y, "Preferred High Contrast Theme", "The theme used when the operating system is in a dark high contrast mode.", Kind::Choice(THEMES)),

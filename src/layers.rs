@@ -130,6 +130,7 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("signal_volume", "accessibility.signalOptions.volume"),
     ("restore_session", "window.restoreWindows"),
     ("auto_update", "update.mode"),
+    ("show_release_notes", "update.showReleaseNotes"),
     ("terminal_font_family", "terminal.integrated.fontFamily"),
     ("terminal_font_size", "terminal.integrated.fontSize"),
     ("terminal_line_height", "terminal.integrated.lineHeight"),
