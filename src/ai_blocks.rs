@@ -133,9 +133,9 @@ pub fn anchor(file: &str, block: &str) -> Option<(usize, usize)> {
         return None;
     }
     let start = unique(&file, &block)?;
-    let (file_back, block_back): (Vec<&str>, Vec<&str>) = (file.iter().rev().copied().collect(), block.iter().rev().copied().collect());
-    let end = file.len() - 1 - unique(&file_back, &block_back)?;
-    (end >= start).then_some((start, end))
+    let file_back: Vec<&str> = file[start..].iter().rev().copied().collect();
+    let block_back: Vec<&str> = block.iter().rev().copied().collect();
+    Some((start, file.len() - 1 - unique(&file_back, &block_back)?))
 }
 
 pub fn reindent(block: &str, target: &str) -> String {
@@ -251,7 +251,9 @@ mod tests {
         let file = "fn a() {\n    one();\n}\n\nfn b() {\n    one();\n    two();\n}\n";
         assert_eq!(anchor(file, "fn b() {\n    one();\n    three();\n}"), Some((4, 7)));
         assert_eq!(anchor(file, "fn zzz() {}"), None);
-        assert_eq!(anchor(file, "    one();\n}"), None);
+        assert_eq!(anchor(file, "    one();\n}"), Some((1, 2)));
+        assert_eq!(anchor(file, "    one();"), None);
+        assert_eq!(anchor(file, "fn a() {\n    new();\n}"), None);
         assert_eq!(anchor(file, "    one();\n    two();\n}"), Some((5, 7)));
         assert_eq!(reindent("one();\ntwo();", "    one();"), "    one();\n    two();");
         assert_eq!(reindent("one();", "one();"), "one();");
