@@ -176,6 +176,11 @@ fn render(text: &str, size: f32, m: Measure) -> Result<Scene, Fail> {
             title = title.or(s.title.clone());
             draw_sequence(&s, size, m).0
         }
+        "pie" => {
+            let p = pie(head, body)?;
+            title = title.or(p.title.clone());
+            draw_pie(&p, size, m)
+        }
         "gantt" | "erDiagram" | "journey" | "gitGraph" | "mindmap" | "timeline" | "quadrantChart" | "requirementDiagram" | "sankey-beta" | "sankey" | "xychart-beta" | "xychart" | "block-beta" | "block" | "packet-beta" | "packet" | "kanban" | "architecture-beta" | "radar-beta" | "treemap-beta" | "zenuml" => {
             return Err(Fail::Unsupported(kind.trim_end_matches("-beta").to_owned()));
         }
@@ -1544,6 +1549,95 @@ fn draw_sequence(s: &Seq, size: f32, m: Measure) -> (Vec<Item>, Vec<f32>, Vec<(u
     items.extend(mid);
     items.extend(front);
     (items, msgs, acts)
+}
+
+struct Pie {
+    title: Option<String>,
+    show: bool,
+    slices: Vec<(String, f64)>,
+}
+
+fn pie(head: &str, body: &[(usize, &str)]) -> Result<Pie, Fail> {
+    let mut p = Pie { title: None, show: false, slices: vec![] };
+    let mut last = 0;
+    for (n, line) in std::iter::once((0, head.strip_prefix("pie").unwrap_or_default().trim())).chain(body.iter().copied()) {
+        last = n;
+        let mut line = line;
+        if let Some(rest) = line.strip_prefix("showData") {
+            (p.show, line) = (true, rest.trim());
+        }
+        if line.is_empty() || line.starts_with("accTitle") || line.starts_with("accDescr") {
+            continue;
+        }
+        if let Some(t) = line.strip_prefix("title") {
+            p.title = Some(clean(t.trim()));
+            continue;
+        }
+        let (label, value) = line.rsplit_once(':').ok_or_else(|| Fail::Syntax(n, "expected a slice like \"Label\" : 42".into()))?;
+        let value: f64 = value.trim().parse().ok().filter(|v: &f64| v.is_finite() && *v >= 0.0).ok_or_else(|| Fail::Syntax(n, format!("\"{}\" is not a positive number", value.trim())))?;
+        p.slices.push((clean(label), value));
+    }
+    if p.slices.iter().map(|s| s.1).sum::<f64>() <= 0.0 {
+        return Err(Fail::Syntax(last, "the pie chart has no slices".into()));
+    }
+    if p.slices.len() > MAX_NODES {
+        return Err(Fail::TooBig(p.slices.len()));
+    }
+    Ok(p)
+}
+
+fn pie_angles(values: &[f64]) -> Vec<(f32, f32)> {
+    let total: f64 = values.iter().sum();
+    let mut at = -std::f64::consts::FRAC_PI_2;
+    values
+        .iter()
+        .map(|v| {
+            let from = at;
+            at += v / total * std::f64::consts::TAU;
+            (from as f32, at as f32)
+        })
+        .collect()
+}
+
+fn number(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }
+}
+
+fn draw_pie(p: &Pie, size: f32, m: Measure) -> Vec<Item> {
+    let r = size * 8.0;
+    let c = pos2(r, r);
+    let arc = |a0: f32, a1: f32| {
+        let steps = ((a1 - a0) / 0.08).ceil().max(1.0) as usize;
+        (0..=steps).map(move |k| a0 + (a1 - a0) * k as f32 / steps as f32).map(move |a| c + vec2(a.cos(), a.sin()) * r)
+    };
+    let mut items = vec![];
+    let total: f64 = p.slices.iter().map(|s| s.1).sum();
+    let angles = pie_angles(&p.slices.iter().map(|s| s.1).collect::<Vec<_>>());
+    for (i, &(a0, a1)) in angles.iter().enumerate() {
+        if a1 - a0 < 1e-4 {
+            continue;
+        }
+        let chunks = ((a1 - a0) / std::f32::consts::FRAC_PI_2).ceil() as usize;
+        let fill = (0..chunks).map(|k| (a0 + (a1 - a0) * k as f32 / chunks as f32, a0 + (a1 - a0) * (k + 1) as f32 / chunks as f32)).map(|(s, e)| std::iter::once(c).chain(arc(s, e)).collect()).collect();
+        let outline = if chunks == 4 && a1 - a0 > std::f32::consts::TAU - 1e-3 { arc(a0, a1).collect() } else { std::iter::once(c).chain(arc(a0, a1)).collect() };
+        items.push(Item::Shape { fill, outline, ink: Ink::Pie(i), stroke: Ink::Bg, width: 1.5 });
+    }
+    for (i, &(a0, a1)) in angles.iter().enumerate() {
+        let frac = p.slices[i].1 / total;
+        if frac >= 0.03 {
+            let mid = (a0 + a1) / 2.0;
+            text(&mut items, &format!("{:.0}%", frac * 100.0), c + vec2(mid.cos(), mid.sin()) * r * 0.66, size * 0.9, Ink::Bg, true, m);
+        }
+    }
+    let (x, row) = (2.0 * r + size * 2.0, size * 1.6);
+    let top = c.y - row * p.slices.len() as f32 / 2.0;
+    for (i, (label, value)) in p.slices.iter().enumerate() {
+        let y = top + row * (i as f32 + 0.5);
+        items.push(shape(rounded(Rect::from_center_size(pos2(x + size * 0.45, y), Vec2::splat(size * 0.9)), 2.0), Ink::Pie(i), Ink::None, 0.0));
+        let label = if p.show { format!("{label} [{}]", number(*value)) } else { label.replace('\n', " ") };
+        left_text(&mut items, &label, pos2(x + size * 1.5, y), size, Ink::Text, m);
+    }
+    items
 }
 
 fn paint(p: &Painter, theme: &Theme, scene: &Scene, origin: Pos2, k: f32) {

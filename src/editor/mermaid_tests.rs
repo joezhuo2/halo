@@ -157,7 +157,30 @@ fn projection_keeps_order_and_spacing() {
 
 const SEQ: &str = "sequenceDiagram\nautonumber\nparticipant A as Alice\nactor B as Bob\nA->>+B: Hello\nB-->>-A: Hi\nA-)C: async\nA-xB: lost\nA->A: self\nNote right of B: thinks\nNote over A,C: wide\nloop Every minute\n  A->B: ping\nend\nalt ok\n  B-->A: yes\nelse fail\n  B--xA: no\nend\nopt maybe\nA->>C: x\nend\npar one\nA->>B: a\nand two\nA->>C: b\nend\ncritical c\nA->>B: c\nend\nbreak d\nA->>B: d\nend\nrect rgb(200, 220, 255)\nA->>B: in rect\nend\nactivate C\nactivate C\nC->>A: nested\ndeactivate C\ndeactivate C\n";
 
-const SAMPLES: &[&str] = &["graph LR\nA[Start] -->|go| B{Ok?}\nB -- yes --> C([Done])\nB -.-> D[(Store)]\nsubgraph S [Box]\nC & D\nend\nclassDef x fill:#f9f\nclass A x\n", SEQ];
+const SAMPLES: &[&str] = &["graph LR\nA[Start] -->|go| B{Ok?}\nB -- yes --> C([Done])\nB -.-> D[(Store)]\nsubgraph S [Box]\nC & D\nend\nclassDef x fill:#f9f\nclass A x\n", SEQ, PIE];
+
+const PIE: &str = "pie showData\n    title Pets adopted\n    \"Dogs\" : 386\n    \"Cats\" : 85.5\n    \"Rats\" : 15\n    \"None\" : 0\n";
+
+#[test]
+fn parses_pie_charts_and_angles_make_a_full_turn() {
+    let (_, lines) = source(PIE);
+    let p = pie(lines[0].1, &lines[1..]).unwrap();
+    assert!(p.show);
+    assert_eq!(p.title.as_deref(), Some("Pets adopted"));
+    assert_eq!(p.slices, [("Dogs".to_owned(), 386.0), ("Cats".into(), 85.5), ("Rats".into(), 15.0), ("None".into(), 0.0)]);
+    let angles = pie_angles(&p.slices.iter().map(|s| s.1).collect::<Vec<_>>());
+    let turn: f32 = angles.iter().map(|a| a.1 - a.0).sum();
+    assert!((turn - std::f32::consts::TAU).abs() < 1e-4);
+    assert!(angles.windows(2).all(|w| (w[0].1 - w[1].0).abs() < 1e-6));
+    assert_eq!(angles[0].0, -std::f32::consts::FRAC_PI_2);
+    let scene = render("pie title Key\n\"A\" : 1\n", 14.0, &m).unwrap();
+    assert!(scene.items.iter().any(|i| matches!(i, Item::Text { text, .. } if text == "Key")));
+    assert!(scene.items.iter().any(|i| matches!(i, Item::Text { text, .. } if text == "100%")));
+    assert!(render(PIE, 14.0, &m).unwrap().items.iter().any(|i| matches!(i, Item::Text { text, .. } if text == "Cats [85.5]")));
+    for bad in ["pie\n", "pie\n\"a\" : -1\n", "pie\n\"a\" 4\n", "pie\n\"a\" : 0\n"] {
+        assert!(matches!(render(bad, 14.0, &m), Err(Fail::Syntax(..))), "{bad}");
+    }
+}
 
 #[test]
 fn parses_sequence_messages_notes_and_blocks() {
