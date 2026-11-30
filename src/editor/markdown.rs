@@ -3,14 +3,17 @@ use super::highlight::Highlighter;
 use super::image_view;
 use super::Editors;
 use super::layout::Dir;
+use super::markdown_html::{self, Tok};
+use super::math::{self, MathBox};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ropey::Rope;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -24,14 +27,30 @@ pub struct Style {
     pub strike: bool,
     pub code: bool,
     pub link: Option<String>,
+    pub underline: bool,
+    pub kbd: bool,
+    pub mark: bool,
+    pub sub: bool,
+    pub sup: bool,
+    pub small: bool,
+    pub color: Option<Color32>,
+    pub bg: Option<Color32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Len {
+    Px(f32),
+    Pct(f32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Span {
     Text(String, Style),
     Break(bool),
-    Image { url: String, alt: String },
+    Image { url: String, alt: String, link: Option<String>, size: [Option<Len>; 2], align: Option<Align> },
     Note(String),
+    Anchor(String),
+    Math(String, bool),
 }
 
 #[derive(Debug, PartialEq)]
@@ -50,7 +69,8 @@ pub enum Kind {
     Rule,
     Table(Vec<Alignment>, Vec<Vec<Span>>, Vec<Vec<Vec<Span>>>),
     Note(String, Vec<Block>),
-    Html(String),
+    Align(Align, Vec<Block>),
+    Details(bool, Vec<Span>, Vec<Block>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -75,8 +95,9 @@ pub fn plain(spans: &[Span]) -> String {
         .map(|span| match span {
             Span::Text(text, _) => text.as_str(),
             Span::Image { alt, .. } => alt.as_str(),
+            Span::Math(tex, _) => tex.as_str(),
             Span::Break(_) => " ",
-            Span::Note(_) => "",
+            Span::Note(_) | Span::Anchor(_) => "",
         })
         .collect()
 }
@@ -91,14 +112,20 @@ impl Parse {
     }
 
     fn blocks(&self, it: &mut Events) -> Vec<Block> {
-        let mut out = vec![];
+        let mut out = markdown_html::Tree::default();
         while let Some((event, range)) = it.peek().cloned() {
             let line = self.line(range.start);
             match event {
                 Event::End(_) => break,
+                Event::Start(Tag::HtmlBlock) => {
+                    it.next();
+                    out.html(&self.text(it), line);
+                }
                 Event::Start(tag) if !inline(&tag) => {
                     it.next();
-                    out.extend(self.container(tag, it).map(|kind| Block { line, kind }));
+                    if let Some(kind) = self.container(tag, it) {
+                        out.push(Block { line, kind });
+                    }
                 }
                 Event::Rule => {
                     it.next();
@@ -106,7 +133,7 @@ impl Parse {
                 }
                 Event::Html(text) => {
                     it.next();
-                    out.push(Block { line, kind: Kind::Html(text.to_string()) });
+                    out.html(&text, line);
                 }
                 _ => {
                     let spans = self.spans(it, Style::default(), true);
@@ -114,7 +141,7 @@ impl Parse {
                 }
             }
         }
-        out
+        out.finish()
     }
 
     fn container(&self, tag: Tag, it: &mut Events) -> Option<Kind> {
@@ -136,7 +163,6 @@ impl Parse {
                 };
                 Kind::Code(lang, self.text(it))
             }
-            Tag::HtmlBlock => Kind::Html(self.text(it)),
             Tag::List(first) => {
                 let mut items = vec![];
                 while let Some((Event::Start(Tag::Item), _)) = it.peek().cloned() {
@@ -200,8 +226,8 @@ impl Parse {
         cells
     }
 
-    fn spans(&self, it: &mut Events, style: Style, tight: bool) -> Vec<Span> {
-        let mut out = vec![];
+    fn spans(&self, it: &mut Events, base: Style, tight: bool) -> Vec<Span> {
+        let (mut out, mut html) = (vec![], markdown_html::Inline::default());
         while let Some((event, _)) = it.peek().cloned() {
             match &event {
                 Event::End(_) => {
@@ -215,13 +241,32 @@ impl Parse {
                 _ => {}
             }
             it.next();
+            let style = html.style(&base);
+            if html.skipping() && !matches!(event, Event::InlineHtml(_)) {
+                if let Event::Start(_) = event {
+                    self.spans(it, style, false);
+                }
+                continue;
+            }
             let styled = |change: &dyn Fn(&mut Style)| {
                 let mut next = style.clone();
                 change(&mut next);
                 next
             };
             match event {
-                Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => out.push(Span::Text(text.to_string(), style.clone())),
+                Event::Text(text) | Event::Html(text) => out.push(Span::Text(text.to_string(), style.clone())),
+                Event::InlineHtml(text) => {
+                    for (_, tok) in markdown_html::tokens(&text) {
+                        match tok {
+                            Tok::Text(t) if !html.skipping() => out.push(Span::Text(markdown_html::decode(&t), html.style(&base))),
+                            tok => {
+                                html.tag(&tok, &base, &mut out);
+                            }
+                        }
+                    }
+                }
+                Event::InlineMath(tex) => out.push(Span::Math(tex.to_string(), false)),
+                Event::DisplayMath(tex) => out.push(Span::Math(tex.to_string(), true)),
                 Event::Code(text) => out.push(Span::Text(text.to_string(), styled(&|s| s.code = true))),
                 Event::SoftBreak => out.push(Span::Break(false)),
                 Event::HardBreak => out.push(Span::Break(true)),
@@ -232,7 +277,7 @@ impl Parse {
                 Event::Start(Tag::Link { dest_url, .. }) => out.extend(self.spans(it, styled(&|s| s.link = Some(dest_url.to_string())), false)),
                 Event::Start(Tag::Image { dest_url, .. }) => {
                     let alt = plain(&self.spans(it, style.clone(), false));
-                    out.push(Span::Image { url: dest_url.to_string(), alt });
+                    out.push(Span::Image { url: dest_url.to_string(), alt, link: style.link.clone(), size: [None, None], align: None });
                 }
                 _ => {}
             }
@@ -244,7 +289,7 @@ impl Parse {
 pub fn parse(text: &str) -> Vec<Block> {
     let mut starts = vec![0];
     starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
-    let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH;
     let mut it = Parser::new_ext(text, options).into_offset_iter().peekable();
     let parse = Parse { starts };
     let mut out = vec![];
@@ -359,6 +404,8 @@ pub struct MdTab {
     images: HashMap<PathBuf, Img>,
     code: HashMap<usize, Vec<Vec<(usize, Color32)>>>,
     code_key: Option<[Color32; 4]>,
+    math: HashMap<(String, bool, u32), Result<Arc<MathBox>, String>>,
+    details: HashMap<usize, bool>,
 }
 
 fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Vec<(usize, Color32)>> {
@@ -381,6 +428,10 @@ struct Paint<'a> {
     code: &'a mut HashMap<usize, Vec<Vec<(usize, Color32)>>>,
     out: Vec<Out>,
     scroll_to: Option<f32>,
+    halign: Align,
+    math: &'a mut HashMap<(String, bool, u32), Result<Arc<MathBox>, String>>,
+    spaces: HashMap<u32, f32>,
+    details: &'a mut HashMap<usize, bool>,
 }
 
 impl Paint<'_> {
@@ -402,7 +453,9 @@ impl Paint<'_> {
                     Span::Text(t, style) => Span::Text(t.clone(), Style { bold: true, ..style.clone() }),
                     other => other.clone(),
                 });
-                self.rich(ui, &bold.collect::<Vec<_>>(), size, theme.text, block.line);
+                let old = std::mem::replace(&mut self.size, size);
+                self.paragraph(ui, &bold.collect::<Vec<_>>(), block.line);
+                self.size = old;
                 if *level <= 2 {
                     ui.add_space(3.0);
                     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -410,6 +463,7 @@ impl Paint<'_> {
                 }
             }
             Kind::Para(spans) => self.paragraph(ui, spans, block.line),
+            Kind::Code(lang, text) if lang == "math" => self.display_math(ui, text, block.line),
             Kind::Code(lang, text) => self.code_block(ui, lang, text, block.line),
             Kind::Quote(blocks) => {
                 ui.indent(("md_quote", block.line), |ui| self.blocks(ui, blocks));
@@ -444,28 +498,81 @@ impl Paint<'_> {
                     ui.vertical(|ui| self.blocks(ui, blocks));
                 });
             }
-            Kind::Html(text) => {
-                let spans = [Span::Text(text.trim_end().to_owned(), Style { code: true, ..Style::default() })];
-                self.rich(ui, &spans, self.size, theme.text_dim, block.line);
+            Kind::Align(align, blocks) => {
+                let old = std::mem::replace(&mut self.halign, *align);
+                ui.with_layout(Layout::top_down(*align), |ui| self.blocks(ui, blocks));
+                self.halign = old;
+            }
+            Kind::Details(open, summary, blocks) => {
+                let shown = *self.details.entry(block.line).or_insert(*open);
+                let row = ui
+                    .horizontal_top(|ui| {
+                        ui.label(RichText::new(if shown { icons::CARET_DOWN } else { icons::CARET_RIGHT }).size(self.size).color(theme.text_dim));
+                        self.rich(ui, summary, self.size, theme.text, block.line);
+                    })
+                    .response
+                    .rect;
+                let resp = ui.interact(row, ui.id().with(("md_details", block.line)), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, plain(summary)));
+                if resp.has_focus() {
+                    ui.painter().rect_stroke(row.expand(2.0), CornerRadius::same(3), Stroke::new(1.0, theme.accent), StrokeKind::Outside);
+                }
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    self.details.insert(block.line, !shown);
+                    ui.ctx().request_repaint();
+                }
+                if shown {
+                    ui.add_space(4.0);
+                    ui.indent(("md_details", block.line), |ui| self.blocks(ui, blocks));
+                }
             }
         }
     }
 
     fn paragraph(&mut self, ui: &mut Ui, spans: &[Span], line: usize) {
-        let mut run: Vec<Span> = vec![];
+        let blank = |s: &Span| matches!(s, Span::Break(false)) || matches!(s, Span::Text(t, _) if t.trim().is_empty());
+        let (mut run, mut pics): (Vec<Span>, Vec<&Span>) = (vec![], vec![]);
+        let flush = |me: &mut Self, ui: &mut Ui, run: &mut Vec<Span>, pics: &mut Vec<&Span>| {
+            if run.iter().any(|s| !blank(s)) {
+                me.rich(ui, run, me.size, me.theme.text, line);
+            }
+            run.clear();
+            if !pics.is_empty() {
+                me.pictures(ui, pics, line);
+                pics.clear();
+            }
+        };
         for span in spans {
-            if let Span::Image { url, alt } = span {
-                if !run.is_empty() {
-                    self.rich(ui, &std::mem::take(&mut run), self.size, self.theme.text, line);
+            match span {
+                Span::Anchor(id) => self.anchors.push((id.clone(), ui.cursor().top() - self.top)),
+                Span::Image { align: Some(_), .. } => {
+                    flush(self, ui, &mut run, &mut pics);
+                    self.pictures(ui, &[span], line);
                 }
-                self.image(ui, url, alt, line);
-            } else {
-                run.push(span.clone());
+                Span::Image { .. } => {
+                    if run.iter().any(|s| !blank(s)) {
+                        flush(self, ui, &mut run, &mut pics);
+                    }
+                    run.clear();
+                    pics.push(span);
+                }
+                Span::Math(tex, true) => {
+                    flush(self, ui, &mut run, &mut pics);
+                    self.display_math(ui, tex, line);
+                }
+                s if blank(s) && !pics.is_empty() => {}
+                s => {
+                    if !pics.is_empty() {
+                        flush(self, ui, &mut run, &mut pics);
+                    }
+                    run.push(s.clone());
+                }
             }
         }
-        if !run.is_empty() {
-            self.rich(ui, &run, self.size, self.theme.text, line);
-        }
+        flush(self, ui, &mut run, &mut pics);
     }
 
     fn table(&mut self, ui: &mut Ui, aligns: &[Alignment], head: &[Vec<Span>], rows: &[Vec<Vec<Span>>], line: usize) {
@@ -477,7 +584,8 @@ impl Paint<'_> {
             }).collect()
         };
         let head: Vec<Vec<Span>> = head.iter().map(bold).collect();
-        let all: Vec<&[Vec<Span>]> = std::iter::once(head.as_slice()).chain(rows.iter().map(Vec::as_slice)).collect();
+        let has_head = !head.is_empty();
+        let all: Vec<&[Vec<Span>]> = std::iter::once(head.as_slice()).filter(|_| has_head).chain(rows.iter().map(Vec::as_slice)).collect();
         let mut natural = vec![0.0f32; all.iter().map(|r| r.len()).max().unwrap_or(0)];
         for row in &all {
             for (c, cell) in row.iter().enumerate() {
@@ -508,14 +616,14 @@ impl Paint<'_> {
             }
             let rect = Rect::from_min_size(pos2(left, top), vec2(x - left, height + 2.0 * CELL.y));
             let fill = match r {
-                0 => theme.panel,
+                0 if has_head => theme.panel,
                 r if r % 2 == 0 => ui::mix(theme.bg, theme.panel, 0.5),
                 _ => Color32::TRANSPARENT,
             };
             let stroke = Stroke::new(1.0, theme.border);
             let mut shapes = vec![Shape::rect_filled(rect, CornerRadius::ZERO, fill)];
             shapes.extend(cells.into_iter().map(|xs| Shape::rect_stroke(Rect::from_x_y_ranges(xs, rect.y_range()), CornerRadius::ZERO, stroke, StrokeKind::Middle)));
-            if r == 0 {
+            if r == 0 && has_head {
                 shapes.push(Shape::line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(2.0, theme.border)));
             }
             ui.painter().set(bg, Shape::Vec(shapes));
@@ -524,67 +632,142 @@ impl Paint<'_> {
         ui.allocate_rect(Rect::from_min_max(pos2(left, start), pos2(left + widths.iter().sum::<f32>(), top)), Sense::hover());
     }
 
-    fn natural(&self, ui: &Ui, spans: &[Span]) -> f32 {
+    fn natural(&mut self, ui: &Ui, spans: &[Span]) -> f32 {
         let text: Vec<Span> = spans.iter().filter(|s| !matches!(s, Span::Image { .. })).cloned().collect();
-        let images = spans.iter().filter_map(|s| match s {
-            Span::Image { url, .. } => Some(match resolve(self.dir, url) {
-                Link::File(path) => match self.images.get(&path) {
-                    Some(Img::Ready(_, size)) => size[0] as f32,
-                    _ => 32.0,
-                },
-                _ => 0.0,
-            }),
-            _ => None,
-        });
-        let (job, _) = self.job(&text, self.size, self.theme.text, f32::INFINITY);
-        images.fold(ui.painter().layout_job(job).size().x, f32::max)
+        let avail = ui.available_width();
+        let images: Vec<f32> = spans.iter().filter_map(|s| self.picture(ui, s, avail).map(|p| p.1.x)).collect();
+        self.prepare(ui, &text, self.size);
+        let (job, _, _) = self.job(&text, self.size, self.theme.text, f32::INFINITY);
+        images.into_iter().fold(ui.painter().layout_job(job).size().x, f32::max)
     }
 
-    fn job(&self, spans: &[Span], size: f32, color: Color32, width: f32) -> (LayoutJob, Vec<(usize, usize, String)>) {
+    fn formula(&mut self, ui: &Ui, tex: &str, display: bool, size: f32) -> Result<Arc<MathBox>, String> {
+        self.math.entry((tex.to_owned(), display, size.to_bits())).or_insert_with(|| ui.ctx().fonts_mut(|f| math::layout(tex, size, display, f)).map(Arc::new)).clone()
+    }
+
+    fn prepare(&mut self, ui: &Ui, spans: &[Span], size: f32) {
+        if spans.iter().any(|s| matches!(s, Span::Math(_, false))) {
+            let nbsp = ui.ctx().fonts_mut(|f| f.glyph_width(&FontId::proportional(size), '\u{a0}'));
+            self.spaces.insert(size.to_bits(), nbsp);
+            for span in spans {
+                if let Span::Math(tex, false) = span {
+                    let _ = self.formula(ui, tex, false, size);
+                }
+            }
+        }
+    }
+
+    fn job(&self, spans: &[Span], size: f32, color: Color32, width: f32) -> Job {
         let theme = self.theme;
         let mut job = LayoutJob::default();
         job.wrap.max_width = width;
-        let (mut links, mut chars) = (vec![], 0);
+        let (mut links, mut marks, mut chars) = (vec![], vec![], 0);
         for span in spans {
             let (text, style) = match span {
                 Span::Text(text, style) => (text.clone(), style.clone()),
                 Span::Break(hard) => (if *hard { "\n" } else { " " }.to_owned(), Style::default()),
                 Span::Note(label) => (format!("[{label}]"), Style { link: Some(String::new()), ..Style::default() }),
                 Span::Image { alt, .. } => (alt.clone(), Style::default()),
+                Span::Anchor(_) => continue,
+                Span::Math(tex, _) => match self.math.get(&(tex.clone(), false, size.to_bits())) {
+                    Some(Ok(b)) => {
+                        let pad = (b.ascent - size * 0.8).max(b.descent - size * 0.25).max(0.0);
+                        let format = TextFormat {
+                            font_id: FontId::proportional(size),
+                            color: Color32::TRANSPARENT,
+                            extra_letter_spacing: b.width - self.spaces.get(&size.to_bits()).copied().unwrap_or(0.0),
+                            line_height: (pad > 0.0).then_some(size * 1.3 + 2.0 * pad),
+                            ..Default::default()
+                        };
+                        marks.push((chars, Mark::Math(b.clone())));
+                        job.append("\u{a0}", 0.0, format);
+                        chars += 1;
+                        continue;
+                    }
+                    found => {
+                        let count = tex.chars().count();
+                        if let Some(Err(error)) = found {
+                            marks.push((chars, Mark::Tip(chars + count, error.clone())));
+                        }
+                        (tex.clone(), Style { code: true, color: Some(theme.error), ..Style::default() })
+                    }
+                },
             };
-            let shade = match (&style.link, style.code, style.bold) {
+            let shade = style.color.unwrap_or(match (&style.link, style.code || style.kbd, style.bold) {
                 (Some(_), _, _) => theme.accent,
                 (_, true, _) => theme.syntax.string,
                 (_, _, true) => ui::mix(color, theme.accent, 0.35),
                 _ => color,
+            });
+            let size = size * if style.sub || style.sup { 0.75 } else { 1.0 } * if style.small { 0.85 } else { 1.0 };
+            let font = if style.code || style.kbd { FontId::monospace(size * 0.92) } else { FontId::proportional(size) };
+            let background = match (style.bg, style.code || style.kbd, style.mark) {
+                (Some(bg), _, _) => bg,
+                (_, true, _) => theme.panel,
+                (_, _, true) => ui::mix(theme.bg, Color32::from_rgb(0xff, 0xd0, 0x30), 0.4),
+                _ => Color32::TRANSPARENT,
             };
-            let font = if style.code { FontId::monospace(size * 0.92) } else { FontId::proportional(size) };
             let format = TextFormat {
                 font_id: font,
                 color: shade,
                 italics: style.italic,
                 strikethrough: if style.strike { Stroke::new(1.0, shade) } else { Stroke::NONE },
-                underline: if style.link.is_some() { Stroke::new(1.0, shade) } else { Stroke::NONE },
-                background: if style.code { theme.panel } else { Color32::TRANSPARENT },
+                underline: if style.link.is_some() || style.underline { Stroke::new(1.0, shade) } else { Stroke::NONE },
+                background,
+                valign: if style.sup { Align::TOP } else { Align::BOTTOM },
                 ..Default::default()
             };
             let count = text.chars().count();
             if let Some(url) = style.link {
                 links.push((chars, chars + count, url));
             }
+            if style.kbd {
+                marks.push((chars, Mark::Kbd(chars + count)));
+            }
             chars += count;
             job.append(&text, 0.0, format);
         }
-        (job, links)
+        (job, links, marks)
     }
 
     fn rich(&mut self, ui: &mut Ui, spans: &[Span], size: f32, color: Color32, line: usize) {
-        let (job, links) = self.job(spans, size, color, ui.available_width());
+        for span in spans {
+            if let Span::Anchor(id) = span {
+                self.anchors.push((id.clone(), ui.cursor().top() - self.top));
+            }
+        }
+        self.prepare(ui, spans, size);
+        let (mut job, links, marks) = self.job(spans, size, color, ui.available_width());
+        job.halign = self.halign;
         let galley = ui.painter().layout_job(job);
         let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
-        ui.painter().galley(rect.min, galley.clone(), color);
-        let hit = resp.hover_pos().map(|pos| usize::from(galley.cursor_from_pos(pos - rect.min).index)).and_then(|at| links.iter().find(|l| l.0 <= at && at < l.1));
-        if let Some((_, _, url)) = hit {
+        let origin = rect.min - galley.rect.min.to_vec2();
+        for (start, mark) in &marks {
+            if let Mark::Kbd(end) = mark {
+                for cell in cells(&galley, *start, *end) {
+                    ui.painter().rect_stroke(cell.translate(origin.to_vec2()).expand2(vec2(1.0, 0.0)), CornerRadius::same(3), Stroke::new(1.0, self.theme.border), StrokeKind::Outside);
+                }
+            }
+        }
+        ui.painter().galley(origin, galley.clone(), color);
+        for (start, mark) in &marks {
+            if let Mark::Math(b) = mark
+                && let Some((base, _)) = glyph_at(&galley, *start)
+            {
+                math::paint(ui.painter(), b, origin + base.to_vec2(), color);
+            }
+        }
+        let at = resp.hover_pos().map(|pos| usize::from(galley.cursor_from_pos(pos - origin).index));
+        let tip = at.and_then(|at| {
+            marks.iter().find_map(|(start, m)| match m {
+                Mark::Tip(end, tip) if *start <= at && at < *end => Some(tip.clone()),
+                _ => None,
+            })
+        });
+        if let Some(tip) = tip {
+            resp.clone().on_hover_text(tip);
+        }
+        if let Some((_, _, url)) = at.and_then(|at| links.iter().find(|l| l.0 <= at && at < l.1)) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             if resp.clicked() {
                 let url = url.clone();
@@ -651,11 +834,18 @@ impl Paint<'_> {
         });
     }
 
-    fn image(&mut self, ui: &mut Ui, url: &str, alt: &str, line: usize) {
-        let label = if alt.is_empty() { url } else { alt };
+    fn picture(&mut self, ui: &Ui, span: &Span, avail: f32) -> Option<(Pic, Vec2)> {
+        let Span::Image { url, alt, link, size, .. } = span else { return None };
+        let label = if alt.is_empty() { url.as_str() } else { alt.as_str() };
+        let text = |me: &Self, target: Option<String>| {
+            let style = Style { link: target.clone(), ..Style::default() };
+            let (job, _, _) = me.job(&[Span::Text(label.to_owned(), style)], me.size, me.theme.text_dim, avail);
+            let galley = ui.painter().layout_job(job);
+            let size = galley.size();
+            (Pic::Label(galley, target), size)
+        };
         let Link::File(path) = resolve(self.dir, url) else {
-            let style = Style { link: Some(url.to_owned()), ..Style::default() };
-            return self.rich(ui, &[Span::Text(label.to_owned(), style)], self.size, self.theme.text, line);
+            return Some(text(self, link.clone().or_else(|| Some(url.clone()))));
         };
         let entry = self.images.entry(path.clone()).or_insert_with(|| {
             let (tx, rx) = channel();
@@ -672,19 +862,157 @@ impl Paint<'_> {
                 Err(_) => Img::Failed,
             };
         }
-        match entry {
-            Img::Ready(tex, size) => {
-                let natural = vec2(size[0] as f32, size[1] as f32);
-                let scale = (ui.available_width() / natural.x).min(1.0);
-                ui.image((tex.id(), natural * scale));
+        Some(match entry {
+            Img::Ready(tex, natural) => (Pic::Tex(tex.id(), alt.clone()), dims(vec2(natural[0] as f32, natural[1] as f32), *size, avail)),
+            Img::Loading(_) => (Pic::Spin, vec2(32.0, 32.0)),
+            Img::Failed => text(self, link.clone()),
+        })
+    }
+
+    fn pictures(&mut self, ui: &mut Ui, spans: &[&Span], line: usize) {
+        if let Some(Span::Image { align: Some(align), .. }) = spans.first() {
+            let mut plain = spans[0].clone();
+            if let Span::Image { align, .. } = &mut plain {
+                *align = None;
             }
-            Img::Loading(_) => {
-                let (rect, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                ui::spinner(ui, rect.center(), 8.0, self.theme.text_dim);
+            let old = std::mem::replace(&mut self.halign, Align::Min);
+            ui.with_layout(Layout::top_down(*align), |ui| self.pictures(ui, &[&plain], line));
+            self.halign = old;
+            return;
+        }
+        let (avail, gap) = (ui.available_width(), 4.0);
+        let mut rows: Vec<Vec<(Pic, Vec2, Option<String>)>> = vec![vec![]];
+        let mut width = 0.0;
+        for span in spans {
+            let Some((pic, size)) = self.picture(ui, span, avail) else { continue };
+            let link = match span {
+                Span::Image { link, .. } => link.clone(),
+                _ => None,
+            };
+            if width > 0.0 && width + gap + size.x > avail {
+                rows.push(vec![]);
+                width = 0.0;
             }
-            Img::Failed => self.rich(ui, &[Span::Text(label.to_owned(), Style::default())], self.size, self.theme.text_dim, line),
+            width += size.x + if width > 0.0 { gap } else { 0.0 };
+            rows.last_mut().unwrap().push((pic, size, link));
+        }
+        for (r, row) in rows.into_iter().enumerate().filter(|r| !r.1.is_empty()) {
+            let total = row.iter().map(|p| p.1.x).sum::<f32>() + gap * (row.len() - 1) as f32;
+            let height = row.iter().map(|p| p.1.y).fold(0.0, f32::max);
+            let (rect, _) = ui.allocate_exact_size(vec2(total.min(avail), height), Sense::hover());
+            let mut x = rect.left();
+            for (i, (pic, size, link)) in row.into_iter().enumerate() {
+                let item = Rect::from_min_size(pos2(x, rect.bottom() - size.y), size);
+                x += size.x + gap;
+                let resp = ui.interact(item, ui.id().with(("md_pic", line, r, i)), Sense::click());
+                let target = match pic {
+                    Pic::Tex(id, alt) => {
+                        ui.painter().image(id, item, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        if !alt.is_empty() {
+                            resp.clone().on_hover_text(alt);
+                        }
+                        link
+                    }
+                    Pic::Spin => {
+                        ui::spinner(ui, item.center(), 8.0, self.theme.text_dim);
+                        link
+                    }
+                    Pic::Label(galley, target) => {
+                        ui.painter().galley(item.min, galley, self.theme.text_dim);
+                        target
+                    }
+                };
+                if let Some(target) = target {
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        self.follow(&target);
+                    }
+                }
+                if resp.double_clicked() {
+                    self.out.push(Out::Reveal(line));
+                }
+            }
         }
     }
+
+    fn display_math(&mut self, ui: &mut Ui, tex: &str, line: usize) {
+        let resp = match self.formula(ui, tex, true, self.size) {
+            Ok(b) => {
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), b.ascent + b.descent + 8.0), Sense::click());
+                let x = (rect.center().x - b.width / 2.0).max(rect.left());
+                math::paint(ui.painter(), &b, pos2(x, rect.top() + 4.0 + b.ascent), self.theme.text);
+                resp
+            }
+            Err(error) => {
+                let galley = ui.painter().layout(tex.trim().to_owned(), FontId::monospace(self.size * 0.92), self.theme.error, ui.available_width());
+                let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+                ui.painter().galley(rect.min, galley, self.theme.error);
+                resp.on_hover_text(error)
+            }
+        };
+        if resp.double_clicked() {
+            self.out.push(Out::Reveal(line));
+        }
+    }
+}
+
+enum Pic {
+    Tex(egui::TextureId, String),
+    Spin,
+    Label(Arc<egui::Galley>, Option<String>),
+}
+
+type Job = (LayoutJob, Vec<(usize, usize, String)>, Vec<(usize, Mark)>);
+
+enum Mark {
+    Math(Arc<MathBox>),
+    Kbd(usize),
+    Tip(usize, String),
+}
+
+fn dims(natural: Vec2, size: [Option<Len>; 2], avail: f32) -> Vec2 {
+    let natural = natural.max(vec2(1.0, 1.0));
+    let px = |len: Option<Len>, full: f32| {
+        len.map(|l| match l {
+            Len::Px(v) => v,
+            Len::Pct(p) => full * p / 100.0,
+        })
+    };
+    let (w, h) = (px(size[0], avail), px(size[1].filter(|l| matches!(l, Len::Px(_))), 0.0));
+    let out = match (w, h) {
+        (Some(w), Some(h)) => vec2(w, h),
+        (Some(w), None) => vec2(w, w * natural.y / natural.x),
+        (None, Some(h)) => vec2(h * natural.x / natural.y, h),
+        (None, None) => natural,
+    };
+    if out.x > avail && out.x > 0.0 { out * (avail / out.x) } else { out }
+}
+
+fn glyph_at(galley: &egui::Galley, index: usize) -> Option<(Pos2, Rect)> {
+    let mut n = 0;
+    for row in &galley.rows {
+        let len = row.row.glyphs.len();
+        if index < n + len {
+            let g = &row.row.glyphs[index - n];
+            let base = row.pos + g.pos.to_vec2();
+            return Some((base, Rect::from_min_size(pos2(base.x, base.y - g.font_ascent), vec2(g.advance_width, g.font_height))));
+        }
+        n += len + row.ends_with_newline as usize;
+    }
+    None
+}
+
+fn cells(galley: &egui::Galley, start: usize, end: usize) -> Vec<Rect> {
+    let mut out: Vec<Rect> = vec![];
+    for (_, cell) in (start..end).filter_map(|i| glyph_at(galley, i)) {
+        match out.last_mut() {
+            Some(last) if (last.top() - cell.top()).abs() < 0.5 => *last = last.union(cell),
+            _ => out.push(cell),
+        }
+    }
+    out
 }
 
 impl MdTab {
@@ -704,6 +1032,7 @@ impl MdTab {
         self.blocks = parse(&buf.rope.to_string());
         self.shown = Some(buf.version);
         self.code.clear();
+        self.math.clear();
         None
     }
 
@@ -738,6 +1067,10 @@ impl MdTab {
             code: &mut self.code,
             out: vec![],
             scroll_to: None,
+            halign: Align::Min,
+            math: &mut self.math,
+            spaces: HashMap::new(),
+            details: &mut self.details,
         };
         let pad = ((rect.width() - 860.0) / 2.0).max(24.0);
         let column = Rect::from_min_max(pos2(rect.left() + pad, rect.top()), pos2(rect.right() - pad, rect.bottom()));
@@ -837,7 +1170,7 @@ mod tests {
         assert!(spans.iter().any(|s| matches!(s, Span::Text(t, st) if t == "gone" && st.strike)));
         assert!(spans.iter().any(|s| matches!(s, Span::Text(t, st) if t == "code" && st.code)));
         assert!(spans.iter().any(|s| matches!(s, Span::Text(t, st) if t == "site" && st.link.as_deref() == Some("https://a.b/c"))));
-        assert!(spans.iter().any(|s| matches!(s, Span::Image { url, alt } if url == "img.png" && alt == "alt")));
+        assert!(spans.iter().any(|s| matches!(s, Span::Image { url, alt, .. } if url == "img.png" && alt == "alt")));
         assert_eq!(spans.iter().filter(|s| matches!(s, Span::Break(true))).count(), 2);
     }
 
@@ -861,7 +1194,7 @@ mod tests {
         assert!(matches!(&inner[0].kind, Kind::Para(s) if text(s) == "quoted"));
         assert!(matches!(&inner[1].kind, Kind::Quote(_)));
         assert_eq!(only("---\n").kind, Kind::Rule);
-        assert!(matches!(only("<div>raw</div>\n").kind, Kind::Html(h) if h.contains("<div>")));
+        assert!(matches!(only("<div>raw</div>\n").kind, Kind::Para(s) if text(&s) == "raw"));
         let blocks = parse("Text[^1]\n\n[^1]: The note\n");
         assert!(matches!(&blocks[0].kind, Kind::Para(s) if s.contains(&Span::Note("1".into()))));
         assert!(matches!(&blocks[1].kind, Kind::Note(label, inner) if label == "1" && inner.len() == 1));
@@ -928,6 +1261,55 @@ mod tests {
         }
         assert!(tab.marks.len() >= 8 && tab.anchors.iter().any(|a| a.0 == "title"));
         assert!(tab.marks.windows(2).all(|w| w[0].1 <= w[1].1));
+    }
+
+    #[test]
+    fn parses_inline_display_and_fenced_math() {
+        let Kind::Para(spans) = only("Cost $5 and $x^2$ then $$\\frac{a}{b}$$ end\n").kind else { panic!() };
+        assert!(spans.contains(&Span::Math("x^2".into(), false)) && spans.contains(&Span::Math("\\frac{a}{b}".into(), true)));
+        assert!(text(&spans).starts_with("Cost $5 and"));
+        assert_eq!(only("```math\na^2\n```\n").kind, Kind::Code("math".into(), "a^2\n".into()));
+        assert!(matches!(only("Just $ one dollar\n").kind, Kind::Para(s) if s.iter().all(|s| !matches!(s, Span::Math(..)))));
+    }
+
+    #[test]
+    fn renders_html_and_math_and_toggles_details() {
+        let source = "<p align=\"center\"><img src=\"missing.png\" width=\"50%\"> <b>bold</b></p>\n\n<details>\n<summary>More</summary>\n\nHidden text\n\n</details>\n\nInline $\\frac{a}{b} + x^2$ and <kbd>Ctrl</kbd> H<sub>2</sub>O.\n\n$$\n\\sum_{i=1}^n i = \\frac{n(n+1)}{2}\n$$\n\n```math\n\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}\n```\n\n$\\unknown$\n";
+        let ctx = egui::Context::default();
+        let (theme, buf, mut tab) = (Theme::dark(), Document::from_text(source, "a.md".into()), MdTab::default());
+        let preview = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+        let frame = |tab: &mut MdTab, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(preview), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                tab.ui(ui, &theme, preview, &buf, 0, 14.0);
+            });
+            out.textures_delta.clear();
+            let (mut found, mut rects) = (vec![], vec![]);
+            texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>(), &mut found, &mut rects);
+            found
+        };
+        frame(&mut tab, vec![]);
+        let found = frame(&mut tab, vec![]);
+        assert!(found.iter().any(|f| f.0 == "bold") && found.iter().any(|f| f.0 == "\\unknown"), "{found:?}");
+        assert!(!found.iter().any(|f| f.0.contains("Hidden")) && !found.iter().any(|f| f.0.contains("\\frac")));
+        assert!(found.iter().any(|f| f.0 == "∑") && found.iter().filter(|f| f.0 == "n").count() >= 2);
+        assert!(tab.marks.last().is_some_and(|m| m.1 > 200.0));
+        let at = found.iter().find(|f| f.0 == "More").unwrap().1.center();
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut tab, vec![egui::Event::PointerMoved(at), click(true)]);
+        frame(&mut tab, vec![click(false)]);
+        let found = frame(&mut tab, vec![]);
+        assert!(found.iter().any(|f| f.0.contains("Hidden")), "{found:?}");
+    }
+
+    #[test]
+    fn sizes_images_from_attributes() {
+        let natural = vec2(400.0, 200.0);
+        assert_eq!(dims(natural, [None, None], 800.0), natural);
+        assert_eq!(dims(natural, [Some(Len::Px(100.0)), None], 800.0), vec2(100.0, 50.0));
+        assert_eq!(dims(natural, [None, Some(Len::Px(50.0))], 800.0), vec2(100.0, 50.0));
+        assert_eq!(dims(natural, [Some(Len::Pct(50.0)), None], 600.0), vec2(300.0, 150.0));
+        assert_eq!(dims(natural, [None, None], 200.0), vec2(200.0, 100.0));
     }
 
     #[test]

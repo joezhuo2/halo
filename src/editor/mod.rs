@@ -22,6 +22,8 @@ mod prefs;
 mod load;
 mod http;
 mod markdown;
+mod markdown_html;
+mod math;
 mod md_insert;
 mod md_links;
 mod merge;
