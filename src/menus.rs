@@ -100,7 +100,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
         "editor.context" => (&[MARK_STYLE], vec![
             Some(GoToDefinition), Some(PeekDefinition), Some(GoToImplementation), Some(FindReferences), Some(ShowCallHierarchy), None,
             Some(RenameSymbol), Some(QuickFix), Some(FormatDocument), None,
-            Some(InlineChat), None,
+            Some(InlineChat), Some(AiAddSelectionToChat), Some(AiAddFileToChat), None,
             Some(Cut), Some(Copy), Some(Paste),
         ]),
         "editor.toolbar" => (&[], vec![Some(MarkdownPreview), Some(ToggleAi), Some(SplitEditor)]),

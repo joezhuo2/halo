@@ -1049,6 +1049,10 @@ impl Explorer {
             }
         }
         ui.separator();
+        if path.is_some() && ui::menu_item(ui, "Add to Chat").clicked() {
+            *action = Some(Action::Compare(Command::AiAddPathsToChat(targets.clone())));
+            ui.close();
+        }
         if ui::menu_item(ui, "Copy Path").clicked() {
             let text = targets.iter().map(|t| t.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n");
             *action = Some(Action::Copy(text));
