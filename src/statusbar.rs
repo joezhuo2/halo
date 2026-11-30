@@ -142,6 +142,16 @@ impl Halo {
                         if resp.clicked() {
                             self.cmds.push(Command::ShowNotifications);
                         }
+                        let live = self.live.as_ref().map(|l| l.port);
+                        if live.is_some() || self.editors.has_open(crate::live_server::is_html) {
+                            let (label, tip, cmd) = match live {
+                                Some(port) => (format!("{} Port: {port}", icons::BROADCAST), "Click to stop Live Server", Command::StopLiveServer),
+                                None => (format!("{} Go Live", icons::BROADCAST), "Click to start Live Server and open the page", Command::OpenWithLiveServer),
+                            };
+                            if item(ui, &theme, &label, false, tip).clicked() {
+                                self.cmds.push(cmd);
+                            }
+                        }
                         let icon = if theme.dark { icons::SUN } else { icons::MOON };
                         if item(ui, &theme, icon, false, "Color theme").clicked() {
                             self.cmds.push(Command::SelectTheme);

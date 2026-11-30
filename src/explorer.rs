@@ -1002,6 +1002,10 @@ impl Explorer {
                 *action = Some(Action::Reveal(root.to_path_buf()));
                 ui.close();
             }
+            if ui::menu_item(ui, "Open with Live Server").clicked() {
+                *action = Some(Action::Compare(Command::OpenWithLiveServerAt(root.to_path_buf())));
+                ui.close();
+            }
             return;
         }
         let many = path.is_some_and(|p| self.sel.is_multiple() && self.sel.contains(p));
@@ -1061,6 +1065,12 @@ impl Explorer {
         }
         if ui::menu_item(ui, "Reveal in File Explorer").clicked() {
             *action = Some(Action::Reveal(targets[0].clone()));
+            ui.close();
+        }
+        if let Some(path) = path.filter(|p| !many && (p.is_dir() || crate::live_server::is_html(p)))
+            && ui::menu_item(ui, "Open with Live Server").clicked()
+        {
+            *action = Some(Action::Compare(Command::OpenWithLiveServerAt(path.to_path_buf())));
             ui.close();
         }
     }

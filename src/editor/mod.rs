@@ -1550,6 +1550,10 @@ impl Editors {
         self.grid.wins.first().map_or(1, |win| win.node.leaves().len())
     }
 
+    pub fn has_open(&self, matches: impl Fn(&Path) -> bool) -> bool {
+        self.docs.values().any(|d| d.buf.path.as_deref().is_some_and(&matches))
+    }
+
     pub fn open_paths(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = vec![];
         for tab in self.groups.iter().flat_map(|g| &g.tabs).filter(|t| !t.preview) {
@@ -3123,6 +3127,12 @@ impl Editors {
                                 }
                             }
                             ui.separator();
+                        }
+                        if let Some(file) = path.as_ref().filter(|p| crate::live_server::is_html(p))
+                            && ui::menu_item(ui, "Open with Live Server").clicked()
+                        {
+                            pending.push(OpenWithLiveServerAt(file.clone()));
+                            ui.close();
                         }
                         for item in crate::menus::resolve("editor.context", &settings.menus) {
                             let cmd = match item {

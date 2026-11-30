@@ -171,6 +171,11 @@ pub struct Settings {
     pub zen_show_tabs: String,
     pub zen_hide_line_numbers: bool,
     pub zen_restore: bool,
+    pub live_host: String,
+    pub live_port: u16,
+    pub live_ignore_files: Vec<String>,
+    pub live_full_reload: bool,
+    pub live_no_browser: bool,
     #[serde(skip)]
     pub langs: BTreeMap<String, Settings>,
     #[serde(skip)]
@@ -391,6 +396,11 @@ impl Default for Settings {
             zen_show_tabs: "multiple".into(),
             zen_hide_line_numbers: true,
             zen_restore: true,
+            live_host: "127.0.0.1".into(),
+            live_port: 5500,
+            live_ignore_files: [".git", "node_modules", ".vscode"].map(str::to_owned).into(),
+            live_full_reload: false,
+            live_no_browser: false,
             langs: BTreeMap::new(),
             folders: BTreeMap::new(),
         }

@@ -27,6 +27,7 @@ mod macros;
 mod menus;
 mod jsonc;
 mod layers;
+mod live_server;
 mod icon_theme;
 mod lsp;
 mod notifications;

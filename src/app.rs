@@ -80,6 +80,7 @@ pub struct Halo {
     reveal_at: Option<u64>,
     jump: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
     pub(crate) startup: Option<Startup>,
+    pub(crate) live: Option<crate::live_server::Server>,
 }
 
 pub(crate) struct Startup {
@@ -238,6 +239,7 @@ impl Halo {
             reveal_at: None,
             jump: None,
             startup: None,
+            live: None,
         };
         app.editors.style_marks.clone_from(&app.session.style_marks);
         app.search.recent.clone_from(&app.session.recent_commands);
@@ -297,6 +299,7 @@ impl Halo {
     fn configure_workspace(&mut self, workspace: Workspace, ctx: &egui::Context) {
         let folder = workspace.first();
         if self.session.folder != folder {
+            self.live = None;
             crate::terminal_restore::save(&self.bottom, &self.editors, &self.settings, self.session.folder.as_deref());
         }
         crate::debug::store(&mut self.session, &self.editors.marks);
@@ -509,6 +512,7 @@ impl Halo {
                 }
             },
             CloseFolder => self.set_folder(None, ctx),
+            OpenWithLiveServer | OpenWithLiveServerAt(_) | StopLiveServer => self.live_command(cmd),
             NewWindow | OpenFolderInNewWindow | DuplicateWorkspace => self.window_command(&cmd),
             OpenSettings => self.page.open = true,
             CustomizeMenus => self.page.show_menus(),
@@ -963,6 +967,9 @@ impl Halo {
 
     fn after_save(&mut self, ctx: &egui::Context) {
         crate::a11y::saved(ctx.input(|i| i.time));
+        if let Some(live) = &self.live {
+            live.poke();
+        }
         self.git.refresh(ctx);
         self.explorer.refresh();
         let active = self.editors.active_path();
