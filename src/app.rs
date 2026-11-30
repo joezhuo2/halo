@@ -59,7 +59,7 @@ pub struct Halo {
     pub(crate) profiles: crate::profiles::Dialog,
     sync: crate::sync::Sync,
     pub(crate) trust: crate::trust::Prompt,
-    exiting: bool,
+    pub(crate) exiting: bool,
     focused: bool,
     pub chord: Option<egui::KeyboardShortcut>,
     pub macros: crate::macros::Macro,
@@ -70,6 +70,7 @@ pub struct Halo {
     icon_dark: Option<bool>,
     update: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     pub updated: Option<String>,
+    pub(crate) restart: Option<Vec<String>>,
     pub debug: crate::debug::Debug,
     pub testing: crate::testing::Testing,
     pub docker: crate::docker::Docker,
@@ -231,6 +232,7 @@ impl Halo {
             icon_dark: None,
             update: None,
             updated: None,
+            restart: None,
             debug: Default::default(),
             testing: Default::default(),
             docker: Default::default(),
@@ -397,7 +399,7 @@ impl Halo {
         self.session.workspace.name()
     }
 
-    fn save_session(&mut self) {
+    pub(crate) fn save_session(&mut self) {
         if self.startup.is_some() {
             return;
         }
@@ -748,6 +750,7 @@ impl Halo {
             ZoomOut => ctx.set_zoom_factor((ctx.zoom_factor() - 0.1).max(0.5)),
             ZoomReset => ctx.set_zoom_factor(1.0),
             About => self.about = true,
+            RestartToUpdate => self.restart_to_update(ctx),
             InstallInPath | ConfirmInstallInPath => crate::cli::install(&cmd),
             GoToFile => self.search.open(""),
             ShowCommands => self.search.open(">"),
@@ -1202,6 +1205,7 @@ impl Halo {
                 self.about = false;
             }
         }
+        self.restart_dialog(ctx);
         if self.confirm_exit {
             let mut choice = None;
             let modal = ui::modal(ctx, "confirm_exit", ui::Enter::Primary, |ui, keys| {
@@ -1317,7 +1321,7 @@ impl Halo {
         if let Some(result) = self.update.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.update = None;
             match result {
-                Ok(version) => self.updated = Some(version),
+                Ok(version) => (self.updated, self.search.update_ready) = (Some(version), true),
                 Err(error) => ui::notify(format!("Halo could not update itself: {error}")),
             }
         }

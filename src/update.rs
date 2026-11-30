@@ -115,9 +115,12 @@ fn install(exe: &Path, version: &str, url: &str, digest: &str) -> Result<(), Str
     done
 }
 
+static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 fn update() -> Option<Result<String, String>> {
     let suffix = asset_suffix()?;
     let exe = std::env::current_exe().ok()?;
+    let _ = EXE.set(exe.clone());
     let _ = std::fs::remove_file(exe.with_extension("old"));
     let api = REPO.replace("https://github.com/", "https://api.github.com/repos/") + "/releases/latest";
     let body = run("curl", &["-fsSL", "--max-time", "30", "-A", "halo-updater", "-H", "Accept: application/vnd.github+json", &api]).ok()?;
@@ -135,6 +138,114 @@ pub fn start(ctx: &egui::Context) -> Receiver<Result<String, String>> {
         }
     });
     rx
+}
+
+pub fn restart(args: &crate::cli::Args) -> Result<(), String> {
+    let exe = EXE.get().cloned().or_else(|| std::env::current_exe().ok()).ok_or("the program file could not be found")?;
+    let mut command = Command::new(exe);
+    command.env("HALO_ARGS", serde_json::to_string(args).unwrap_or_default()).env("HALO_RESTART", "1");
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x8 | 0x200);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    crate::cli::allow_foreground();
+    command.spawn().map(drop).map_err(|e| e.to_string())
+}
+
+impl crate::app::Halo {
+    pub(crate) fn restart_risks(&self) -> Vec<String> {
+        let mut risks = vec![];
+        let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+        let dirty = self.editors.dirty_count();
+        if dirty > 0 {
+            let kept = self.settings.hot_exit && !crate::windows::secondary() && !self.editors.hex_dirty();
+            risks.push(format!("{} with unsaved changes{}", plural(dirty, "file"), if kept { " (Hot Exit brings them back)" } else { "" }));
+        }
+        let ai = self.ai.running();
+        if !ai.is_empty() {
+            risks.push(format!("AI sessions: {}", ai.join(", ")));
+        }
+        let tasks = self.tasks.running_count();
+        if tasks > 0 {
+            risks.push(format!("{} running", plural(tasks, "task")));
+        }
+        if self.debug.active() {
+            risks.push("The debug session".to_owned());
+        }
+        let busy = self.bottom.busy_terminals();
+        if !busy.is_empty() {
+            risks.push(format!("Terminals running a program: {}", busy.join(", ")));
+        }
+        risks
+    }
+
+    pub(crate) fn restart_to_update(&mut self, ctx: &egui::Context) {
+        if self.updated.is_none() {
+            return;
+        }
+        let risks = self.restart_risks();
+        match risks.is_empty() {
+            true => self.restart_now(None, ctx),
+            false => self.restart = Some(risks),
+        }
+    }
+
+    pub(crate) fn restart_dialog(&mut self, ctx: &egui::Context) {
+        let (Some(risks), Some(version)) = (self.restart.clone(), self.updated.clone()) else { return };
+        let unsaved = self.editors.any_dirty() && !(self.settings.hot_exit && !crate::windows::secondary() && !self.editors.hex_dirty());
+        let mut choice = None;
+        let modal = crate::ui::modal(ctx, "confirm_restart", crate::ui::Enter::Primary, |ui, keys| {
+            crate::ui::outline(ui);
+            ui.set_width(380.0);
+            ui.heading(format!("Restart to update to {version}?"));
+            ui.label("Restarting Halo stops:");
+            for risk in &risks {
+                ui.label(format!("  •  {risk}"));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if keys.primary(ui, if unsaved { "Save All and Restart" } else { "Restart" }, true) {
+                    choice = Some(unsaved.then_some(true));
+                }
+                if unsaved && ui.button("Restart Without Saving").clicked() {
+                    choice = Some(Some(false));
+                }
+                if ui.button("Cancel").clicked() {
+                    self.restart = None;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.restart = None;
+        }
+        if let Some(save) = choice {
+            self.restart = None;
+            self.restart_now(save, ctx);
+        }
+    }
+
+    fn restart_now(&mut self, save: Option<bool>, ctx: &egui::Context) {
+        match save {
+            Some(true) => drop(self.editors.exec(&crate::command::Command::SaveAll, &self.settings, ctx)),
+            Some(false) => self.editors.discard_all(),
+            None => {}
+        }
+        if save.is_some() && self.editors.any_dirty() {
+            return crate::ui::notify("Some files could not be saved, so Halo did not restart.".to_owned());
+        }
+        self.save_session();
+        let secondary = crate::windows::secondary();
+        let folder = self.session.folder.clone().filter(|_| secondary).map(|path| crate::cli::Target { path, ..Default::default() });
+        let args = crate::cli::Args { new_window: secondary, paths: folder.into_iter().collect(), ..Default::default() };
+        match restart(&args) {
+            Ok(()) => {
+                self.exiting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(error) => crate::ui::notify(format!("Halo could not restart: {error}")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +277,24 @@ mod tests {
         swap(&exe, &fresh).unwrap();
         assert_eq!((std::fs::read_to_string(&exe).unwrap().as_str(), std::fs::read_to_string(dir.join("halo.old")).unwrap().as_str()), ("abc", "old"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_needs_a_waiting_update_and_lists_what_it_would_stop() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::Halo::build(&ctx, crate::settings::Settings::default(), crate::settings::Session::default());
+        app.restart_to_update(&ctx);
+        assert!(app.restart.is_none() && !app.exiting);
+        assert!(app.restart_risks().is_empty());
+        app.editors.open_untitled("draft");
+        app.editors.exec(&crate::command::Command::PasteText("more".into()), &app.settings, &ctx);
+        app.settings.hot_exit = false;
+        assert_eq!(app.restart_risks(), ["1 file with unsaved changes"]);
+        app.settings.hot_exit = true;
+        assert_eq!(app.restart_risks(), ["1 file with unsaved changes (Hot Exit brings them back)"]);
+        app.updated = Some("9.9.9".into());
+        app.restart_to_update(&ctx);
+        assert!(app.restart.is_some() && !app.exiting);
     }
 
     #[test]

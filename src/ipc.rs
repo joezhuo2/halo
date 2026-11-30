@@ -84,6 +84,19 @@ pub fn listen(dir: &Path) -> io::Result<Option<Server>> {
     Ok(Some(Server { listener, token, _lock: lock }))
 }
 
+pub fn claim(dir: &Path, after_restart: bool) -> Option<Server> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(if after_restart { 15 } else { 0 });
+    loop {
+        if let Some(server) = listen(dir).ok().flatten() {
+            return Some(server);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 pub fn serve(server: Server, wake: impl Fn() + Send + 'static) -> Receiver<Request> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -230,6 +243,24 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
         #[cfg(windows)]
         assert!(std::fs::remove_file(file(&dir)).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_restarted_instance_takes_over_once_the_old_one_exits() {
+        let dir = temp("restart");
+        let old = listen(&dir).unwrap().unwrap();
+        assert!(claim(&dir, false).is_none());
+        let exit = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(old);
+        });
+        let start = std::time::Instant::now();
+        let rx = serve(claim(&dir, true).expect("took over"), || {});
+        assert!(start.elapsed() >= Duration::from_millis(250) && start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        exit.join().unwrap();
+        send(&dir, &Args::default()).unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 

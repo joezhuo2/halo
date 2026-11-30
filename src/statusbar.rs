@@ -128,8 +128,10 @@ impl Halo {
                     }
 
                     if let Some(version) = &self.updated {
-                        let tip = "This version is installed and is used the next time Halo opens";
-                        item(ui, &theme, &format!("{} {version}", icons::ARROW_CIRCLE_UP), true, tip);
+                        let tip = format!("Halo {version} is installed. Click to restart Halo and apply the update.");
+                        if item(ui, &theme, &format!("{} {version}", icons::ARROW_CIRCLE_UP), true, &tip).clicked() {
+                            self.cmds.push(Command::RestartToUpdate);
+                        }
                     }
 
                     if let Some((label, tip)) = self.debug.status()

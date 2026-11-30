@@ -138,6 +138,10 @@ impl AiPanel {
         self.focused = false;
     }
 
+    pub fn running(&self) -> Vec<&'static str> {
+        self.sessions.iter().zip(CLIS).filter(|(s, _)| s.as_ref().is_some_and(Terminal::is_alive)).map(|(_, cli)| cli.0).collect()
+    }
+
     fn start(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
         self.review.started(cwd, ctx);
         self.spawn(launch(CLIS[self.tab].1, cwd, &settings.ai_mcp_servers), cwd, ctx);

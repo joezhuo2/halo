@@ -470,6 +470,7 @@ pub enum Command {
     About,
     InstallInPath,
     ConfirmInstallInPath,
+    RestartToUpdate,
     OpenWithLiveServer,
     OpenWithLiveServerAt(PathBuf),
     StopLiveServer,
@@ -923,7 +924,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(GitCommand::ALL.iter().copied().map(Git));
     commands.extend([ShowOutput, ShowOutputChannels, ClearOutput, OpenOutputInEditor, ShowNotifications, ClearNotifications, ToggleDoNotDisturb, FocusNotification]);
     commands.extend([FocusNextRegion, FocusPrevRegion, ToggleTabFocus, ShowAccessibilityHelp, AnnounceCursorPosition, ToggleScreenReaderMode]);
-    commands.extend([About, InstallInPath, OpenProcessExplorer]);
+    commands.extend([About, InstallInPath, OpenProcessExplorer, RestartToUpdate]);
     commands
 }
 
@@ -1201,7 +1202,7 @@ impl Command {
             ShowOutput | ShowOutputChannels | ClearOutput | OpenOutputInEditor | SelectOutputChannel(_) => "Output",
             ShowNotifications | ClearNotifications | ToggleDoNotDisturb | FocusNotification => "Notifications",
             FocusNextRegion | FocusPrevRegion | ToggleTabFocus | ShowAccessibilityHelp | AnnounceCursorPosition | ToggleScreenReaderMode => "Help",
-            About | InstallInPath | ConfirmInstallInPath | OpenProcessExplorer => "Help",
+            About | InstallInPath | ConfirmInstallInPath | OpenProcessExplorer | RestartToUpdate => "Help",
         }
     }
 
@@ -1651,6 +1652,7 @@ impl Command {
             FocusOpenEditors => "Explorer: Focus on Open Editors View",
             PathChanged(..) => "Path Changed",
             About => "About Halo",
+            RestartToUpdate => "Restart to Update",
             InstallInPath | ConfirmInstallInPath => "Shell Command: Install 'halo' command in PATH",
             OpenWithLiveServer | OpenWithLiveServerAt(_) => "Live Server: Open with Live Server",
             StopLiveServer => "Live Server: Stop Live Server",
