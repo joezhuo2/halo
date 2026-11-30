@@ -253,13 +253,27 @@ pub fn parse_query(text: &str) -> Query {
     for part in text.split_whitespace() {
         if part.eq_ignore_ascii_case("@modified") {
             query.modified = true;
-        } else if let Some(id) = part.strip_prefix("@lang:") {
-            query.lang = Some(id.to_lowercase()).filter(|id| !id.is_empty());
+        } else if part.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("@lang:")) {
+            query.lang = Some(part[6..].to_lowercase()).filter(|id| !id.is_empty());
         } else {
             query.words.extend(words(part));
         }
     }
     query
+}
+
+pub fn language(name: &str) -> Option<String> {
+    let name = name.to_lowercase();
+    let id = |ext: &str| crate::lsp::language_id(Path::new(&format!("x.{ext}")));
+    let exts = |list: &'static str| list.split(", ").filter(|e| !e.is_empty());
+    let langs = crate::editor::languages();
+    langs.iter().find(|(n, _)| n.to_lowercase() == name).and_then(|(_, e)| exts(e.as_str()).next().map(id))
+        .or_else(|| langs.iter().flat_map(|(_, e)| exts(e.as_str())).find(|e| e.to_lowercase() == name || id(e) == name).map(id))
+        .or_else(|| layers::languages().into_iter().find(|l| l.to_lowercase() == name))
+}
+
+fn per_language(meta: &Meta) -> bool {
+    meta.group == ED || matches!(meta.key, "trim_trailing_whitespace" | "insert_final_newline" | "trim_final_newlines" | "eol")
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -416,7 +430,8 @@ impl Halo {
             self.page.layer = self.page.layer.min(1);
         }
         let layer = [Layer::User, Layer::Workspace, Layer::Folder][self.page.layer.min(2)];
-        let view = View { layer, lang: query.lang.clone(), defaults: to_map(&Settings::default()) };
+        let unknown = query.lang.clone().filter(|name| language(name).is_none());
+        let view = View { layer, lang: query.lang.as_deref().and_then(language), defaults: to_map(&Settings::default()) };
         let before = layers::scoped(layer, view.lang.as_deref());
         let mut edited = before.clone();
         let mut values = to_map(&before);
@@ -515,7 +530,7 @@ impl Halo {
                         .iter()
                         .filter(|meta| searching || meta.tab == self.page.tab)
                         .filter(|meta| !query.modified || view.modified(meta.key, &values))
-                        .filter(|meta| view.lang.as_ref().is_none_or(|_| !query.words.is_empty() || query.modified || layers::sets(Layer::User, view.lang.as_deref(), meta.key) || layers::sets(Layer::Workspace, view.lang.as_deref(), meta.key)))
+                        .filter(|meta| unknown.is_none() && (view.lang.is_none() || per_language(meta)))
                         .filter_map(|meta| score(meta, &query.words).map(|s| (meta, s)))
                         .collect();
                     if searching {
@@ -524,9 +539,10 @@ impl Halo {
                             1 => "1 setting found".to_owned(),
                             n => format!("{n} settings found"),
                         };
-                        let scope = match &view.lang {
-                            Some(id) => format!("{found} in [{id}] of the {layer:?} settings"),
-                            None => found,
+                        let scope = match (&unknown, &view.lang) {
+                            (Some(name), _) => format!("No language is called \"{name}\". Use a language name or id, such as @lang:rust, @lang:python or @lang:cpp."),
+                            (None, Some(id)) => format!("{found} in [{id}] of the {layer:?} settings"),
+                            (None, None) => found,
                         };
                         ui.label(RichText::new(scope).size(13.0).color(theme.text_dim));
                     } else {
@@ -1026,5 +1042,23 @@ mod tests {
         let job = highlight("Tab Size", &["size".to_owned()], Color32::WHITE, Color32::RED, 13.0);
         assert_eq!(job.sections.len(), 2);
         assert_eq!(job.sections[1].format.color, Color32::RED);
+    }
+
+    #[test]
+    fn language_filter_takes_names_ids_and_extensions_and_lists_every_per_language_setting() {
+        assert_eq!(parse_query("@LANG:Rust").lang.as_deref(), Some("rust"));
+        assert!(parse_query("@Modified").modified);
+        assert_eq!(parse_query("@lang:c++ tab").lang.as_deref(), Some("c++"));
+        for (name, id) in [("rust", "rust"), ("Rust", "rust"), ("RS", "rust"), ("c++", "cpp"), ("cpp", "cpp"), ("C#", "csharp"), ("python", "python"), ("py", "python"), ("shellscript", "shellscript"), ("markdown", "markdown")] {
+            assert_eq!(language(name).as_deref(), Some(id), "{name}");
+        }
+        assert_eq!(language("nosuchlanguage"), None);
+        let listed: Vec<&str> = SETTINGS.iter().filter(|m| per_language(m)).map(|m| m.key).collect();
+        for key in ["tab_size", "insert_spaces", "word_wrap", "format_on_save", "trim_trailing_whitespace", "eol"] {
+            assert!(listed.contains(&key), "{key}");
+        }
+        for key in ["auto_update", "terminal_font_size", "diagnostics", "auto_save"] {
+            assert!(!listed.contains(&key), "{key}");
+        }
     }
 }
