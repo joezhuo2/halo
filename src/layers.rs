@@ -66,6 +66,7 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("linked_editing", "editor.linkedEditing"),
     ("inline_suggest", "editor.inlineSuggest.enabled"),
     ("inline_edits", "editor.inlineSuggest.edits.enabled"),
+    ("ai_mcp_servers", "halo.ai.mcpServers"),
     ("word_wrap", "editor.wordWrap"),
     ("auto_close", "editor.autoClosingBrackets"),
     ("auto_close_quotes", "editor.autoClosingQuotes"),

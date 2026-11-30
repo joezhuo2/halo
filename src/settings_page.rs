@@ -121,6 +121,7 @@ pub const SETTINGS: &[Meta] = &[
     m("linked_editing", 0, ED, "Linked Editing", "Rename the matching HTML, XML or JSX tag while you edit a tag name.", Kind::Toggle),
     m("inline_suggest", 0, ED, "Inline Suggestions", "Show an AI completion as dimmed text after the cursor when you pause typing. Tab accepts it. Each request runs the Claude or Codex CLI and uses its quota.", Kind::Toggle),
     m("inline_edits", 0, ED, "Next Edit Suggestions", "After you edit and pause, ask the AI for the next likely edit in the file. Tab jumps to it and Tab again applies it. Each request uses the CLI's quota.", Kind::Toggle),
+    m("ai_mcp_servers", 0, ED, "AI MCP Servers", "MCP servers given to every AI CLI in every folder. Edit them with AI: Configure MCP Servers; a folder's own servers are in its .mcp.json.", Kind::Custom),
     m("diagnostics", 0, PROBLEMS, "Diagnostics", "Underline errors and warnings, and list them in the Problems panel.", Kind::Toggle),
     m("status_problems", 0, PROBLEMS, "Status Bar Counts", "Show the number of errors and warnings in the status bar.", Kind::Toggle),
     m("markdown_validate", 0, PROBLEMS, "Validate Markdown Links", "Warn about links in Markdown files to files, headings and link definitions that do not exist.", Kind::Toggle),
@@ -661,6 +662,7 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
             }
         }
         "menus" => menus_editor(ui, theme, s, page),
+        "ai_mcp_servers" => drop(ui.label(format!("{} user servers: {}", s.ai_mcp_servers.len(), s.ai_mcp_servers.keys().cloned().collect::<Vec<_>>().join(", ")))),
         "menu_key_map" => map_editor(ui, theme, "settings_menu_keys", &mut s.menu_key_map, &mut page.new_menu_key, "key"),
         "files_exclude" => exclude_editor(ui, theme, &mut s.files_exclude, &mut page.new_exclude),
         "default_terminal" => {
