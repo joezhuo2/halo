@@ -11,6 +11,7 @@ mod command;
 mod commit_ai;
 mod crash;
 mod dap;
+mod database;
 mod debug;
 mod editor;
 mod editorconfig;

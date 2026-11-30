@@ -171,6 +171,10 @@ pub struct Settings {
     pub zen_show_tabs: String,
     pub zen_hide_line_numbers: bool,
     pub zen_restore: bool,
+    pub database_connections: Vec<crate::database::Saved>,
+    pub database_query_timeout: u64,
+    pub database_max_rows: usize,
+    pub database_confirm_destructive: bool,
     #[serde(skip)]
     pub langs: BTreeMap<String, Settings>,
     #[serde(skip)]
@@ -391,6 +395,10 @@ impl Default for Settings {
             zen_show_tabs: "multiple".into(),
             zen_hide_line_numbers: true,
             zen_restore: true,
+            database_connections: vec![],
+            database_query_timeout: 30,
+            database_max_rows: 1000,
+            database_confirm_destructive: true,
             langs: BTreeMap::new(),
             folders: BTreeMap::new(),
         }

@@ -146,6 +146,10 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("zen_show_tabs", "zenMode.showTabs"),
     ("zen_hide_line_numbers", "zenMode.hideLineNumbers"),
     ("zen_restore", "zenMode.restore"),
+    ("database_connections", "sqltools.connections"),
+    ("database_query_timeout", "halo.database.queryTimeout"),
+    ("database_max_rows", "halo.database.maxRows"),
+    ("database_confirm_destructive", "halo.database.confirmDestructive"),
 ];
 
 pub fn vscode_key(key: &str) -> Option<String> {

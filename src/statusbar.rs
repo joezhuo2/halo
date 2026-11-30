@@ -127,6 +127,12 @@ impl Halo {
                         self.cmds.push(Command::ShowTesting);
                     }
 
+                    if let Some((label, tip)) = self.database_status()
+                        && item(ui, &theme, &label, false, &tip).clicked()
+                    {
+                        self.cmds.push(Command::Database(crate::database::Op::SelectConnection));
+                    }
+
                     if let Some(first) = self.chord {
                         let label = format!("({}) was pressed. Waiting for the second key...", ui.ctx().format_shortcut(&first));
                         item(ui, &theme, &label, true, "Key chord");

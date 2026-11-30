@@ -62,6 +62,7 @@ use eframe::egui::{
 use highlight::{Highlighter, Spans};
 use intel::{Intel, Lang, Piece, Queued, Row, from_lsp};
 use load::{Content, Place};
+pub use table_view::{NULL, quote as quote_field};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -977,6 +978,27 @@ impl Editors {
             doc.buf = buf;
         }
         self.show_doc(id);
+    }
+
+    pub fn open_table(&mut self, title: &str, text: &str) {
+        let from = self.active.min(self.groups.len() - 1);
+        let shown = self.text_doc(title).and_then(|id| self.groups.iter().position(|g| g.tabs.iter().any(|t| t.doc == id)));
+        self.active = shown.unwrap_or_else(|| self.neighbor(from, layout::Dir::Down).unwrap_or_else(|| self.split_group(from, layout::Dir::Down)));
+        self.open_text(title, text, None);
+        if let Some((g, t)) = self.active_tab() {
+            self.groups[g].tabs[t].table = Some(Box::default());
+        }
+        self.active = from;
+    }
+
+    pub fn sql_source(&self) -> Option<(Option<PathBuf>, String, String, usize, usize)> {
+        let (g, t) = self.active_tab()?;
+        let tab = &self.groups[g].tabs[t];
+        let doc = self.docs.get(&tab.doc).filter(|d| d.content.is_text() && tab.table.is_none())?;
+        let sql = doc.buf.path.as_deref().and_then(Path::extension).is_some_and(|e| e.eq_ignore_ascii_case("sql")) || doc.hl.language == "SQL";
+        let sel = tab.sels.first().filter(|_| sql)?;
+        let byte = |c: usize| doc.buf.rope.char_to_byte(c.min(doc.buf.len()));
+        Some((doc.buf.path.clone(), doc.buf.title.clone(), doc.buf.rope.to_string(), byte(sel.start()), byte(sel.end())))
     }
 
     pub fn open_multi_diff(&mut self, title: &str, args: &[String], top: &Path, ctx: &egui::Context) {

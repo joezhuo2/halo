@@ -145,6 +145,9 @@ pub enum Command {
     ShowSourceControl,
     ShowRunAndDebug,
     ShowTesting,
+    ShowDatabase,
+    Database(crate::database::Op),
+    DatabaseAt(crate::database::Op, String),
     ToggleSidebar,
     TogglePanel,
     ToggleAi,
@@ -609,6 +612,7 @@ fn defaults() -> Vec<Binding> {
         t(C, Key::C, DebugTestAtCursor),
         t(NONE, Key::L, RerunLastTestRun),
         t(C, Key::X, CancelTestRun),
+        bind(key(C, Key::E), Some(key(C, Key::E)), Scope::Editor, Database(crate::database::Op::RunQuery)),
         k(C, Key::F, FormatSelection),
         k(NONE, Key::V, MarkdownPreviewSide),
         e(cs, Key::V, MarkdownPreview),
@@ -875,6 +879,7 @@ pub fn all() -> Vec<Command> {
         MergeNextConflict, MergePrevConflict, MergeToggleBase, MergeComplete, PickPullRequestReview, AddReviewComment,
     ];
     commands.extend(GitCommand::ALL.iter().copied().map(Git));
+    commands.extend(std::iter::once(ShowDatabase).chain(crate::database::Op::PALETTE.iter().copied().map(Database)));
     commands.extend([ShowOutput, ShowOutputChannels, ClearOutput, OpenOutputInEditor, ShowNotifications, ClearNotifications, ToggleDoNotDisturb, FocusNotification]);
     commands.extend([FocusNextRegion, FocusPrevRegion, ToggleTabFocus, ShowAccessibilityHelp, AnnounceCursorPosition, ToggleScreenReaderMode]);
     commands.extend([About, InstallInPath, OpenProcessExplorer]);
@@ -1033,6 +1038,9 @@ impl Command {
         if let Self::Git(op) | Self::GitAt(op, _) = self {
             return format!("git{op:?}");
         }
+        if let Self::Database(op) | Self::DatabaseAt(op, _) = self {
+            return format!("database.{}", op.id());
+        }
         match self {
             Self::MarkStyle(s) => return format!("halo.markStyle{}", *s as usize + 1),
             Self::UnmarkStyle(s) => return format!("halo.unmarkStyle{}", *s as usize + 1),
@@ -1134,6 +1142,7 @@ impl Command {
             | MergeAcceptIncoming | MergeAcceptCurrent | MergeAcceptBoth | MergeAcceptAllIncoming | MergeAcceptAllCurrent
             | MergeNextConflict | MergePrevConflict | MergeToggleBase | MergeComplete | ReviewPullRequest(_) | PickPullRequestReview
             | AddReviewComment => "Source Control",
+            ShowDatabase | Database(_) | DatabaseAt(..) => "Database",
             ShowOutput | ShowOutputChannels | ClearOutput | OpenOutputInEditor | SelectOutputChannel(_) => "Output",
             ShowNotifications | ClearNotifications | ToggleDoNotDisturb | FocusNotification => "Notifications",
             FocusNextRegion | FocusPrevRegion | ToggleTabFocus | ShowAccessibilityHelp | AnnounceCursorPosition | ToggleScreenReaderMode => "Help",
@@ -1277,6 +1286,8 @@ impl Command {
             ShowSourceControl => "Source Control",
             ShowRunAndDebug => "Run and Debug",
             ShowTesting => "Test: Focus on Test Explorer View",
+            ShowDatabase => "View: Show Database",
+            Database(op) | DatabaseAt(op, _) => op.label(),
             ToggleSidebar => "Toggle Side Bar",
             TogglePanel => "Toggle Panel",
             ToggleAi => "Toggle AI Panel",
