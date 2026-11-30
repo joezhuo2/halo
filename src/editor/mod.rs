@@ -24,6 +24,7 @@ mod http;
 mod markdown;
 mod md_insert;
 mod md_links;
+mod mermaid;
 mod merge;
 mod merge_view;
 mod multi_diff;

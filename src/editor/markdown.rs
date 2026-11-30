@@ -410,6 +410,14 @@ impl Paint<'_> {
                 }
             }
             Kind::Para(spans) => self.paragraph(ui, spans, block.line),
+            Kind::Code(lang, text) if lang.eq_ignore_ascii_case("mermaid") => match super::mermaid::show(ui, theme, self.size, text, block.line) {
+                Ok(resp) if resp.double_clicked() => self.out.push(Out::Reveal(block.line)),
+                Ok(_) => {}
+                Err(note) => {
+                    self.rich(ui, &[Span::Text(note, Style::default())], self.size * 0.9, theme.text_dim, block.line);
+                    self.code_block(ui, lang, text, block.line);
+                }
+            },
             Kind::Code(lang, text) => self.code_block(ui, lang, text, block.line),
             Kind::Quote(blocks) => {
                 ui.indent(("md_quote", block.line), |ui| self.blocks(ui, blocks));
