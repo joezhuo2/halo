@@ -29,6 +29,7 @@ mod math;
 mod md_insert;
 mod path_complete;
 mod md_links;
+mod mermaid;
 mod merge;
 mod merge_view;
 mod multi_diff;
