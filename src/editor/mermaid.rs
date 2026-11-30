@@ -613,7 +613,8 @@ fn ids(list: &str) -> impl Iterator<Item = &str> {
 fn flowchart(head: &str, body: &[(usize, &str)]) -> Result<Graph, Fail> {
     let mut g = Graph::new(head.split_whitespace().nth(1).and_then(dir).unwrap_or(Dir::TB));
     let (mut stack, mut defs): (Vec<usize>, HashMap<String, Look>) = (vec![], HashMap::new());
-    let (mut styles, mut links): (Vec<(String, Look)>, Vec<(String, Look)>) = (vec![], vec![]);
+    let mut styles: Vec<(String, Look)> = vec![];
+    let mut links: Vec<(String, Look)> = vec![];
     let mut last = 0;
     for &(n, raw) in body {
         last = n;
