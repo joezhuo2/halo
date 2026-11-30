@@ -186,7 +186,10 @@ language you want diagnostics and completion in. Each is optional.
   optional Base and an editable Result, with accept per conflict and Complete
   Merge, which saves and stages the file.
 - **Diff editor:** changes open side by side, and the working tree side is
-  the live file, so you can edit it there. `Alt+F5` and `Shift+Alt+F5` step
+  the live file, so you can edit it there. Toggle Inline View shows one
+  column with old and new line numbers instead (automatic when the editor is
+  under 900 px wide), and Toggle Ignore Trim Whitespace hides changes that
+  are only leading or trailing spaces. `Alt+F5` and `Shift+Alt+F5` step
   through changes. Stage, unstage or revert a single hunk or the selected
   lines. Click a change mark in the gutter to peek at the change. `F7` and
   `Shift+F7` open the **accessible diff viewer**, which lists one change at
@@ -212,7 +215,9 @@ language you want diagnostics and completion in. Each is optional.
   commands (the status bar shows it), `Ctrl+K Ctrl+P` plays them back.
 - **TODO list:** Search: Find TODO and FIXME Comments lists every TODO,
   FIXME, HACK, XXX and BUG in the workspace in the Search view, grouped by
-  file.
+  file. In the editor those words and NOTE are highlighted inside comments,
+  and comments that start with `!`, `?`, `*` or TODO get their own colour
+  (Better Comments); `//` commented-out comments are struck through.
 - **Window color:** Window: Set Color... tints the title bar for the open
   folder (saved in its `.vscode/settings.json` as `peacock.color`, so
   colors set with the Peacock extension carry over).
@@ -319,6 +324,20 @@ file extension.
   unsaved, for you to review.
 - **Format Document** (`Shift+Alt+F`) and **Format Selection**
   (`Ctrl+K Ctrl+F`), with optional format on save, on paste and on type.
+- **Code actions on save:** `editor.codeActionsOnSave` runs `source.fixAll`,
+  `source.organizeImports` and other kinds before the file is written
+  (`"explicit"`, `"always"` or `"never"`, also per language), as one undo
+  step with the save. Fix All is a command too.
+- **Path completion in any file:** typing `./`, `../`, `/` or `~/` in a
+  string, an import, a CSS `url(` or an HTML `src`/`href` lists files and
+  folders, folders first.
+- **Image preview on hover:** rest the pointer on a path or link to an image
+  to see it, with its pixel size and file size.
+- **Python interpreter:** Python: Select Interpreter, or the status bar item
+  on a Python file, picks a virtual environment, conda, pyenv or system
+  Python per workspace folder. New terminals start with it active and the
+  Python language servers use it. In a WSL folder terminals are not
+  activated, and tasks and the debugger still run plain `python`.
 - **Symbols:** `Ctrl+T` searches the workspace, the **Outline** section under
   the explorer lists the active file (it follows the caret and sorts by
   position, name or kind), and the breadcrumbs above the text show
