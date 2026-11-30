@@ -104,7 +104,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             Some(Cut), Some(Copy), Some(Paste), None,
             Some(CopyPermalink(None)), Some(CopyFileLink(None)), Some(OpenFileOnGitHub(None)),
         ]),
-        "editor.toolbar" => (&[], vec![Some(MarkdownPreview), Some(ToggleAi), Some(SplitEditor)]),
+        "editor.toolbar" => (&[], vec![Some(MarkdownPreview), Some(SplitEditor)]),
         _ => (&[], vec![]),
     };
     let mut out: Vec<Entry> = special.iter().map(|s| Entry::Special(s)).collect();
