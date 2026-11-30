@@ -71,6 +71,7 @@ pub struct Halo {
     pub updated: Option<String>,
     pub debug: crate::debug::Debug,
     pub testing: crate::testing::Testing,
+    pub docker: crate::docker::Docker,
     pub(crate) dragging: Option<crate::workbench::View>,
     pub(crate) seen_panel: (crate::terminal::PanelTab, bool),
     last_escape: f64,
@@ -229,6 +230,7 @@ impl Halo {
             updated: None,
             debug: Default::default(),
             testing: Default::default(),
+            docker: Default::default(),
             dragging: None,
             seen_panel: (crate::terminal::PanelTab::Terminal, false),
             last_escape: f64::NEG_INFINITY,
@@ -569,6 +571,8 @@ impl Halo {
             }
             NewSearchEditor | OpenSearchEditor => self.editors.open_search(self.find.editor_query(cmd == OpenSearchEditor), cmd == NewSearchEditor, ctx),
             ShowTesting => self.reveal(View::Testing),
+            ShowDocker => self.reveal(View::Docker),
+            Docker(_) | DockerOn(..) => self.docker_exec(cmd, ctx),
             RunAllTests | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
             | RunAllTestsWithCoverage | ToggleCoverageDisplay => self.testing_exec(&cmd, ctx),
             StartDebugging | RunWithoutDebugging | StopDebugging | RestartDebugging | PauseDebugging | StepOver | StepInto | StepOut
@@ -1326,6 +1330,7 @@ impl Halo {
         self.floating(&ctx);
         self.debug_frame(&ctx, window.top() + 44.0);
         self.testing_frame(&ctx);
+        self.docker_frame(&ctx);
         self.dialogs(&ctx);
         if std::mem::take(&mut self.editors.escaped) && !overlay && self.showing(View::Explorer)
             && let Some(path) = self.editors.active_path()
