@@ -2291,6 +2291,11 @@ impl Editors {
                             pending.push(Command::ToggleEditorGroupLock);
                             ui.close();
                         }
+                        if self.docs.get(&tab.doc).is_some_and(|d| d.content.is_text()) && ui::menu_item(ui, "Add File to Chat").clicked() {
+                            action = Some(TabAction::Activate(t));
+                            pending.push(Command::AiAddFileToChat);
+                            ui.close();
+                        }
                         if let Some(terminal) = self.terminals.get_mut(&tab.doc) {
                             ui.separator();
                             if ui::menu_item(ui, "Rename...").clicked() {

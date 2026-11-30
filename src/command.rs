@@ -161,6 +161,16 @@ pub enum Command {
     AgentChangesUndoAll,
     AgentChangesShow,
     AgentChangesResetBaseline,
+    AiConfigureMcp,
+    AiWriteMcpGemini,
+    AiAddFileToChat,
+    AiAddSelectionToChat,
+    AiAddPathsToChat(Vec<PathBuf>),
+    AiApplyCodeBlock,
+    AiInsertCodeBlock,
+    AiApplyCode(String),
+    AiInsertCode(String),
+    AiNewFile(String),
     SplitEditor,
     SplitEditorDown,
     SplitEditorLeft,
@@ -882,6 +892,7 @@ pub fn all() -> Vec<Command> {
         FocusGroupUp, FocusGroupDown, MoveEditorLeft, MoveEditorRight, MoveEditorUp, MoveEditorDown, CloseGroup, MoveEditorToNewWindow,
         CopyEditorToNewWindow, MoveEditorToMainWindow,
         AgentChangesKeepAll, AgentChangesUndoAll, AgentChangesShow, AgentChangesResetBaseline,
+        AiConfigureMcp, AiWriteMcpGemini, AiAddFileToChat, AiAddSelectionToChat, AiApplyCodeBlock, AiInsertCodeBlock,
         ToggleTheme, ZoomIn, ZoomOut, ZoomReset, ShowProblems, RefreshExplorer, ToggleInlineDiff, ToggleUnchangedRegions, ToggleIgnoreTrimWhitespace, FilterExplorer, ToggleFileNesting, FocusOpenEditors,
         MarkdownPreview, MarkdownPreviewSide, OpenInLogViewer, ReopenInHexEditor, ToggleTableView, ToggleFullScreen, ToggleZenMode, ToggleCenteredLayout, ToggleSidebarPosition, ToggleSecondarySidebar,
         MovePanelLeft, MovePanelRight, MovePanelBottom, MovePanelTop, TogglePanelPosition, ToggleMaximizedPanel, AlignPanelCenter, AlignPanelJustify,
@@ -1148,6 +1159,7 @@ impl Command {
             | CursorColumnSelectRight | CursorColumnSelectUp | CursorColumnSelectDown => "Selection",
             ShowExplorer | ShowSourceControl | ShowRunAndDebug | ShowTesting | ShowDocker | Docker(_) | DockerOn(..) | ToggleSidebar | TogglePanel | ToggleAi | SplitEditor | ToggleMinimap | ToggleHideSecrets | ToggleElasticTabstops
             | AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline
+            | AiConfigureMcp | AiWriteMcpGemini | AiAddFileToChat | AiAddSelectionToChat | AiAddPathsToChat(_) | AiApplyCodeBlock | AiInsertCodeBlock | AiApplyCode(_) | AiInsertCode(_) | AiNewFile(_)
             | ToggleWordWrap | ToggleVimMode | ToggleTheme | ZoomIn | ZoomOut | ZoomReset | ShowProblems | RefreshExplorer | ToggleInlineDiff | ToggleUnchangedRegions | ToggleIgnoreTrimWhitespace | FilterExplorer | ToggleFileNesting
             | FocusOpenEditors | MarkdownPreview | MarkdownPreviewSide | OpenInLogViewer | ReopenInHexEditor | ToggleTableView | SplitEditorDown | SplitEditorLeft | SplitEditorUp | LayoutSingle
             | LayoutTwoColumns | LayoutThreeColumns | LayoutTwoRows | LayoutThreeRows | LayoutGrid | LayoutTwoRowsRight | LayoutTwoColumnsBottom
@@ -1344,6 +1356,13 @@ impl Command {
             AgentChangesUndoAll => "Agent Changes: Undo All",
             AgentChangesShow => "Agent Changes: Show",
             AgentChangesResetBaseline => "Agent Changes: Reset Baseline",
+            AiConfigureMcp => "AI: Configure MCP Servers",
+            AiWriteMcpGemini => "AI: Write MCP Servers to Gemini Config",
+            AiAddFileToChat | AiAddPathsToChat(_) => "AI: Add File to Chat",
+            AiAddSelectionToChat => "AI: Add Selection to Chat",
+            AiApplyCodeBlock | AiApplyCode(_) => "AI: Apply Code Block in Editor",
+            AiInsertCodeBlock | AiInsertCode(_) => "AI: Insert Code Block at Cursor",
+            AiNewFile(_) => "New File",
             SplitEditor => "Split Editor Right",
             SplitEditorDown => "Split Editor Down",
             SplitEditorLeft => "Split Editor Left",

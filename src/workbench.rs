@@ -794,7 +794,7 @@ impl Halo {
                 Outline => self.outline_view(ui),
                 Timeline => self.timeline.ui(ui, &self.theme, active.as_deref(), &mut self.session.timeline, &mut self.cmds),
                 Docker => self.docker_view(ui),
-                Ai => self.ai.ui(ui, &self.theme, self.settings.font_size, cwd.as_deref(), &mut self.cmds),
+                Ai => self.ai.ui(ui, &self.theme, &mut self.settings, cwd.as_deref(), &mut self.cmds),
                 _ if self.startup.is_some() && view.tab() == Some(PanelTab::Terminal) => {
                     ui.add_space(8.0);
                     ui::skeleton(ui, &self.theme, 3);

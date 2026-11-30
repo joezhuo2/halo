@@ -460,6 +460,87 @@ impl Editors {
         }
     }
 
+    pub fn chat_ref(&self, selection: bool) -> Option<crate::ai::Ref> {
+        let (g, t) = self.active_tab()?;
+        let tab = &self.groups[g].tabs[t];
+        let doc = self.docs.get(&tab.doc).filter(|d| d.content.is_text())?;
+        let (buf, sel) = (&doc.buf, tab.sels.first()?);
+        let ranged = selection && !sel.is_empty();
+        let (from, to) = match ranged {
+            true => (buf.line_of(sel.start()), buf.line_of(if buf.line_start(buf.line_of(sel.end())) == sel.end() { sel.end() - 1 } else { sel.end() })),
+            false => (0, buf.lines().saturating_sub(1)),
+        };
+        let text = buf.text_of(buf.line_start(from), buf.line_end(to));
+        let disk = buf.path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+        let same = disk.is_some_and(|d| d.lines().skip(from).take(to + 1 - from).eq(text.lines()) && (ranged || d.lines().count() <= to + 1));
+        Some(match (&buf.path, same) {
+            (Some(path), true) if ranged => crate::ai::Ref::Lines(path.clone(), from + 1, to + 1),
+            (Some(path), true) => crate::ai::Ref::Path(path.clone()),
+            (path, _) => {
+                let name = path.as_ref().map_or(buf.title.clone(), |p| crate::ai::shown_path(p, self.root.as_deref()));
+                crate::ai::Ref::Snippet(format!("{name}:{}-{}", from + 1, to + 1), doc.hl.language.to_lowercase(), text)
+            }
+        })
+    }
+
+    pub fn chat_insert(&mut self, text: &str) -> bool {
+        let Some((doc, tab)) = self.active_doc().filter(|(d, _)| d.content.is_text()) else { return false };
+        let edits = tab.sels.iter().map(|s| (s.start(), s.end(), text.to_owned())).collect();
+        doc.buf.apply(&mut tab.sels, edits, Kind::Other, After::Carets);
+        tab.reveal = tab.sels.last().map(|s| s.head);
+        self.want_focus = true;
+        true
+    }
+
+    pub fn chat_apply(&mut self, text: &str) -> Result<(), String> {
+        if crate::ai_blocks::is_patch(text) {
+            let name = crate::ai_blocks::patch_path(text).ok_or("The diff does not name a file.")?;
+            let path = self.root.as_deref().map_or_else(|| PathBuf::from(&name), |r| r.join(&name));
+            let active = self.active_path().is_some_and(|p| p == path || p.ends_with(&name));
+            if !active && !path.is_file() {
+                return Err(format!("The diff is for {name}, which was not found."));
+            }
+            if !active {
+                self.open(&path);
+            }
+        }
+        let Some((doc, tab)) = self.active_doc().filter(|(d, _)| d.content.is_text()) else { return Err("Open a file to apply the code block to.".into()) };
+        let buf = &doc.buf;
+        let old = buf.rope.to_string();
+        let (start, end, new) = if crate::ai_blocks::is_patch(text) {
+            let patched = crate::ai_blocks::apply_patch(&old, text)?;
+            let lead = common(old.chars(), patched.chars());
+            let trail = common(old[lead..].chars().rev(), patched[lead..].chars().rev());
+            (buf.rope.byte_to_char(lead), buf.rope.byte_to_char(old.len() - trail), patched[lead..patched.len() - trail].to_owned())
+        } else if let Some(sel) = tab.sels.first().filter(|s| tab.sels.len() == 1 && !s.is_empty()) {
+            (sel.start(), sel.end(), text.to_owned())
+        } else if let Some((a, b)) = crate::ai_blocks::anchor(&old, text) {
+            let first = buf.text_of(buf.line_start(a), buf.line_end(a));
+            (buf.line_start(a), buf.line_end(b), crate::ai_blocks::reindent(text, &first))
+        } else {
+            ui::notify_info("No matching code was found in the file, so the block was inserted at the cursor.");
+            self.chat_insert(text);
+            return Ok(());
+        };
+        let current = buf.text_of(start, end);
+        let lead = common(current.chars(), new.chars());
+        let trail = common(current[lead..].chars().rev(), new[lead..].chars().rev());
+        let (start, end) = (start + current[..lead].chars().count(), end - current[current.len() - trail..].chars().count());
+        let new = new[lead..new.len() - trail].to_owned();
+        if start == end && new.is_empty() {
+            ui::notify_info("The file already has this code.");
+            return Ok(());
+        }
+        let edit = NextEdit { doc: tab.doc, version: buf.version, start, end, new };
+        tab.sels = vec![Sel::caret(start)];
+        tab.reveal = Some(start);
+        self.ai.dismiss();
+        self.ai.edit = Some(edit);
+        self.want_focus = true;
+        ui::notify_info("Review the change in the editor: Tab applies it, Escape discards it.");
+        Ok(())
+    }
+
     pub(super) fn ai_keys(&mut self, events: &mut Vec<Event>, doc: u64, buf: &mut Document, tab: &mut Tab) {
         let ai = &mut self.ai;
         events.retain(|event| {

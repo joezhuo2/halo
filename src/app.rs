@@ -600,6 +600,38 @@ impl Halo {
                 let folder = self.session.folder.clone();
                 self.ai.review.exec(&cmd, folder.as_deref(), ctx);
             }
+            AiConfigureMcp => {
+                self.reveal(View::Ai);
+                self.ai.mcp.show(self.session.folder.as_deref(), &self.settings.ai_mcp_servers);
+            }
+            AiWriteMcpGemini => self.ai.write_gemini(&self.settings, self.session.folder.as_deref()),
+            AiAddFileToChat | AiAddSelectionToChat | AiAddPathsToChat(_) => {
+                let refs = match &cmd {
+                    AiAddPathsToChat(paths) => paths.iter().cloned().map(crate::ai::Ref::Path).collect(),
+                    _ => self.editors.chat_ref(cmd == AiAddSelectionToChat).into_iter().collect::<Vec<_>>(),
+                };
+                if refs.is_empty() {
+                    crate::ui::notify_info("Open a file to add it to the chat.");
+                } else {
+                    self.reveal(View::Ai);
+                    self.ai.attach(&refs, &self.settings, self.session.folder.as_deref(), ctx);
+                }
+            }
+            AiApplyCodeBlock | AiInsertCodeBlock => match self.ai.last_block(&self.theme) {
+                Some(text) => self.cmds.push(if cmd == AiApplyCodeBlock { AiApplyCode(text) } else { AiInsertCode(text) }),
+                None => crate::ui::notify_info("No code block was found in the AI chat."),
+            },
+            AiApplyCode(text) => {
+                if let Err(error) = self.editors.chat_apply(&text) {
+                    crate::ui::notify(error);
+                }
+            }
+            AiInsertCode(text) => {
+                if !self.editors.chat_insert(&text) {
+                    crate::ui::notify_info("Open a file to insert the code into.");
+                }
+            }
+            AiNewFile(text) => self.editors.open_untitled(&text),
             ToggleFullScreen | ToggleZenMode | ToggleCenteredLayout | ToggleSidebarPosition | ToggleSecondarySidebar | MovePanelLeft
             | MovePanelRight | MovePanelBottom | MovePanelTop | TogglePanelPosition | ToggleMaximizedPanel | AlignPanelCenter
             | AlignPanelJustify | AlignPanelLeft | AlignPanelRight | ActivityBarSide | ActivityBarTop | ActivityBarHidden | MoveView
