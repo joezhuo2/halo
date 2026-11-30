@@ -155,7 +155,47 @@ fn projection_keeps_order_and_spacing() {
     assert!(project(&[], &[]).is_empty());
 }
 
-const SAMPLES: [&str; 1] = ["graph LR\nA[Start] -->|go| B{Ok?}\nB -- yes --> C([Done])\nB -.-> D[(Store)]\nsubgraph S [Box]\nC & D\nend\nclassDef x fill:#f9f\nclass A x\n"];
+const SEQ: &str = "sequenceDiagram\nautonumber\nparticipant A as Alice\nactor B as Bob\nA->>+B: Hello\nB-->>-A: Hi\nA-)C: async\nA-xB: lost\nA->A: self\nNote right of B: thinks\nNote over A,C: wide\nloop Every minute\n  A->B: ping\nend\nalt ok\n  B-->A: yes\nelse fail\n  B--xA: no\nend\nopt maybe\nA->>C: x\nend\npar one\nA->>B: a\nand two\nA->>C: b\nend\ncritical c\nA->>B: c\nend\nbreak d\nA->>B: d\nend\nrect rgb(200, 220, 255)\nA->>B: in rect\nend\nactivate C\nactivate C\nC->>A: nested\ndeactivate C\ndeactivate C\n";
+
+const SAMPLES: &[&str] = &["graph LR\nA[Start] -->|go| B{Ok?}\nB -- yes --> C([Done])\nB -.-> D[(Store)]\nsubgraph S [Box]\nC & D\nend\nclassDef x fill:#f9f\nclass A x\n", SEQ];
+
+#[test]
+fn parses_sequence_messages_notes_and_blocks() {
+    let (_, lines) = source(SEQ);
+    let s = sequence(&lines[1..]).unwrap();
+    assert!(s.number);
+    assert_eq!(s.actors, [("A".to_owned(), "Alice".to_owned(), false), ("B".into(), "Bob".into(), true), ("C".into(), "C".into(), false)]);
+    assert_eq!(s.evs[0], Ev::Msg { from: 0, to: 1, text: "Hello".into(), dash: false, tips: [Tip::None, Tip::Arrow], act: [false, true] });
+    assert_eq!(s.evs[1], Ev::Msg { from: 1, to: 0, text: "Hi".into(), dash: true, tips: [Tip::None, Tip::Arrow], act: [true, false] });
+    assert!(matches!(&s.evs[2], Ev::Msg { to: 2, tips: [Tip::None, Tip::Open], .. }));
+    assert!(matches!(&s.evs[3], Ev::Msg { tips: [Tip::None, Tip::Cross], .. }));
+    assert!(matches!(&s.evs[4], Ev::Msg { from: 0, to: 0, tips: [Tip::None, Tip::None], .. }));
+    assert_eq!(s.evs[5], Ev::Note { side: Side::Right, a: 1, b: 1, text: "thinks".into() });
+    assert_eq!(s.evs[6], Ev::Note { side: Side::Over, a: 0, b: 2, text: "wide".into() });
+    assert_eq!(s.evs[7], Ev::Open("loop".into(), "Every minute".into(), None));
+    assert_eq!(s.evs.iter().filter(|e| **e == Ev::Close).count(), 7);
+    assert_eq!(s.evs.iter().filter(|e| matches!(e, Ev::Else(_))).count(), 2);
+    assert!(s.evs.contains(&Ev::Open("rect".into(), String::new(), Some(Color32::from_rgb(200, 220, 255)))));
+    for bad in ["sequenceDiagram\nloop x\nA->>B: y\n", "sequenceDiagram\nA B\n", "sequenceDiagram\nelse\n", "sequenceDiagram\nend\n", "sequenceDiagram\nNote A: x\n", "sequenceDiagram\n->>B: x\n"] {
+        assert!(matches!(render(bad, 14.0, &m), Err(Fail::Syntax(..))), "{bad}");
+    }
+}
+
+#[test]
+fn sequence_rows_run_downward_and_activations_nest() {
+    let (_, lines) = source(SEQ);
+    let s = sequence(&lines[1..]).unwrap();
+    let (_, ys, acts) = draw_sequence(&s, 14.0, &m);
+    assert_eq!(ys.len(), s.evs.iter().filter(|e| matches!(e, Ev::Msg { .. })).count());
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+    let bob: Vec<Rect> = acts.iter().filter(|a| a.0 == 1).map(|a| a.1).collect();
+    assert_eq!(bob.len(), 1);
+    assert!(bob[0].top() <= ys[0] && bob[0].bottom() >= ys[1] - 0.5);
+    let c: Vec<Rect> = acts.iter().filter(|a| a.0 == 2).map(|a| a.1).collect();
+    assert_eq!(c.len(), 2);
+    let (inner, outer) = (c[0], c[1]);
+    assert!(inner.left() > outer.left() && inner.top() >= outer.top() && inner.bottom() <= outer.bottom());
+}
 
 #[test]
 fn malformed_input_never_panics() {

@@ -162,7 +162,7 @@ fn clean(label: &str) -> String {
 }
 
 fn render(text: &str, size: f32, m: Measure) -> Result<Scene, Fail> {
-    let (title, lines) = source(text);
+    let (mut title, lines) = source(text);
     let Some(&(first, head)) = lines.first() else { return Err(Fail::Syntax(0, "the diagram is empty".into())) };
     let kind = head.split_whitespace().next().unwrap_or_default();
     let body = &lines[1..];
@@ -170,6 +170,11 @@ fn render(text: &str, size: f32, m: Measure) -> Result<Scene, Fail> {
         "flowchart" | "graph" | "flowchart-elk" => {
             let g = flowchart(head, body)?;
             draw_graph(&g, &place(&g, size, m), size, m)
+        }
+        "sequenceDiagram" => {
+            let s = sequence(body)?;
+            title = title.or(s.title.clone());
+            draw_sequence(&s, size, m).0
         }
         "gantt" | "erDiagram" | "journey" | "gitGraph" | "mindmap" | "timeline" | "quadrantChart" | "requirementDiagram" | "sankey-beta" | "sankey" | "xychart-beta" | "xychart" | "block-beta" | "block" | "packet-beta" | "packet" | "kanban" | "architecture-beta" | "radar-beta" | "treemap-beta" | "zenuml" => {
             return Err(Fail::Unsupported(kind.trim_end_matches("-beta").to_owned()));
@@ -257,6 +262,7 @@ enum Tip {
     Arrow,
     Circle,
     Cross,
+    Open,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1133,6 +1139,11 @@ fn tip(items: &mut Vec<Item>, pts: &mut Vec<Pos2>, end: bool, tip: Tip, ink: Ink
                 items.push(Item::Line { pts: vec![c - s * len * 0.3, c + s * len * 0.3], ink, width: 1.6, dash: false });
             }
         }
+        Tip::Open => {
+            for s in [side, -side] {
+                items.push(Item::Line { pts: vec![p, p - d * len + s * len * 0.4], ink, width: 1.3, dash: false });
+            }
+        }
         Tip::None => {}
     }
     if back > 0.0 {
@@ -1188,6 +1199,351 @@ fn draw_graph(g: &Graph, p: &Placement, size: f32, m: Measure) -> Vec<Item> {
         }
     }
     items
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Side {
+    Left,
+    Right,
+    Over,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Ev {
+    Msg { from: usize, to: usize, text: String, dash: bool, tips: [Tip; 2], act: [bool; 2] },
+    Note { side: Side, a: usize, b: usize, text: String },
+    Act(usize, bool),
+    Open(String, String, Option<Color32>),
+    Else(String),
+    Close,
+}
+
+#[derive(Debug, Default)]
+struct Seq {
+    actors: Vec<(String, String, bool)>,
+    evs: Vec<Ev>,
+    number: bool,
+    title: Option<String>,
+}
+
+impl Seq {
+    fn actor(&mut self, id: &str) -> usize {
+        let id = id.trim();
+        match self.actors.iter().position(|a| a.0 == id) {
+            Some(i) => i,
+            None => {
+                self.actors.push((id.to_owned(), clean(id), false));
+                self.actors.len() - 1
+            }
+        }
+    }
+}
+
+const ARROWS: [(&str, bool, [Tip; 2]); 10] = [
+    ("<<-->>", true, [Tip::Arrow, Tip::Arrow]),
+    ("<<->>", false, [Tip::Arrow, Tip::Arrow]),
+    ("-->>", true, [Tip::None, Tip::Arrow]),
+    ("->>", false, [Tip::None, Tip::Arrow]),
+    ("--x", true, [Tip::None, Tip::Cross]),
+    ("-x", false, [Tip::None, Tip::Cross]),
+    ("--)", true, [Tip::None, Tip::Open]),
+    ("-)", false, [Tip::None, Tip::Open]),
+    ("-->", true, [Tip::None, Tip::None]),
+    ("->", false, [Tip::None, Tip::None]),
+];
+
+fn rgb(spec: &str) -> Option<Color32> {
+    let inner = spec.trim().split_once('(')?.1.trim_end_matches(')');
+    let v: Vec<f32> = inner.split(',').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    let a = v.get(3).map_or(255, |a| (a * 255.0) as u8);
+    (v.len() >= 3).then(|| Color32::from_rgba_unmultiplied(v[0] as u8, v[1] as u8, v[2] as u8, a))
+}
+
+fn sequence(body: &[(usize, &str)]) -> Result<Seq, Fail> {
+    let mut s = Seq::default();
+    let (mut blocks, mut last): (Vec<bool>, usize) = (vec![], 0);
+    for &(n, line) in body {
+        last = n;
+        let err = |m: &str| Fail::Syntax(n, m.to_owned());
+        let line = line.strip_prefix("create ").unwrap_or(line).trim();
+        let (word, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(w, r)| (w, r.trim()));
+        let lower = word.to_ascii_lowercase();
+        match lower.as_str() {
+            "participant" | "actor" => {
+                let (id, label) = rest.split_once(" as ").map_or((rest, rest), |(i, l)| (i, l));
+                let a = s.actor(id);
+                (s.actors[a].1, s.actors[a].2) = (clean(label), lower == "actor");
+            }
+            "autonumber" => s.number = true,
+            "title" | "title:" => s.title = Some(clean(rest.trim_start_matches(':'))),
+            "activate" | "deactivate" => {
+                let a = s.actor(rest);
+                s.evs.push(Ev::Act(a, lower == "activate"));
+            }
+            "note" => {
+                let (place, text) = rest.split_once(':').ok_or_else(|| err("a note needs \": text\""))?;
+                let (side, who) = if let Some(w) = place.strip_prefix("left of") {
+                    (Side::Left, w)
+                } else if let Some(w) = place.strip_prefix("right of") {
+                    (Side::Right, w)
+                } else if let Some(w) = place.strip_prefix("over") {
+                    (Side::Over, w)
+                } else {
+                    return Err(err("a note goes \"left of\", \"right of\" or \"over\" a participant"));
+                };
+                let (a, b) = who.split_once(',').unwrap_or((who, who));
+                let (a, b) = (s.actor(a), s.actor(b));
+                s.evs.push(Ev::Note { side, a: a.min(b), b: a.max(b), text: clean(text) });
+            }
+            "loop" | "alt" | "opt" | "par" | "critical" | "break" | "rect" => {
+                blocks.push(true);
+                let color = if lower == "rect" { rgb(rest) } else { None };
+                s.evs.push(Ev::Open(lower.clone(), if lower == "rect" { String::new() } else { clean(rest) }, color));
+            }
+            "box" => blocks.push(false),
+            "else" | "and" | "option" => {
+                if blocks.last() != Some(&true) {
+                    return Err(err(&format!("\"{word}\" outside a block")));
+                }
+                s.evs.push(Ev::Else(clean(rest)));
+            }
+            "end" => match blocks.pop() {
+                Some(true) => s.evs.push(Ev::Close),
+                Some(false) => {}
+                None => return Err(err("\"end\" without a block")),
+            },
+            "destroy" | "link" | "links" | "properties" | "details" | "acctitle" | "accdescr" | "acctitle:" | "accdescr:" => {}
+            _ => {
+                let (head, text) = line.split_once(':').unwrap_or((line, ""));
+                let hit = ARROWS.iter().filter_map(|a| head.find(a.0).map(|at| (at, a))).min_by_key(|h| h.0);
+                let Some((at, &(arrow, dash, tips))) = hit else { return Err(err("expected a message like \"A->>B: text\"")) };
+                let (from, mut to) = (head[..at].trim(), head[at + arrow.len()..].trim());
+                let mut act = [false; 2];
+                if let Some(t) = to.strip_prefix('+') {
+                    (to, act[1]) = (t.trim(), true);
+                } else if let Some(t) = to.strip_prefix('-') {
+                    (to, act[0]) = (t.trim(), true);
+                }
+                if from.is_empty() || to.is_empty() {
+                    return Err(err("a message needs a sender and a receiver"));
+                }
+                let (from, to) = (s.actor(from), s.actor(to));
+                s.evs.push(Ev::Msg { from, to, text: clean(text), dash, tips, act });
+            }
+        }
+    }
+    if !blocks.is_empty() {
+        return Err(Fail::Syntax(last, "block is missing its \"end\"".into()));
+    }
+    if s.actors.is_empty() {
+        return Err(Fail::Syntax(last, "the diagram has no participants".into()));
+    }
+    if s.actors.len() > MAX_NODES || s.evs.len() > MAX_NODES * 4 {
+        return Err(Fail::TooBig(s.actors.len().max(s.evs.len())));
+    }
+    Ok(s)
+}
+
+struct Frame {
+    kind: String,
+    label: String,
+    top: f32,
+    color: Option<Color32>,
+    elses: Vec<(f32, String)>,
+    cols: (usize, usize),
+}
+
+#[allow(clippy::type_complexity)]
+fn draw_sequence(s: &Seq, size: f32, m: Measure) -> (Vec<Item>, Vec<f32>, Vec<(usize, Rect)>) {
+    let (pad, small, n) = (size * 0.9, size * 0.9, s.actors.len());
+    let heads: Vec<Vec2> = s.actors.iter().map(|a| text_size(&a.1, size, m) + vec2(2.0 * pad, pad * 1.2)).map(|v| vec2(v.x.max(size * 6.0), v.y)).collect();
+    let head_h = heads.iter().map(|h| h.y).fold(0.0, f32::max) + if s.actors.iter().any(|a| a.2) { size * 2.2 } else { 0.0 };
+    let mut need: Vec<(usize, usize, f32)> = vec![];
+    for ev in &s.evs {
+        match ev {
+            Ev::Msg { from, to, text, .. } if from != to => need.push((*from.min(to), *from.max(to), text_size(text, small, m).x + size * 3.0)),
+            Ev::Msg { from, text, .. } if from + 1 < n => need.push((*from, from + 1, text_size(text, small, m).x + size * 4.0)),
+            Ev::Note { side: Side::Right, a, text, .. } if a + 1 < n => need.push((*a, a + 1, text_size(text, small, m).x + size * 3.0)),
+            Ev::Note { side: Side::Left, a, text, .. } if *a > 0 => need.push((a - 1, *a, text_size(text, small, m).x + size * 3.0)),
+            _ => {}
+        }
+    }
+    need.sort_by_key(|c| (c.1, c.0));
+    let mut x = vec![heads[0].x / 2.0; n];
+    for i in 1..n {
+        x[i] = x[i - 1] + (heads[i - 1].x + heads[i].x) / 2.0 + size * 2.5;
+    }
+    for (a, b, w) in need {
+        let short = w - (x[b] - x[a]);
+        if short > 0.0 {
+            x[b..].iter_mut().for_each(|v| *v += short);
+        }
+    }
+    let (mut back, mut mid, mut front) = (vec![], vec![], vec![]);
+    let (mut y, mut msgs, mut acts) = (head_h + size * 1.2, vec![], vec![]);
+    let mut active: Vec<Vec<f32>> = vec![vec![]; n];
+    let mut frames: Vec<Frame> = vec![];
+    let mut num = 0;
+    let bar = size * 0.4;
+    let edge = |active: &Vec<Vec<f32>>, a: usize, toward: f32| x[a] + if active[a].is_empty() { 0.0 } else { (active[a].len() as f32 - 1.0) * bar * 0.6 + bar * toward.signum() };
+    let close_act = |active: &mut Vec<Vec<f32>>, acts: &mut Vec<(usize, Rect)>, a: usize, y: f32| {
+        if let Some(top) = active[a].pop() {
+            let off = active[a].len() as f32 * bar * 0.6;
+            acts.push((a, Rect::from_min_max(pos2(x[a] + off - bar, top), pos2(x[a] + off + bar, y.max(top + size)))));
+        }
+    };
+    for ev in &s.evs {
+        let touched: Vec<usize> = match ev {
+            Ev::Msg { from, to, .. } => vec![*from, *to],
+            Ev::Note { a, b, .. } => vec![*a, *b],
+            Ev::Act(a, _) => vec![*a],
+            _ => vec![],
+        };
+        for f in &mut frames {
+            for &t in &touched {
+                f.cols = (f.cols.0.min(t), f.cols.1.max(t));
+            }
+        }
+        match ev {
+            Ev::Msg { from, to, text: msg, dash, tips, act } => {
+                let th = if msg.is_empty() { 0.0 } else { text_size(msg, small, m).y };
+                let ink = Ink::Line;
+                if from == to {
+                    y += th;
+                    if act[1] {
+                        active[*to].push(y);
+                    }
+                    let x0 = edge(&active, *from, 1.0);
+                    let lw = size * 2.2;
+                    if !msg.is_empty() {
+                        for (i, l) in msg.split('\n').enumerate() {
+                            left_text(&mut mid, l, pos2(x0 + size * 0.5, y - th + size * 0.62 + i as f32 * small * 1.25), small, Ink::Text, m);
+                        }
+                    }
+                    let mut pts = vec![pos2(x0, y), pos2(x0 + lw, y), pos2(x0 + lw, y + size * 1.3), pos2(x0, y + size * 1.3)];
+                    tip(&mut front, &mut pts, true, tips[1], ink, size * 0.65);
+                    mid.push(Item::Line { pts, ink, width: 1.3, dash: *dash });
+                    msgs.push(y);
+                    if act[0] {
+                        close_act(&mut active, &mut acts, *from, y + size * 1.3);
+                    }
+                    y += size * 2.6;
+                } else {
+                    y += th + size * 0.3;
+                    if act[1] {
+                        active[*to].push(y);
+                    }
+                    let dir = x[*to] - x[*from];
+                    let (x0, x1) = (edge(&active, *from, dir), edge(&active, *to, -dir));
+                    if !msg.is_empty() {
+                        text(&mut mid, msg, pos2((x0 + x1) / 2.0, y - th / 2.0 - size * 0.25), small, Ink::Text, false, m);
+                    }
+                    let mut pts = vec![pos2(x0, y), pos2(x1, y)];
+                    tip(&mut front, &mut pts, false, tips[0], ink, size * 0.65);
+                    tip(&mut front, &mut pts, true, tips[1], ink, size * 0.65);
+                    mid.push(Item::Line { pts, ink, width: 1.3, dash: *dash });
+                    msgs.push(y);
+                    if act[0] {
+                        close_act(&mut active, &mut acts, *from, y);
+                    }
+                    y += size * 1.4;
+                }
+                if s.number {
+                    num += 1;
+                    let c = pos2(edge(&active, *from, x[*to] - x[*from] + 0.1), msgs[msgs.len() - 1]);
+                    front.push(shape(ellipse(c, size * 0.6, size * 0.6, 20), Ink::Accent, Ink::None, 0.0));
+                    text(&mut front, &num.to_string(), c, size * 0.75, Ink::Bg, true, m);
+                }
+            }
+            Ev::Note { side, a, b, text: t } => {
+                let ts = text_size(t, small, m) + vec2(2.0 * pad * 0.7, pad);
+                let r = match side {
+                    Side::Right => Rect::from_min_size(pos2(x[*a] + size * 0.8, y), ts),
+                    Side::Left => Rect::from_min_size(pos2(x[*a] - size * 0.8 - ts.x, y), ts),
+                    Side::Over => {
+                        let w = ts.x.max(x[*b] - x[*a] + size * 3.0);
+                        Rect::from_min_size(pos2((x[*a] + x[*b] - w) / 2.0, y), vec2(w, ts.y))
+                    }
+                };
+                front.push(shape(rounded(r, 0.0), Ink::Note, Ink::Dim, 1.0));
+                text(&mut front, t, r.center(), small, Ink::Text, false, m);
+                y += ts.y + size * 0.8;
+            }
+            Ev::Act(a, true) => active[*a].push(y - size * 0.6),
+            Ev::Act(a, false) => close_act(&mut active, &mut acts, *a, y - size * 0.6),
+            Ev::Open(kind, label, color) => {
+                frames.push(Frame { kind: kind.clone(), label: label.clone(), top: y, color: *color, elses: vec![], cols: (usize::MAX, 0) });
+                y += if kind == "rect" { size * 0.6 } else { text_size("X", small, m).y + size * 1.2 };
+            }
+            Ev::Else(label) => {
+                if let Some(f) = frames.last_mut() {
+                    f.elses.push((y, label.clone()));
+                }
+                y += text_size("X", small, m).y + size * 1.0;
+            }
+            Ev::Close => {
+                let Some(f) = frames.pop() else { continue };
+                y += size * 0.3;
+                let (lo, hi) = if f.cols.0 > f.cols.1 { (0, n - 1) } else { f.cols };
+                if let Some(p) = frames.last_mut() {
+                    p.cols = (p.cols.0.min(lo), p.cols.1.max(hi));
+                }
+                let margin = size * (2.6 - 0.35 * frames.len().min(5) as f32);
+                let r = Rect::from_min_max(pos2(x[lo] - heads[lo].x.min(size * 8.0) / 2.0 - margin + size * 2.0, f.top), pos2(x[hi] + heads[hi].x.min(size * 8.0) / 2.0 + margin - size * 2.0, y));
+                if f.kind == "rect" {
+                    back.insert(0, shape(rounded(r, 0.0), f.color.map_or(Ink::Cluster, Ink::Rgb), Ink::None, 0.0));
+                } else {
+                    let mut outline = rounded(r, 0.0);
+                    outline.push(outline[0]);
+                    back.push(Item::Line { pts: outline, ink: Ink::Dim, width: 1.0, dash: false });
+                    let kw = m(&f.kind, small).x + size;
+                    let th = text_size("X", small, m).y + 4.0;
+                    let tab = vec![r.left_top(), pos2(r.left() + kw + 6.0, r.top()), pos2(r.left() + kw + 6.0, r.top() + th - 5.0), pos2(r.left() + kw, r.top() + th), pos2(r.left(), r.top() + th)];
+                    front.push(shape(tab, Ink::Cluster, Ink::Dim, 1.0));
+                    front.push(Item::Text { pos: pos2(r.left() + size * 0.5, r.top() + th / 2.0), text: f.kind.clone(), size: small, ink: Ink::Text, bold: true, align: Align2::LEFT_CENTER, w: kw - size });
+                    if !f.label.is_empty() {
+                        text(&mut front, &format!("[{}]", f.label), pos2((r.left() + kw + r.right()) / 2.0, r.top() + th / 2.0), small, Ink::Text, true, m);
+                    }
+                    for (ey, label) in &f.elses {
+                        back.push(Item::Line { pts: vec![pos2(r.left(), *ey), pos2(r.right(), *ey)], ink: Ink::Dim, width: 1.0, dash: true });
+                        if !label.is_empty() {
+                            text(&mut front, &format!("[{label}]"), pos2(r.center().x, ey + th / 2.0 + 2.0), small, Ink::Text, true, m);
+                        }
+                    }
+                }
+                y += size * 0.8;
+            }
+        }
+    }
+    for a in 0..n {
+        while !active[a].is_empty() {
+            close_act(&mut active, &mut acts, a, y);
+        }
+    }
+    let mut items = back;
+    for (a, actor) in s.actors.iter().enumerate() {
+        items.push(Item::Line { pts: vec![pos2(x[a], head_h), pos2(x[a], y)], ink: Ink::Dim, width: 1.0, dash: true });
+        for top in [0.0, y] {
+            if actor.2 {
+                let (c, r) = (pos2(x[a], top + size * 0.5), size * 0.45);
+                items.push(shape(ellipse(c, r, r, 20), Ink::Node, Ink::Accent, 1.3));
+                for seg in [[c + vec2(0.0, r), c + vec2(0.0, r + size * 0.9)], [c + vec2(-size * 0.6, r + size * 0.4), c + vec2(size * 0.6, r + size * 0.4)], [c + vec2(0.0, r + size * 0.9), c + vec2(-size * 0.5, r + size * 1.6)], [c + vec2(0.0, r + size * 0.9), c + vec2(size * 0.5, r + size * 1.6)]] {
+                    items.push(Item::Line { pts: seg.to_vec(), ink: Ink::Accent, width: 1.3, dash: false });
+                }
+                text(&mut items, &actor.1, pos2(x[a], top + head_h - heads[a].y / 2.0), size, Ink::Text, false, m);
+            } else {
+                let r = Rect::from_center_size(pos2(x[a], top + head_h - heads[a].y / 2.0), heads[a]);
+                items.push(shape(rounded(r, 3.0), Ink::Node, Ink::Accent, 1.3));
+                text(&mut items, &actor.1, r.center(), size, Ink::Text, false, m);
+            }
+        }
+    }
+    for (_, r) in &acts {
+        items.push(shape(rounded(*r, 0.0), Ink::Node, Ink::Accent, 1.0));
+    }
+    items.extend(mid);
+    items.extend(front);
+    (items, msgs, acts)
 }
 
 fn paint(p: &Painter, theme: &Theme, scene: &Scene, origin: Pos2, k: f32) {
