@@ -72,6 +72,7 @@ pub struct Halo {
     pub updated: Option<String>,
     pub debug: crate::debug::Debug,
     pub testing: crate::testing::Testing,
+    pub(crate) database: crate::database::Database,
     pub docker: crate::docker::Docker,
     pub(crate) dragging: Option<crate::workbench::View>,
     pub(crate) seen_panel: (crate::terminal::PanelTab, bool),
@@ -233,6 +234,7 @@ impl Halo {
             updated: None,
             debug: Default::default(),
             testing: Default::default(),
+            database: Default::default(),
             docker: Default::default(),
             dragging: None,
             seen_panel: (crate::terminal::PanelTab::Terminal, false),
@@ -577,6 +579,8 @@ impl Halo {
             }
             NewSearchEditor | OpenSearchEditor => self.editors.open_search(self.find.editor_query(cmd == OpenSearchEditor), cmd == NewSearchEditor, ctx),
             ShowTesting => self.reveal(View::Testing),
+            ShowDatabase => self.reveal(View::Database),
+            Database(_) | DatabaseAt(..) => self.database_exec(&cmd, ctx),
             ShowDocker => self.reveal(View::Docker),
             Docker(_) | DockerOn(..) => self.docker_exec(cmd, ctx),
             RunAllTests | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
@@ -1374,6 +1378,7 @@ impl Halo {
         self.floating(&ctx);
         self.debug_frame(&ctx, window.top() + 44.0);
         self.testing_frame(&ctx);
+        self.database_frame(&ctx);
         self.docker_frame(&ctx);
         self.dialogs(&ctx);
         if std::mem::take(&mut self.editors.escaped) && !overlay && self.showing(View::Explorer)

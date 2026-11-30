@@ -12,6 +12,7 @@ mod command;
 mod commit_ai;
 mod crash;
 mod dap;
+mod database;
 mod debug;
 mod docker;
 mod editor;

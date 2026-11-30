@@ -13,6 +13,7 @@ pub enum View {
     SourceControl,
     RunAndDebug,
     Testing,
+    Database,
     Outline,
     Timeline,
     Docker,
@@ -57,8 +58,8 @@ pub enum Activity {
 
 use View::*;
 
-pub const ALL: [View; 15] = [Explorer, Search, SourceControl, RunAndDebug, Testing, Outline, Timeline, Docker, Ai, Problems, Output, DebugConsole, Terminal, Ports, TestResults];
-pub const MOVABLE: [View; 13] = [Explorer, SourceControl, RunAndDebug, Testing, Outline, Timeline, Docker, Ai, Problems, Output, DebugConsole, TestResults, Terminal];
+pub const ALL: [View; 16] = [Explorer, Search, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Ai, Problems, Output, DebugConsole, Terminal, Ports, TestResults];
+pub const MOVABLE: [View; 14] = [Explorer, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Ai, Problems, Output, DebugConsole, TestResults, Terminal];
 pub const PLACES: [Place; 3] = [Place::Primary, Place::Secondary, Place::Panel];
 pub const ACTIVITY: f32 = 46.0;
 pub const STRIP: f32 = 34.0;
@@ -76,6 +77,7 @@ impl View {
             SourceControl => "Source Control",
             RunAndDebug => "Run and Debug",
             Testing => "Testing",
+            Database => "Database",
             Outline => "Outline",
             Timeline => "Timeline",
             Docker => "Docker",
@@ -96,6 +98,7 @@ impl View {
             SourceControl => icons::GIT_BRANCH,
             RunAndDebug => icons::BUG,
             Testing => icons::FLASK,
+            Database => icons::DATABASE,
             Outline => icons::LIST_BULLETS,
             Timeline => icons::CLOCK_COUNTER_CLOCKWISE,
             Docker => icons::SHIPPING_CONTAINER,
@@ -791,6 +794,7 @@ impl Halo {
                 SourceControl => self.scm.ui(ui, &self.theme, &mut self.git, &mut self.cmds),
                 RunAndDebug => self.debug_view(ui),
                 Testing => self.testing_view(ui),
+                Database => self.database_view(ui),
                 Outline => self.outline_view(ui),
                 Timeline => self.timeline.ui(ui, &self.theme, active.as_deref(), &mut self.session.timeline, &mut self.cmds),
                 Docker => self.docker_view(ui),
@@ -1233,7 +1237,7 @@ mod tests {
     fn views_move_reset_and_round_trip() {
         let mut w = Workbench::default();
         assert_eq!(w.views(Place::Secondary), [Ai]);
-        assert_eq!(w.tops(Place::Primary), [Explorer, Search, SourceControl, RunAndDebug, Testing, Docker]);
+        assert_eq!(w.tops(Place::Primary), [Explorer, Search, SourceControl, RunAndDebug, Testing, Database, Docker]);
         assert_eq!(w.shown(Place::Panel), Some(Terminal));
         assert_eq!(w.tops(Place::Panel), [Problems, Output, DebugConsole, Terminal, Ports, TestResults]);
         assert!(!w.move_view(Search, Place::Panel) && !w.move_view(Ports, Place::Primary) && !w.move_view(Ai, Place::Secondary));
@@ -1242,7 +1246,7 @@ mod tests {
         assert_eq!(w.activate(Terminal), Place::Primary);
         assert_eq!(w.shown(Place::Primary), Some(Terminal));
         assert!(w.move_view(Explorer, Place::Panel));
-        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Timeline, Docker, Terminal]);
+        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Database, Timeline, Docker, Terminal]);
         assert_eq!(w.activate(Timeline), Place::Primary);
         assert_eq!(w.shown(Place::Primary), Some(Timeline));
         assert!(w.move_view(Explorer, Place::Primary));
@@ -1256,7 +1260,7 @@ mod tests {
         let back: Workbench = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
         assert_eq!(back, w);
         assert!(w.detach(Explorer) && w.detach(Terminal) && !w.detach(Terminal));
-        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Outline, Timeline, Docker]);
+        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker]);
         assert!(!w.tops(Place::Panel).contains(&Terminal) && w.shown(Place::Panel) != Some(Terminal));
         w.detached[0].1 = Some([10.0, 20.0, 300.0, 400.0]);
         let back: Workbench = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
