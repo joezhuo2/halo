@@ -39,6 +39,7 @@ pub struct Halo {
     pub scm: Scm,
     pub(crate) timeline: Timeline,
     pub compare: crate::history::Compare,
+    pub(crate) github: crate::github::GitHub,
     pub accounts: Accounts,
     pub editors: Editors,
     pub bottom: BottomPanel,
@@ -197,6 +198,7 @@ impl Halo {
             scm: Scm::new(),
             timeline: Timeline::default(),
             compare: Default::default(),
+            github: Default::default(),
             accounts: Accounts::default(),
             editors: Editors::new(),
             bottom: BottomPanel::new(),
@@ -943,6 +945,7 @@ impl Halo {
                 self.after_save(ctx);
             }
             other if self.exec_compare(&other, ctx) => {}
+            other if self.exec_github(&other, ctx) => {}
             other if self.python_exec(&other, ctx) => {}
             other => {
                 let _ = match self.zone {
@@ -1253,6 +1256,7 @@ impl Halo {
             self.timeline.reload();
         }
         self.poll_compare(&ctx);
+        self.poll_github(&ctx);
         if self.startup.is_none() {
             self.poll_ipc(&ctx);
         }
