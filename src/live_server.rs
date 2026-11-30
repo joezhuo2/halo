@@ -87,7 +87,14 @@ fn accept_loop(listener: TcpListener, root: PathBuf, stop: Arc<AtomicBool>, clie
             Ok((stream, _)) => {
                 let (root, stop, clients) = (root.clone(), stop.clone(), clients.clone());
                 std::thread::spawn(move || {
-                    let _ = handle(stream, &root, &stop, &clients);
+                    let peer = stream.try_clone();
+                    let kept = handle(stream, &root, &stop, &clients).unwrap_or(false);
+                    if let (false, Ok(mut peer)) = (kept, peer) {
+                        // closing with unread input resets the connection before the client has read the reply
+                        let _ = peer.shutdown(Shutdown::Write);
+                        let _ = peer.set_read_timeout(Some(Duration::from_millis(200)));
+                        while matches!(peer.read(&mut [0; 512]), Ok(n) if n > 0) {}
+                    }
                 });
             }
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
@@ -95,7 +102,7 @@ fn accept_loop(listener: TcpListener, root: PathBuf, stop: Arc<AtomicBool>, clie
     }
 }
 
-fn handle(mut stream: TcpStream, root: &Path, stop: &AtomicBool, clients: &Mutex<Vec<TcpStream>>) -> io::Result<()> {
+fn handle(mut stream: TcpStream, root: &Path, stop: &AtomicBool, clients: &Mutex<Vec<TcpStream>>) -> io::Result<bool> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -116,7 +123,7 @@ fn handle(mut stream: TcpStream, root: &Path, stop: &AtomicBool, clients: &Mutex
     }
     let head = method == "HEAD";
     if method != "GET" && !head {
-        return respond(&mut stream, "405 Method Not Allowed", "text/plain; charset=utf-8", b"Method Not Allowed", head, "");
+        return respond(&mut stream, "405 Method Not Allowed", "text/plain; charset=utf-8", b"Method Not Allowed", head, "").map(|_| false);
     }
     let path = target.split(['?', '#']).next().unwrap_or("/");
     if path == EVENTS {
@@ -125,9 +132,9 @@ fn handle(mut stream: TcpStream, root: &Path, stop: &AtomicBool, clients: &Mutex
         if !stop.load(Relaxed) {
             clients.lock().unwrap().push(stream);
         }
-        return Ok(());
+        return Ok(true);
     }
-    match route(root, path) {
+    let sent = match route(root, path) {
         Reply::NotFound => respond(&mut stream, "404 Not Found", "text/html; charset=utf-8", b"<!doctype html><title>404 Not Found</title><h1>404 Not Found</h1>", head, ""),
         Reply::Redirect(to) => respond(&mut stream, "301 Moved Permanently", "text/plain; charset=utf-8", b"", head, &format!("Location: {to}\r\n")),
         Reply::Html(body) => respond(&mut stream, "200 OK", "text/html; charset=utf-8", &inject(body.as_bytes()), head, ""),
@@ -148,7 +155,8 @@ fn handle(mut stream: TcpStream, root: &Path, stop: &AtomicBool, clients: &Mutex
             }
             stream.flush()
         }
-    }
+    };
+    sent.map(|_| false)
 }
 
 fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8], head: bool, extra: &str) -> io::Result<()> {
