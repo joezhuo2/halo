@@ -213,6 +213,21 @@ impl Halo {
                                 Some(Pick::Eol(crlf)) => self.editors.set_eol(crlf),
                                 None => {}
                             }
+                            if let Some(count) = self.editors.word_count(ui.ctx()) {
+                                let text = match count.selected {
+                                    Some((words, _)) => format!("{words} of {} words", count.words),
+                                    None => format!("{} words", count.words),
+                                };
+                                let words = item(ui, &theme, &text, false, "Word count");
+                                egui::Popup::menu(&words).show(|ui| {
+                                    ui::menu_pad(ui);
+                                    let minutes = count.words.div_ceil(200).max(1);
+                                    ui.label(format!("{} words\n{} characters\n{minutes} min read", count.words, count.chars));
+                                    if let Some((words, chars)) = count.selected {
+                                        ui.label(format!("Selection: {words} words, {chars} characters"));
+                                    }
+                                });
+                            }
                             let mut position = format!("Ln {}, Col {}", status.line, status.column);
                             if status.cursors > 1 {
                                 position = format!("{} cursors", status.cursors);

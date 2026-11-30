@@ -22,6 +22,7 @@ mod prefs;
 mod load;
 mod http;
 mod markdown;
+mod markdown_edit;
 mod md_insert;
 mod md_links;
 mod merge;
@@ -322,6 +323,7 @@ pub struct Editors {
     closing: Option<(usize, usize)>,
     banner: Option<(String, Option<Instant>)>,
     last_input: f64,
+    words: markdown_edit::Words,
     drag: Option<TabDrag>,
     drop: Option<DropAt>,
     pub ai_open: bool,
@@ -707,6 +709,7 @@ impl Editors {
             closing: None,
             banner: None,
             last_input: 0.0,
+            words: Default::default(),
             drag: None,
             drop: None,
             ai_open: false,
@@ -1118,6 +1121,9 @@ impl Editors {
         let (trim, newline, final_newlines) = (ec.trim.unwrap_or(tidy.trim_trailing_whitespace), ec.final_newline.unwrap_or(tidy.insert_final_newline), tidy.trim_final_newlines);
         let mut none = vec![];
         let sels = self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id).map_or(&mut none, |tab| &mut tab.sels);
+        if tidy.markdown_toc_update_on_save && doc.hl.language == "Markdown" && !doc.buf.read_only {
+            markdown_edit::update_toc(&mut doc.buf, sels, &tidy.markdown_toc_levels);
+        }
         doc.buf.tidy(sels, trim, newline, final_newlines);
         match doc.buf.save() {
             Ok(bytes) => {
@@ -1257,6 +1263,13 @@ impl Editors {
             CloseEditor if self.groups[g].tabs[t].pinned => {}
             CloseEditor => self.request_close(g, t),
             MarkdownPreview | MarkdownPreviewSide => self.open_preview(*cmd == MarkdownPreviewSide),
+            _ if markdown_edit::COMMANDS.contains(cmd) => {
+                if let Some(doc) = self.docs.get_mut(&doc_id).filter(|d| d.content.is_text() && !d.buf.read_only && d.hl.language == "Markdown") {
+                    let tab = &mut self.groups[g].tabs[t];
+                    markdown_edit::exec(cmd, &mut doc.buf, &mut tab.sels, &settings.markdown_toc_levels);
+                    tab.reveal = tab.sels.last().map(|s| s.head);
+                }
+            }
             NextEditor | PrevEditor => {
                 let count = self.recent_order(g).len().max(1);
                 let at = self.switcher.filter(|open| open.0 == g).map_or(0, |open| open.1);
@@ -1611,6 +1624,13 @@ impl Editors {
             crlf: doc.buf.crlf,
             indent: doc.buf.indent,
         })
+    }
+
+    pub fn word_count(&mut self, ctx: &egui::Context) -> Option<markdown_edit::Count> {
+        let (g, t) = self.active_tab()?;
+        let tab = &self.groups[g].tabs[t];
+        let doc = self.docs.get(&tab.doc).filter(|d| d.content.is_text() && matches!(d.hl.language.as_str(), "Markdown" | "Plain Text"))?;
+        self.words.update(tab.doc, &doc.buf, &tab.sels, ctx.input(|i| i.time), ctx)
     }
 
     pub fn when_keys(&self, keys: &mut serde_json::Map<String, serde_json::Value>) {
@@ -2461,10 +2481,13 @@ impl Editors {
                     clipboard::copy(&ctx, buf, &tab.sels, hl, lang, theme, settings);
                     if matches!(event, Event::Copy) { continue; }
                 }
+                let md = hl.language == "Markdown" && !diffed && !buf.read_only;
                 let stepped = match event {
                     Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt => {
                         snippet::step(&mut tab.snippet, &mut tab.sels, !modifiers.shift) || (!modifiers.shift && emmet_expand(buf, tab, &unit, true))
+                            || (md && markdown_edit::tab(buf, &mut tab.sels, modifiers.shift, &unit, settings.markdown_list_continuation))
                     }
+                    Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if md && modifiers.is_none() && settings.markdown_list_continuation => markdown_edit::enter(buf, &mut tab.sels),
                     Event::Key { key: Key::Escape, pressed: true, .. } => tab.snippet.take().is_some() && false,
                     _ => false,
                 };
@@ -3070,6 +3093,16 @@ impl Editors {
                             if ui::menu_item_with(ui, cmd.label(), cmd.label(), true, &keys).clicked() {
                                 pending.push(cmd);
                                 ui.close();
+                            }
+                        }
+                        if hl.language == "Markdown" && !diffed && !buf_ref.read_only {
+                            ui.separator();
+                            for cmd in [MarkdownToggleBold, MarkdownToggleItalic, MarkdownFormatTable, MarkdownCreateToc, MarkdownUpdateToc] {
+                                let keys = command::shortcut_text(ui.ctx(), &cmd).unwrap_or_default();
+                                if ui::menu_item_with(ui, cmd.label(), cmd.label(), true, &keys).clicked() {
+                                    pending.push(cmd);
+                                    ui.close();
+                                }
                             }
                         }
                     });
@@ -4456,6 +4489,44 @@ end", "word ".repeat(100)))], &settings);
         editors.open(&dir.join("c.txt"));
         editors.finish_loads();
         assert_eq!(previews(&editors), vec![false, false, true]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn markdown_lists_continue_and_commands_edit_markdown_files() {
+        let ctx = egui::Context::default();
+        let settings = Settings { lsp: false, ..Settings::default() };
+        let dir = std::env::temp_dir().join(format!("halo-mdedit-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = |e: &Editors| e.docs.values().next().unwrap().buf.rope.to_string();
+        std::fs::write(dir.join("a.md"), "").unwrap();
+        let mut editors = Editors::new();
+        editors.open(&dir.join("a.md"));
+        editors.finish_loads();
+        frame_with(&ctx, &mut editors, vec![], &settings);
+        frame_with(&ctx, &mut editors, vec![], &settings);
+        frame_with(&ctx, &mut editors, vec![Event::Text("1. one".into())], &settings);
+        frame_with(&ctx, &mut editors, vec![key(Key::Enter, Default::default())], &settings);
+        frame_with(&ctx, &mut editors, vec![Event::Text("two".into())], &settings);
+        assert_eq!(text(&editors), "1. one\n2. two");
+        editors.exec(&Command::MarkdownToggleBold, &settings, &ctx);
+        assert_eq!(text(&editors), "1. one\n2. **two**");
+        editors.exec(&Command::SelectAll, &settings, &ctx);
+        frame_with(&ctx, &mut editors, vec![Event::Paste("|a|b|\n|-|-|\n|1|2|".into())], &settings);
+        editors.exec(&Command::FormatDocument, &settings, &ctx);
+        assert_eq!(text(&editors), "| a   | b   |\n| --- | --- |\n| 1   | 2   |");
+        for _ in 0..50 {
+            if editors.word_count(&ctx).is_some_and(|c| c.words == 15) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(editors.word_count(&ctx).map(|c| c.words), Some(15));
+        let off = Settings { markdown_list_continuation: false, ..settings.clone() };
+        editors.exec(&Command::SelectAll, &off, &ctx);
+        frame_with(&ctx, &mut editors, vec![Event::Paste("- a".into())], &off);
+        frame_with(&ctx, &mut editors, vec![key(Key::Enter, Default::default())], &off);
+        assert_eq!(text(&editors), "- a\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
