@@ -1352,7 +1352,12 @@ impl Editors {
         if *cmd == TriggerSuggest && !doc.lang.attached && path_suggest(&mut self.intel.suggest, &self.config, self.root.as_deref(), id, buf, sel.head, None) {
             return true;
         }
+        let md_tables = matches!(cmd, FormatDocument | FormatSelection) && doc.hl.language == "Markdown" && !buf.read_only;
         let Some(path) = buf.path.clone().filter(|_| doc.lang.attached) else {
+            if md_tables {
+                self.format_md_tables(g, t, *cmd == FormatSelection);
+                return true;
+            }
             self.banner = notice("No language server is running for this file. Servers are listed under Languages in Settings.".into());
             return true;
         };
@@ -1416,9 +1421,17 @@ impl Editors {
         };
         match self.lsp.request(&path, method, params) {
             Some(request) => self.intel.wants.push((request, want)),
+            None if md_tables => self.format_md_tables(g, t, *cmd == FormatSelection),
             None => self.banner = notice(format!("The language server does not support {}.", cmd.label())),
         }
         true
+    }
+
+    fn format_md_tables(&mut self, g: usize, t: usize, selection: bool) {
+        let tab = &mut self.groups[g].tabs[t];
+        let Some(doc) = self.docs.get_mut(&tab.doc) else { return };
+        let within = tab.sels.first().filter(|s| selection && !s.is_empty()).map(|s| (s.start(), s.end()));
+        super::markdown_edit::format_tables(&mut doc.buf, &mut tab.sels, within);
     }
 
     #[allow(clippy::too_many_arguments)]

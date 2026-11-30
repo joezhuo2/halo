@@ -1055,6 +1055,7 @@ impl Halo {
             ("isLinux", cfg!(target_os = "linux").into()),
             ("isMac", cfg!(target_os = "macos").into()),
             ("config.terminal.integrated.sendKeybindingsToShell", self.settings.send_keybindings_to_shell.into()),
+            ("config.halo.markdown.formatKeys", self.settings.markdown_format_keys.into()),
         ]
         .into_iter()
         .map(|(k, v): (&str, serde_json::Value)| (k.to_owned(), v))
