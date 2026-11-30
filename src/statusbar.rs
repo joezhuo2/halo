@@ -94,6 +94,23 @@ impl Halo {
                         if item(ui, &theme, &label, self.git.busy(), tip).clicked() {
                             self.cmds.push(Command::GitSync);
                         }
+                        if let Some((state, tip)) = self.github.status() {
+                            use crate::github::Combined;
+                            let spin = state == Combined::Running && ui.input(|i| i.viewport().focused.unwrap_or(true));
+                            let label = match state {
+                                _ if spin => "    ",
+                                Combined::Running => icons::CIRCLE_NOTCH,
+                                Combined::Failure => icons::X_CIRCLE,
+                                _ => icons::CHECK_CIRCLE,
+                            };
+                            let resp = item(ui, &theme, label, state == Combined::Failure, &tip);
+                            if spin {
+                                ui::spinner(ui, resp.rect.center(), 5.0, theme.text_dim);
+                            }
+                            if resp.clicked() {
+                                self.cmds.push(Command::ShowChecks);
+                            }
+                        }
                     }
 
                     if let Some((label, tip, diff)) = self.editors.blame_item(ui.ctx()) {

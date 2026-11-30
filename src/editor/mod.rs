@@ -2242,6 +2242,15 @@ impl Editors {
                             action = Some(TabAction::ReopenText(t));
                             ui.close();
                         }
+                        if let Some(at) = self.docs.get(&tab.doc).and_then(|d| d.buf.path.clone()) {
+                            ui.separator();
+                            for cmd in [Command::CopyPermalink(Some(at.clone())), Command::CopyFileLink(Some(at.clone())), Command::OpenFileOnGitHub(Some(at))] {
+                                if ui::menu_item(ui, cmd.label()).clicked() {
+                                    pending.push(cmd);
+                                    ui.close();
+                                }
+                            }
+                        }
                         ui.separator();
                         let moves = [Command::MoveEditorToNewWindow, Command::CopyEditorToNewWindow, Command::MoveEditorToMainWindow];
                         for cmd in moves.into_iter().take(if floating { 3 } else { 2 }) {

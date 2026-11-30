@@ -980,6 +980,16 @@ impl Explorer {
             *action = Some(Action::Compare(Command::FindInFolder(Some(dir.clone()))));
             ui.close();
         }
+        if let Some(path) = path {
+            ui.separator();
+            let at = Some(path.to_path_buf());
+            for cmd in [Command::CopyPermalink(at.clone()), Command::CopyFileLink(at.clone()), Command::OpenFileOnGitHub(at)] {
+                if ui::menu_item(ui, cmd.label()).clicked() {
+                    *action = Some(Action::Compare(cmd));
+                    ui.close();
+                }
+            }
+        }
         if let Some(root) = path.filter(|p| self.is_root(p)) {
             ui.separator();
             if self.clipboard.is_some() && ui::menu_item(ui, "Paste").clicked() {

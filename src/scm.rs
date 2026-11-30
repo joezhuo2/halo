@@ -377,7 +377,8 @@ fn pull_requests(ui: &mut Ui, theme: &Theme, git: &Git, busy: bool, action: &mut
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
         ui::row_bg(ui, theme, rect, resp.id, resp.hovered(), false);
         ui::item(ui, &resp, ui::Role::ListItem, &format!("#{} {}", pr.number, pr.title), false);
-        let painter = ui.painter().with_clip_rect(rect.with_max_x(rect.right() - 28.0));
+        let checks = pr.status_check_rollup.as_deref().and_then(crate::github::rollup);
+        let painter = ui.painter().with_clip_rect(rect.with_max_x(rect.right() - if checks.is_some() { 46.0 } else { 28.0 }));
         let (x, y) = (rect.left() + 14.0, rect.center().y);
         let font = FontId::proportional(13.0);
         let number = painter.text(pos2(x, y), Align2::LEFT_CENTER, format!("#{}", pr.number), font.clone(), theme.accent);
@@ -389,7 +390,17 @@ fn pull_requests(ui: &mut Ui, theme: &Theme, git: &Git, busy: bool, action: &mut
             "MERGEABLE" => (icons::CHECK, theme.added, "can be merged"),
             _ => ("", theme.text_dim, "merge state not known yet"),
         };
-        ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, font, color);
+        ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, font.clone(), color);
+        let checks = checks.map_or(String::new(), |(state, summary)| {
+            use crate::github::Combined;
+            let (icon, color) = match state {
+                Combined::Failure => (icons::X_CIRCLE, theme.deleted),
+                Combined::Running => (icons::CIRCLE_NOTCH, theme.text_dim),
+                _ => (icons::CHECK_CIRCLE, theme.added),
+            };
+            ui.painter().text(pos2(rect.right() - 32.0, y), Align2::CENTER_CENTER, icon, font, color);
+            format!(", checks: {summary}")
+        });
         let review = match pr.review_decision.as_str() {
             "APPROVED" => "approved",
             "CHANGES_REQUESTED" => "changes requested",
@@ -397,7 +408,7 @@ fn pull_requests(ui: &mut Ui, theme: &Theme, git: &Git, busy: bool, action: &mut
             _ => "no review yet",
         };
         let draft = if pr.is_draft { ", draft" } else { "" };
-        let resp = resp.on_hover_text(format!("{}: {merge}, {review}{draft}", pr.head_ref_name));
+        let resp = resp.on_hover_text(format!("{}: {merge}, {review}{draft}{checks}", pr.head_ref_name));
         let number = pr.number.to_string();
         egui::Popup::menu(&resp).show(|ui| {
             ui::menu_pad(ui);

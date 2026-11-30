@@ -29,6 +29,12 @@ pub enum Command {
     OpenAllChanges,
     OpenProcessExplorer,
     OpenRemoteRepository,
+    CopyPermalink(Option<PathBuf>),
+    CopyFileLink(Option<PathBuf>),
+    OpenFileOnGitHub(Option<PathBuf>),
+    ShowChecks,
+    CheckItem(usize),
+    CheckRun(crate::github::CheckOp, usize, bool),
     OpenText(String, String, PathBuf),
     RestoreSnapshot(PathBuf, PathBuf),
     Save,
@@ -878,6 +884,7 @@ pub fn all() -> Vec<Command> {
         ShowTestOutput, RunAllTestsWithCoverage, ToggleCoverageDisplay, OpenWithLiveServer, StopLiveServer, NewTerminal, SplitTerminal, KillTerminal, ScrollToPrevMark, ScrollToNextMark, RunRecentLine,
         CopyLastCommandOutput, RenameTerminal, ChangeTerminalColor, NewTerminalInEditor, MoveTerminalToEditor, MoveTerminalToPanel, ClearRestoredHistory, OpenInTerminal(None), QuickOpenTerminal,
         GitSync, ToggleInlineBlame, ShowLineHistory, OpenLineChanges, OpenLineCommitOnRemote, OpenAllChanges, OpenRemoteRepository,
+        CopyPermalink(None), CopyFileLink(None), OpenFileOnGitHub(None), ShowChecks,
         StageHunk, RevertHunk, UnstageHunk, StageSelectedRanges, RevertSelectedRanges, UnstageSelectedRanges,
         MergeOpen, MergeAcceptIncoming, MergeAcceptCurrent, MergeAcceptBoth, MergeAcceptAllIncoming, MergeAcceptAllCurrent,
         MergeNextConflict, MergePrevConflict, MergeToggleBase, MergeComplete, PickPullRequestReview, AddReviewComment,
@@ -1069,6 +1076,10 @@ impl Command {
             Self::RevealActiveFile => return "workbench.files.action.showActiveFileInExplorer".into(),
             Self::FindInFolder(_) => return "filesExplorer.findInFolder".into(),
             Self::OpenInTerminal(_) => return "openInIntegratedTerminal".into(),
+            Self::CopyPermalink(_) => return "issue.copyGithubPermalink".into(),
+            Self::CopyFileLink(_) => return "issue.copyGithubHeadLink".into(),
+            Self::OpenFileOnGitHub(_) => return "issue.openGithubPermalink".into(),
+            Self::ShowChecks => return "github.showChecks".into(),
             Self::ShowAllEditors => return "workbench.action.showAllEditorsByMostRecentlyUsed".into(),
             Self::QuickOpenView => return "workbench.action.openView".into(),
             Self::QuickOpenTerminal => return "workbench.action.quickOpenTerm".into(),
@@ -1140,6 +1151,7 @@ impl Command {
             CompareFile | CompareClipboard | CompareSaved | SelectForCompare | CompareWithSelected | SelectComparePath(_) | ComparePath(_)
             | CompareFolders | CompareFoldersAgain | NewScratch | NewScratchAs(_) | OpenScratch => "File",
             OpenDiff(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
+            | CopyPermalink(_) | CopyFileLink(_) | OpenFileOnGitHub(_) | ShowChecks | CheckItem(_) | CheckRun(..)
             | UnstageHunk | StageSelectedRanges | RevertSelectedRanges | UnstageSelectedRanges | MergeOpen | OpenMerge(_)
             | MergeAcceptIncoming | MergeAcceptCurrent | MergeAcceptBoth | MergeAcceptAllIncoming | MergeAcceptAllCurrent
             | MergeNextConflict | MergePrevConflict | MergeToggleBase | MergeComplete | ReviewPullRequest(_) | PickPullRequestReview
@@ -1173,6 +1185,12 @@ impl Command {
             OpenAllChanges => "Git: Open All Changes",
             OpenProcessExplorer => "Developer: Open Process Explorer",
             OpenRemoteRepository => "GitHub: Open Repository Without Cloning...",
+            CopyPermalink(_) => "GitHub: Copy Permalink",
+            CopyFileLink(_) => "GitHub: Copy Link to File",
+            OpenFileOnGitHub(_) => "GitHub: Open File on GitHub",
+            ShowChecks => "GitHub: Show Checks",
+            CheckItem(_) => "GitHub: Check Actions",
+            CheckRun(op, ..) => op.label(),
             OpenText(..) => "Open Text",
             OpenLineCommitOnRemote => "Git: Open Current Line's Commit on Remote",
             RestoreSnapshot(..) => "Restore Contents",

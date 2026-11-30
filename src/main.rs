@@ -18,6 +18,7 @@ mod explorer;
 mod explorer_ops;
 mod find;
 mod git;
+mod github;
 mod glob;
 mod history;
 mod http_client;
