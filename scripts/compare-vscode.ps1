@@ -1,6 +1,8 @@
 param(
     [string]$Halo = "target\release\halo-ide.exe",
     [string]$Code = "",
+    [string]$Zed = "$env:LOCALAPPDATA\Programs\Zed\Zed.exe",
+    [switch]$SkipVSCode,
     [int]$Runs = 5,
     [int]$IdleSeconds = 20
 )
@@ -87,7 +89,7 @@ if (-not $Code) {
     $Code = if ($cli) { Join-Path (Split-Path (Split-Path $cli)) "Code.exe" } else { "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" }
 }
 if (-not (Test-Path $Halo)) { throw "No Halo build at $Halo. Run cargo build --release from the repository root, or pass -Halo with the path to halo-ide.exe." }
-if (-not (Test-Path $Code)) { throw "No VS Code at $Code. Pass -Code with the path to Code.exe." }
+if (-not $SkipVSCode -and -not (Test-Path $Code)) { throw "No VS Code at $Code. Pass -Code with the path to Code.exe." }
 $halo = (Resolve-Path $Halo).Path
 $folder = Join-Path $env:TEMP "editor-compare"
 New-Item -ItemType Directory -Force (Join-Path $folder "docs") | Out-Null
@@ -103,12 +105,16 @@ $backup = "$env:TEMP\halo-session-backup.json"
 if (Test-Path $saved) { Move-Item $saved $backup -Force }
 try {
     $results = @(
-        Bench "VS Code" $Code $vscode
-        Bench "VS Code, no extensions" $Code "$vscode --disable-extensions"
+        if (-not $SkipVSCode) {
+            Bench "VS Code" $Code $vscode
+            Bench "VS Code, no extensions" $Code "$vscode --disable-extensions"
+        }
+        if (Test-Path $Zed) { Bench "Zed" $Zed "`"$folder`"" } else { Write-Host "No Zed at $Zed, skipping it (pass -Zed with the path to Zed.exe)" }
         Bench "Halo" $halo "`"$folder`"" @{ HALO_COMMANDS = "none" }
     )
 } finally {
     if (Test-Path $backup) { Move-Item $backup $saved -Force } else { Remove-Item $saved -ErrorAction SilentlyContinue }
 }
 $results | Format-Table -AutoSize
-"VS Code $((Get-Item $Code).VersionInfo.ProductVersion), $(@(Get-ChildItem "$env:USERPROFILE\.vscode\extensions" -Directory -ErrorAction SilentlyContinue).Count) extensions installed"
+if (-not $SkipVSCode) { "VS Code $((Get-Item $Code).VersionInfo.ProductVersion), $(@(Get-ChildItem "$env:USERPROFILE\.vscode\extensions" -Directory -ErrorAction SilentlyContinue).Count) extensions installed" }
+if (Test-Path $Zed) { "Zed $((Get-Item $Zed).VersionInfo.ProductVersion)" }

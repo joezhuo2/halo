@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="#download">Download</a> •
+  <a href="#issues-and-feedback">Issues</a> •
   <a href="#features">Features</a> •
   <a href="#settings-and-keybinds">Keybinds</a> •
   <a href="#screenshots">Screenshots</a> •
@@ -75,6 +76,16 @@ into them. `SHA256SUMS.txt` on each release lists the checksum of every file.
 Halo needs `git` on `PATH` for source control, the `gh`, `claude` and `codex`
 CLIs for pull requests and the AI panel, and a language server for each
 language you want diagnostics and completion in. Each is optional.
+
+## Issues and feedback
+
+Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If yours is already there, a thumbs-up on it helps decide what gets fixed first.
+
+- **Bugs:** open a [bug report](https://github.com/joezhuo2/halo/issues/new?template=bug_report.yml) with the Halo version (Help > About Halo, or `halo --version`), your operating system, and the steps that make it happen. A screenshot or a short recording helps with anything on screen.
+- **Crashes:** Halo saves a crash log and offers to open it the next time it starts. Attach it to the bug report. The logs are in `%APPDATA%\halo\crashes` on Windows, `~/.config/halo/crashes` on Linux and `~/Library/Application Support/halo/crashes` on macOS.
+- **Feature requests:** open a [feature request](https://github.com/joezhuo2/halo/issues/new?template=feature_request.yml) that says what you are trying to do, and how VS Code or another editor handles it, if one does.
+- **Security problems:** report them privately through a [security advisory](https://github.com/joezhuo2/halo/security/advisories/new), not a public issue. [SECURITY.md](SECURITY.md) has the details.
+- **Fixes and features of your own:** see [Contributing](#contributing).
 
 ## Features
 
@@ -973,6 +984,21 @@ To repeat it, build with `cargo build --release` and run from the repository roo
 
 ```powershell
 .\scripts\compare-vscode.ps1 -Runs 5
+```
+
+#### Compared with Zed
+
+Halo and Zed, another native editor written in Rust, come out close. Halo used about 12% less private working set (114.2 MB against 129.8 MB), the startup gap is within run-to-run noise, and Zed committed less private memory (169.6 MB against 197.6 MB). Measured the same way as the VS Code table, in a separate session, Zed 1.31.0 against the installed Halo v0.2.8 release:
+
+| Editor | Window on screen | Private working set | Working set | Private bytes | Processes |
+| --- | --- | --- | --- | --- | --- |
+| Zed 1.31.0 | 405 ms | 129.8 MB | 236.8 MB | 169.6 MB | 2 |
+| Halo v0.2.8 | 390 ms | 114.2 MB | 202.5 MB | 197.6 MB | 3 |
+
+The same script measures Zed when it is installed in its default location (`-Zed` points it at another `Zed.exe`), and `-SkipVSCode` leaves VS Code out:
+
+```powershell
+.\scripts\compare-vscode.ps1 -Runs 5 -SkipVSCode
 ```
 
 ## Contributing
