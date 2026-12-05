@@ -2147,6 +2147,58 @@ mod tests {
     }
 
     #[test]
+    fn typed_text_reaches_the_server_at_once_and_published_diagnostics_show_without_input() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use std::time::{Duration, Instant};
+        let ctx = egui::Context::default();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        ctx.set_request_repaint_callback(move |info| {
+            if info.delay.is_zero() {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let mut settings = Settings { cursor_blinking: "solid".into(), ..Settings::default() };
+        settings.servers.insert("fakelang".into(), "fake-ls".into());
+        let path = std::env::temp_dir().join(format!("halo-diag-test-{}.fakelang", std::process::id()));
+        std::fs::write(&path, "int x;\n").unwrap();
+        let mut editors = Editors::new();
+        run(&ctx, &mut editors, &settings, vec![], 1.0);
+        let (seen, go) = editors.lsp.fake("fake-ls", false, &ctx);
+        editors.open(&path);
+        editors.finish_loads();
+        run(&ctx, &mut editors, &settings, vec![], 1.0);
+        run(&ctx, &mut editors, &settings, vec![], 1.0);
+        let next = |method: &str| loop {
+            let (at, message) = seen.recv_timeout(Duration::from_secs(5)).expect(method);
+            if message["method"] == method {
+                break at;
+            }
+        };
+        next("textDocument/didOpen");
+        let typed = Instant::now();
+        run(&ctx, &mut editors, &settings, vec![Event::Text("bad ".into())], 1.1);
+        assert!(next("textDocument/didChange").duration_since(typed) < Duration::from_millis(150));
+        let mut t = 1.2;
+        while t < 60.0 && (t == 1.2 || ctx.has_requested_repaint()) {
+            run(&ctx, &mut editors, &settings, vec![], t);
+            t += 1.0;
+        }
+        assert!(!ctx.has_requested_repaint() && editors.lsp.diagnostics(&path).is_empty());
+        let before = asked.load(Ordering::SeqCst);
+        go.send(()).unwrap();
+        let waited = Instant::now();
+        while asked.load(Ordering::SeqCst) == before {
+            assert!(waited.elapsed() < Duration::from_secs(5), "the published diagnostics did not ask for a repaint");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        run(&ctx, &mut editors, &settings, vec![], t);
+        assert_eq!(editors.lsp.diagnostics(&path).len(), 1);
+        drop(editors);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn suggestion_list_shows_the_configured_number_of_rows() {
         let ctx = egui::Context::default();
         let mut settings = Settings::default();

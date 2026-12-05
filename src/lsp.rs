@@ -3,7 +3,7 @@ use crate::ui::icons;
 use eframe::egui;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -32,6 +32,7 @@ pub struct FileProblems {
     pub path: PathBuf,
     server: String,
     pub items: Vec<Diagnostic>,
+    own: [Vec<Diagnostic>; 2],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -848,6 +849,34 @@ impl Drop for Server {
     }
 }
 
+fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 'static, ctx: &egui::Context, distro: Option<String>) -> (Sender<String>, Receiver<Value>, Sender<Value>) {
+    let (tx, out_rx) = channel::<String>();
+    let (in_tx, rx) = channel::<Value>();
+    std::thread::spawn(move || {
+        for text in out_rx {
+            if stdin.write_all(text.as_bytes()).and_then(|_| stdin.flush()).is_err() {
+                break;
+            }
+        }
+    });
+    let (messages, repaint) = (in_tx.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        while let Some(mut message) = read_message(&mut reader) {
+            if let Some(distro) = &distro {
+                map_strings(&mut message, &|text| from_wsl(distro, text));
+            }
+            if messages.send(message).is_err() {
+                return;
+            }
+            repaint.request_repaint();
+        }
+        let _ = messages.send(json!({"method": "$/exit"}));
+        repaint.request_repaint();
+    });
+    (tx, rx, in_tx)
+}
+
 fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, String> {
     let mut parts = command.split_whitespace();
     let name = parts.next().ok_or("the command is empty")?;
@@ -874,34 +903,11 @@ fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, Stri
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let (mut stdin, stdout, stderr) = match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+    let (stdin, stdout, stderr) = match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
         (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
         _ => return Err("its pipes could not be opened".into()),
     };
-    let (tx, out_rx) = channel::<String>();
-    let (in_tx, rx) = channel::<Value>();
-    std::thread::spawn(move || {
-        for text in out_rx {
-            if stdin.write_all(text.as_bytes()).and_then(|_| stdin.flush()).is_err() {
-                break;
-            }
-        }
-    });
-    let (messages, repaint, distro) = (in_tx.clone(), ctx.clone(), wsl.clone());
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        while let Some(mut message) = read_message(&mut reader) {
-            if let Some(distro) = &distro {
-                map_strings(&mut message, &|text| from_wsl(distro, text));
-            }
-            if messages.send(message).is_err() {
-                return;
-            }
-            repaint.request_repaint();
-        }
-        let _ = messages.send(json!({"method": "$/exit"}));
-        repaint.request_repaint();
-    });
+    let (tx, rx, in_tx) = connect(stdin, stdout, ctx, wsl.clone());
     std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             if in_tx.send(json!({"method": "$/stderr", "params": line})).is_err() {
@@ -935,6 +941,7 @@ pub struct Lsp {
     failed: HashSet<String>,
     next_id: u64,
     replies: HashMap<u64, Option<Value>>,
+    pulls: HashMap<u64, PathBuf>,
     problems: BTreeMap<String, FileProblems>,
     pub edits: Vec<Value>,
     python: Option<String>,
@@ -968,6 +975,7 @@ impl Lsp {
         self.failed.clear();
         self.problems.clear();
         self.replies.clear();
+        self.pulls.clear();
         self.epoch += 1;
     }
 
@@ -1029,6 +1037,7 @@ impl Lsp {
         server.open.insert(key(path), (target.clone(), 1));
         let document = json!({"uri": target, "languageId": language_id(path), "version": 1, "text": text()});
         server.notify("textDocument/didOpen", json!({"textDocument": document}));
+        self.pull(index, path);
         true
     }
 
@@ -1039,6 +1048,43 @@ impl Lsp {
         entry.1 += 1;
         let document = json!({"uri": entry.0, "version": entry.1});
         server.notify("textDocument/didChange", json!({"textDocument": document, "contentChanges": [{"text": text}]}));
+        self.pull(index, path);
+    }
+
+    fn pull(&mut self, index: usize, path: &Path) {
+        let server = &mut self.servers[index];
+        if !server.ready || matches!(server.caps["diagnosticProvider"], Value::Null | Value::Bool(false)) {
+            return;
+        }
+        let Some((target, _)) = server.open.get(&key(path)) else { return };
+        self.next_id += 1;
+        server.write(&json!({"jsonrpc": "2.0", "id": self.next_id, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": target}}}));
+        self.pulls.insert(self.next_id, path.to_path_buf());
+    }
+
+    fn pull_all(&mut self, index: usize) {
+        let open: Vec<PathBuf> = self.servers[index].open.values().filter_map(|(target, _)| path_of(target)).collect();
+        for path in open {
+            self.pull(index, &path);
+        }
+    }
+
+    fn store(&mut self, path: PathBuf, server: &str, pulled: bool, items: Vec<Diagnostic>) {
+        let at = key(&path);
+        if self.problems.get(&at).is_none_or(|p| p.server != server) {
+            if items.is_empty() {
+                return;
+            }
+            self.problems.insert(at.clone(), FileProblems { path, server: server.to_owned(), items: vec![], own: Default::default() });
+        }
+        let Some(entry) = self.problems.get_mut(&at) else { return };
+        entry.own[pulled as usize] = items;
+        entry.items = entry.own.concat();
+        entry.items.sort_by(|a, b| (a.start, a.end, &a.message).cmp(&(b.start, b.end, &b.message)));
+        entry.items.dedup_by(|a, b| (a.start, a.end, &a.message) == (b.start, b.end, &b.message));
+        if entry.items.is_empty() {
+            self.problems.remove(&at);
+        }
     }
 
     pub fn save(&mut self, path: &Path) {
@@ -1057,11 +1103,7 @@ impl Lsp {
     }
 
     pub fn publish(&mut self, path: PathBuf, server: &str, items: Vec<Diagnostic>) {
-        if !items.is_empty() {
-            self.problems.insert(key(&path), FileProblems { path, server: server.to_owned(), items });
-        } else if self.problems.get(&key(&path)).is_some_and(|p| p.server == server) {
-            self.problems.remove(&key(&path));
-        }
+        self.store(path, server, false, items);
     }
 
     pub fn request(&mut self, path: &Path, method: &str, params: Value) -> Option<u64> {
@@ -1167,7 +1209,7 @@ impl Lsp {
         if delta == 0 {
             return;
         }
-        for item in self.problems.get_mut(&key(path)).into_iter().flat_map(|p| &mut p.items) {
+        for item in self.problems.get_mut(&key(path)).into_iter().flat_map(|p| p.items.iter_mut().chain(p.own.iter_mut().flatten())) {
             item.start.0 = shift(item.start.0, edited, delta).unwrap_or(edited);
             item.end.0 = shift(item.end.0, edited, delta).unwrap_or(edited).max(item.start.0);
         }
@@ -1195,6 +1237,40 @@ impl Lsp {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn fake(&mut self, command: &str, pull: bool, ctx: &egui::Context) -> (Receiver<(std::time::Instant, Value)>, Sender<()>) {
+        let (client_reads, mut server_writes) = std::io::pipe().unwrap();
+        let (server_reads, client_writes) = std::io::pipe().unwrap();
+        let (tx, rx, _) = connect(client_writes, client_reads, ctx, None);
+        let ((seen_tx, seen), (go, go_rx)) = (channel(), channel::<()>());
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(server_reads);
+            let mut text = String::new();
+            while let Some(message) = read_message(&mut reader) {
+                let (method, id, uri) = (message["method"].clone(), message["id"].clone(), message["params"]["textDocument"]["uri"].clone());
+                if let Some(changed) = message["params"]["contentChanges"][0]["text"].as_str() {
+                    text = changed.to_owned();
+                }
+                let bad = text.contains("bad");
+                let push = !pull && bad && method == "textDocument/didChange";
+                if seen_tx.send((std::time::Instant::now(), message)).is_err() || (push && go_rx.recv().is_err()) {
+                    break;
+                }
+                let items: Vec<Value> = bad.then(|| json!({"range": range_json((0, 0), (0, 3)), "severity": 1, "message": "bad"})).into_iter().collect();
+                let reply = match method.as_str() {
+                    Some("textDocument/diagnostic") => json!({"jsonrpc": "2.0", "id": id, "result": {"kind": "full", "items": items}}),
+                    _ if push => json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": items}}),
+                    _ => continue,
+                };
+                let _ = server_writes.write_all(frame(&reply).as_bytes());
+            }
+        });
+        let (name, open, progress) = (command.to_owned(), HashMap::new(), BTreeMap::new());
+        let caps = if pull { json!({"diagnosticProvider": {"interFileDependencies": false, "workspaceDiagnostics": false}}) } else { json!({}) };
+        self.servers.push(Server { command: name.clone(), name, wsl: None, child: None, tx, rx, init: 0, ready: true, dead: false, queued: vec![], caps, open, progress });
+        (seen, go)
+    }
+
     fn handle(&mut self, index: usize, message: Value) {
         let method = message["method"].as_str().unwrap_or_default().to_owned();
         let params = &message["params"];
@@ -1210,6 +1286,16 @@ impl Lsp {
                     for queued in std::mem::take(&mut server.queued) {
                         server.write(&queued);
                     }
+                    self.pull_all(index);
+                } else if let Some(path) = self.pulls.remove(&id) {
+                    let result = &message["result"];
+                    if message["error"]["data"]["retriggerRequest"] == true {
+                        self.pull(index, &path);
+                    } else if result["kind"] == "full" {
+                        let items = result["items"].as_array().into_iter().flatten().map(diagnostic).collect();
+                        let server = self.servers[index].command.clone();
+                        self.store(path, &server, true, items);
+                    }
                 } else if id > 0 {
                     self.replies.insert(id, message.get("error").is_none().then(|| message["result"].clone()));
                 }
@@ -1222,20 +1308,19 @@ impl Lsp {
                         self.edits.push(params["edit"].clone());
                         json!({"applied": true})
                     }
+                    "workspace/diagnostic/refresh" => {
+                        self.pull_all(index);
+                        Value::Null
+                    }
                     _ => Value::Null,
                 };
                 self.servers[index].write(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             ("textDocument/publishDiagnostics", None) => {
                 let Some(path) = params["uri"].as_str().and_then(path_of) else { return };
-                let mut items: Vec<Diagnostic> = params["diagnostics"].as_array().into_iter().flatten().map(diagnostic).collect();
-                items.sort_by_key(|d| d.start);
-                if items.is_empty() {
-                    self.problems.remove(&key(&path));
-                } else {
-                    let server = self.servers[index].command.clone();
-                    self.problems.insert(key(&path), FileProblems { path, server, items });
-                }
+                let items = params["diagnostics"].as_array().into_iter().flatten().map(diagnostic).collect();
+                let server = self.servers[index].command.clone();
+                self.store(path, &server, false, items);
             }
             ("window/logMessage" | "window/showMessage", None) => {
                 self.note(format!("[{name}] {}", params["message"].as_str().unwrap_or_default()));
@@ -1491,6 +1576,50 @@ mod tests {
         };
         let size = reply["items"].as_array().unwrap().iter().find(|i| i["filterText"] == "size").unwrap_or_else(|| panic!("{reply}")).clone();
         assert!(size["textEdit"]["newText"].as_str().unwrap().starts_with("size("), "{size}");
+    }
+
+    #[test]
+    fn pulls_diagnostics_after_each_change_and_keeps_pushed_ones_apart() {
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        settings.servers.insert("fakelang".into(), "fake-ls".into());
+        let mut lsp = Lsp::default();
+        lsp.configure(&settings, None);
+        let _fake = lsp.fake("fake-ls", true, &ctx);
+        let path = std::env::temp_dir().join("halo-pull.fakelang");
+        assert!(lsp.open(&path, || "fine".into(), &ctx));
+        assert!(initialize(1, &path, &[])["params"]["capabilities"]["textDocument"]["diagnostic"].is_null());
+        let settle = |lsp: &mut Lsp, count: usize| {
+            let started = std::time::Instant::now();
+            while lsp.diagnostics(&path).len() != count || !lsp.pulls.is_empty() {
+                assert!(started.elapsed().as_secs() < 5, "{:?}", lsp.diagnostics(&path));
+                lsp.poll();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        settle(&mut lsp, 0);
+        let started = std::time::Instant::now();
+        lsp.change(&path, "bad".into());
+        settle(&mut lsp, 1);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        lsp.handle(0, json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri(&path), "diagnostics": [{"range": range_json((0, 0), (0, 3)), "severity": 1, "message": "bad"}]}}));
+        assert_eq!(lsp.diagnostics(&path).len(), 1);
+        let pushed = |line| json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri(&path), "diagnostics": [{"range": range_json((line, 0), (line, 1)), "message": "check"}]}});
+        lsp.handle(0, pushed(2));
+        assert_eq!(lsp.diagnostics(&path).iter().map(|d| d.start.0).collect::<Vec<_>>(), [0, 2]);
+        lsp.shift_diagnostics(&path, 1, 1);
+        lsp.change(&path, "fine".into());
+        settle(&mut lsp, 1);
+        assert_eq!(lsp.diagnostics(&path)[0].start.0, 3);
+        lsp.handle(0, json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri(&path), "diagnostics": []}}));
+        assert!(lsp.diagnostics(&path).is_empty() && lsp.problems.is_empty());
+        lsp.handle(0, json!({"jsonrpc": "2.0", "id": 99, "method": "workspace/diagnostic/refresh"}));
+        assert_eq!(lsp.pulls.len(), 1);
+        settle(&mut lsp, 0);
+        lsp.pulls.insert(500, path.clone());
+        lsp.handle(0, json!({"jsonrpc": "2.0", "id": 500, "error": {"code": -32802, "message": "cancelled", "data": {"retriggerRequest": true}}}));
+        assert!(lsp.pulls.len() == 1 && !lsp.pulls.contains_key(&500));
+        settle(&mut lsp, 0);
     }
 
     #[test]
