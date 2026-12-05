@@ -2164,7 +2164,7 @@ mod tests {
         std::fs::write(&path, "int x;\n").unwrap();
         let mut editors = Editors::new();
         run(&ctx, &mut editors, &settings, vec![], 1.0);
-        let (seen, go) = editors.lsp.fake("fake-ls", false, &ctx);
+        let (seen, go) = editors.lsp.fake_server("fake-ls", false, &ctx);
         editors.open(&path);
         editors.finish_loads();
         run(&ctx, &mut editors, &settings, vec![], 1.0);

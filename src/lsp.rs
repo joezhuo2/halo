@@ -1238,7 +1238,7 @@ impl Lsp {
     }
 
     #[cfg(test)]
-    pub(crate) fn fake(&mut self, command: &str, pull: bool, ctx: &egui::Context) -> (Receiver<(std::time::Instant, Value)>, Sender<()>) {
+    pub(crate) fn fake_server(&mut self, command: &str, pull: bool, ctx: &egui::Context) -> (Receiver<(std::time::Instant, Value)>, Sender<()>) {
         let (client_reads, mut server_writes) = std::io::pipe().unwrap();
         let (server_reads, client_writes) = std::io::pipe().unwrap();
         let (tx, rx, _) = connect(client_writes, client_reads, ctx, None);
@@ -1585,7 +1585,7 @@ mod tests {
         settings.servers.insert("fakelang".into(), "fake-ls".into());
         let mut lsp = Lsp::default();
         lsp.configure(&settings, None);
-        let _fake = lsp.fake("fake-ls", true, &ctx);
+        let _fake = lsp.fake_server("fake-ls", true, &ctx);
         let path = std::env::temp_dir().join("halo-pull.fakelang");
         assert!(lsp.open(&path, || "fine".into(), &ctx));
         assert!(initialize(1, &path, &[])["params"]["capabilities"]["textDocument"]["diagnostic"].is_null());
