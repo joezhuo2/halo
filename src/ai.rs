@@ -121,6 +121,7 @@ pub struct AiPanel {
     sessions: [Option<Terminal>; 4],
     errors: [Option<String>; 4],
     found: [Option<bool>; 4],
+    booting: [bool; 4],
     focused: bool,
     pub review: crate::agent_changes::Review,
     pub mcp: crate::mcp::Manager,
@@ -278,6 +279,7 @@ impl AiPanel {
             Ok(terminal) => {
                 self.sessions[self.tab] = Some(terminal);
                 self.errors[self.tab] = None;
+                self.booting[self.tab] = true;
             }
             Err(error) => self.errors[self.tab] = Some(format!("Could not start {program}: {error}")),
         }
@@ -315,7 +317,8 @@ impl AiPanel {
             ui.horizontal_centered(|ui| {
                 ui::tabs(ui, theme, Id::new("ai_tab"), &CLIS.map(|c| c.0), &mut self.tab);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui::icon_button(ui, theme, icons::X, 24.0, false, "Close AI Panel (Ctrl+Alt+B)").clicked() {
+                    let close = crate::command::shortcut_text(ui.ctx(), &Command::ToggleAi).map_or("Close AI Panel".to_owned(), |k| format!("Close AI Panel ({k})"));
+                    if ui::icon_button(ui, theme, icons::X, 24.0, false, &close).clicked() {
                         cmds.push(Command::ToggleAi);
                     }
                     if ui::icon_button(ui, theme, icons::PLUGS, 24.0, false, "MCP Servers").clicked() {
@@ -393,8 +396,13 @@ impl AiPanel {
             ui.set_clip_rect(body.intersect(ui.clip_rect()));
             match &mut self.sessions[self.tab] {
                 Some(session) => {
+                    let booting = &mut self.booting[self.tab];
+                    *booting &= session.is_alive() && session.text().trim().is_empty();
                     session.ui(ui, theme, font_size, cmds);
                     self.focused = session.has_focus();
+                    if *booting {
+                        starting(ui, theme, body, name);
+                    }
                     self.blocks_ui(ui, theme, cmds);
                 }
                 None => {
@@ -424,6 +432,18 @@ impl AiPanel {
             let (program, args) = install(self.tab);
             self.spawn((program, args, vec![]), cwd, &ctx);
         }
+    }
+}
+
+fn starting(ui: &Ui, theme: &Theme, body: Rect, name: &str) {
+    let center = body.center() - vec2(0.0, 14.0);
+    let reduced = crate::a11y::reduced();
+    let time = if reduced { 0.3 } else { ui.input(|i| i.time) };
+    crate::orb::paint(ui.painter(), center, 1.5, time, theme.dark);
+    let below = center + vec2(0.0, crate::orb::SIZE * 0.75 + 14.0);
+    ui.painter().text(below, Align2::CENTER_TOP, format!("Starting {name}…"), FontId::proportional(12.5), theme.text_dim);
+    if !reduced {
+        ui.ctx().request_repaint();
     }
 }
 

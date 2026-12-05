@@ -37,6 +37,7 @@ mod live_server;
 mod icon_theme;
 mod lsp;
 mod notifications;
+mod orb;
 mod output;
 mod python;
 mod run_form;
