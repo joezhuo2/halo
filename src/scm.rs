@@ -31,9 +31,9 @@ const UNSTAGED_ALL: [(&str, &str); 2] =
     [(icons::PLUS, "Stage All"), (icons::ARROW_COUNTER_CLOCKWISE, "Discard All Changes")];
 
 enum Action {
-    Stage(Option<String>),
-    Unstage(Option<String>),
-    Discard(Option<String>),
+    Stage(Vec<String>),
+    Unstage(Vec<String>),
+    Discard(Vec<String>),
     Commit,
     Switch(String),
     NewBranch,
@@ -51,7 +51,8 @@ pub struct Scm {
     sizes: [Option<f32>; 4],
     message: String,
     committing: bool,
-    discard: Option<Option<String>>,
+    discard: Option<Vec<String>>,
+    picked: Picked,
     new_branch: Option<String>,
     commit: Option<String>,
     review: Option<(u64, bool, String)>,
@@ -62,10 +63,50 @@ pub struct Scm {
     ai: Option<crate::commit_ai::Job>,
 }
 
+#[derive(Default)]
+struct Picked {
+    staged: bool,
+    paths: Vec<String>,
+    anchor: Option<String>,
+}
+
+impl Picked {
+    fn only(&mut self, staged: bool, path: &str) {
+        *self = Self { staged, paths: vec![path.to_owned()], anchor: Some(path.to_owned()) };
+    }
+
+    fn click(&mut self, staged: bool, path: &str, range: bool, rows: &[Change]) {
+        if self.staged != staged {
+            *self = Self { staged, ..Self::default() };
+        }
+        let at = |p: &str| rows.iter().position(|c| c.path == p);
+        match (range, self.anchor.as_deref().and_then(at), at(path)) {
+            (true, Some(a), Some(b)) => self.paths = rows[a.min(b)..=a.max(b)].iter().map(|c| c.path.clone()).collect(),
+            _ => {
+                match self.paths.iter().position(|p| p == path) {
+                    Some(i) => {
+                        self.paths.remove(i);
+                    }
+                    None => self.paths.push(path.to_owned()),
+                }
+                self.anchor = Some(path.to_owned());
+            }
+        }
+    }
+
+    fn targets(&self, staged: bool, path: &str, rows: &[Change]) -> Vec<String> {
+        let many = self.staged == staged && self.paths.len() > 1 && self.paths.iter().any(|p| p == path);
+        match many {
+            true => rows.iter().filter(|c| self.paths.contains(&c.path)).map(|c| c.path.clone()).collect(),
+            false => vec![path.to_owned()],
+        }
+    }
+}
+
 impl Scm {
     pub fn new() -> Self {
         Self {
-            open: [true; 3], sizes: [None; 4], message: String::new(), committing: false, discard: None,
+            open: [true; 3], sizes: [None; 4], message: String::new(), committing: false, discard: None, picked: Picked::default(),
             new_branch: None, commit: None, review: None, new_pr: None, ops: ops::Ops::default(), ai: None,
             rebase: None, compare: compare::Compare::default(),
         }
@@ -190,14 +231,14 @@ impl Scm {
                     let mut end = rect;
                     if !unstaged.is_empty() {
                         match buttons(ui, theme, rect, !busy, &UNSTAGED_ALL) {
-                            Some(0) => action = Some(Action::Stage(None)),
-                            Some(_) => action = Some(Action::Discard(None)),
+                            Some(0) => action = Some(Action::Stage(vec![])),
+                            Some(_) => action = Some(Action::Discard(vec![])),
                             None => {}
                         }
                         end.max.x -= 40.0;
                     }
                     if !staged.is_empty() && buttons(ui, theme, end, !busy, &STAGED_ALL).is_some() {
-                        action = Some(Action::Unstage(None));
+                        action = Some(Action::Unstage(vec![]));
                     }
                 } else if i == 1 && buttons(ui, theme, rect, !busy, &[(icons::PLUS, "Create Pull Request")]).is_some() {
                     action = Some(Action::NewPr);
@@ -207,7 +248,7 @@ impl Scm {
                 }
                 ScrollArea::vertical().id_salt("body").min_scrolled_height(0.0).auto_shrink(false).show(ui, |ui| {
                     match i {
-                        0 => changes(ui, theme, git, &top, &mut action, cmds),
+                        0 => changes(ui, theme, git, &top, &mut self.picked, &mut action, cmds),
                         1 => pull_requests(ui, theme, git, busy, &mut action, cmds),
                         _ => {
                             self.compare_view(ui, theme, git, cmds);
@@ -224,9 +265,9 @@ impl Scm {
 
     fn apply(&mut self, action: Option<Action>, git: &mut Git, ui: &Ui) {
         match action {
-            Some(Action::Stage(path)) => git.stage(path.as_deref()),
-            Some(Action::Unstage(path)) => git.unstage(path.as_deref()),
-            Some(Action::Discard(path)) => self.discard = Some(path),
+            Some(Action::Stage(paths)) => git.stage(&paths),
+            Some(Action::Unstage(paths)) => git.unstage(&paths),
+            Some(Action::Discard(paths)) => self.discard = Some(paths),
             Some(Action::Commit) => {
                 git.commit(self.message.trim());
                 self.committing = true;
@@ -264,9 +305,10 @@ impl Scm {
                 ui::outline(ui);
                 ui.set_width(360.0);
                 ui.heading("Discard changes");
-                ui.label(match &target {
-                    Some(path) => format!("Discard the changes in {path}?"),
-                    None => format!("Discard all {} changes?", git.changes(false).len()),
+                ui.label(match target.as_slice() {
+                    [] => format!("Discard all {} changes?", git.changes(false).len()),
+                    [path] => format!("Discard the changes in {path}?"),
+                    paths => format!("Discard the changes in {} files?", paths.len()),
                 });
                 ui.label("Tracked files are restored and this cannot be undone. Untracked files move to the recycle bin.");
                 ui.add_space(10.0);
@@ -285,7 +327,7 @@ impl Scm {
             if let Some(confirmed) = choice {
                 self.discard = None;
                 if confirmed {
-                    discard(git, top, target.as_deref(), cmds);
+                    discard(git, top, &target, cmds);
                 }
             }
         }
@@ -435,9 +477,9 @@ fn pull_requests(ui: &mut Ui, theme: &Theme, git: &Git, busy: bool, action: &mut
     }
 }
 
-fn discard(git: &mut Git, top: &Path, target: Option<&str>, cmds: &mut Vec<Command>) {
+fn discard(git: &mut Git, top: &Path, target: &[String], cmds: &mut Vec<Command>) {
     let targets: Vec<Change> =
-        git.changes(false).iter().filter(|c| target.is_none_or(|t| t == c.path)).cloned().collect();
+        git.changes(false).iter().filter(|c| target.is_empty() || target.contains(&c.path)).cloned().collect();
     let mut tracked = false;
     for change in targets {
         if change.state != FileState::Added {
@@ -684,7 +726,7 @@ pub(crate) fn buttons(ui: &mut Ui, theme: &Theme, rect: Rect, enabled: bool, ite
     .inner
 }
 
-fn changes(ui: &mut Ui, theme: &Theme, git: &Git, top: &Path, action: &mut Option<Action>, cmds: &mut Vec<Command>) {
+fn changes(ui: &mut Ui, theme: &Theme, git: &Git, top: &Path, picked: &mut Picked, action: &mut Option<Action>, cmds: &mut Vec<Command>) {
     if git.changes(true).is_empty() && git.changes(false).is_empty() {
         ui.vertical_centered(|ui| {
             ui.add_space(12.0);
@@ -700,7 +742,7 @@ fn changes(ui: &mut Ui, theme: &Theme, git: &Git, top: &Path, action: &mut Optio
             let name = if staged { "STAGED CHANGES" } else { "CHANGES" };
             ui::section_header(ui, theme, &format!("{name}  {}", changes.len()));
         }
-        group(ui, theme, top, changes, staged, git.busy(), action, cmds);
+        group(ui, theme, top, changes, staged, git.busy(), picked, action, cmds);
     }
 }
 
@@ -712,11 +754,12 @@ fn group(
     changes: &[Change],
     staged: bool,
     busy: bool,
+    picked: &mut Picked,
     action: &mut Option<Action>,
     cmds: &mut Vec<Command>,
 ) {
     let row_items: &[_] = if staged { &STAGED } else { &UNSTAGED };
-    let act = |index: usize, path: Option<String>| match (staged, index) {
+    let act = |index: usize, path: Vec<String>| match (staged, index) {
         (true, _) => Action::Unstage(path),
         (false, 0) => Action::Stage(path),
         (false, _) => Action::Discard(path),
@@ -727,8 +770,9 @@ fn group(
         let id = Id::new(("scm_row", staged, &change.path));
         let resp = ui.interact(rect, id, Sense::click());
         let hovered = ui.rect_contains_pointer(rect);
-        ui::row_bg(ui, theme, rect, id, hovered, false);
-        ui::item(ui, &resp, ui::Role::ListItem, &format!("{}, {:?}", change.path, change.state), false);
+        let selected = picked.staged == staged && picked.paths.contains(&change.path);
+        ui::row_bg(ui, theme, rect, id, hovered, selected);
+        ui::item(ui, &resp, ui::Role::ListItem, &format!("{}, {:?}", change.path, change.state), selected);
 
         let (dir, name) = match change.path.trim_end_matches('/').rsplit_once('/') {
             Some((dir, name)) => (dir, name),
@@ -762,10 +806,15 @@ fn group(
                 }
             });
         }
+        let modifiers = ui.input(|i| i.modifiers);
+        if resp.clicked() && hit.is_none() && !modifiers.shift && !modifiers.command {
+            picked.only(staged, &change.path);
+        }
         match hit {
             Some(index) if index + 1 == row_items.len() => cmds.push(Command::OpenPath(full)),
             Some(index) if row_items[index].0 == icons::GIT_MERGE => cmds.push(Command::OpenMerge(full)),
-            Some(index) => *action = Some(act(index, Some(change.path.clone()))),
+            Some(index) => *action = Some(act(index, picked.targets(staged, &change.path, changes))),
+            None if resp.clicked() && (modifiers.shift || modifiers.command) => picked.click(staged, &change.path, modifiers.shift, changes),
             None if resp.clicked() && whole_file && full.is_file() => cmds.push(Command::OpenPath(full)),
             None if resp.clicked() && !whole_file => {
                 let (label, cached) = if staged { ("staged", Some("--cached")) } else { ("changes", None) };
@@ -805,6 +854,27 @@ mod tests {
         frame(ctx, scm, git, vec![Event::PointerMoved(pos)]);
         frame(ctx, scm, git, vec![button(pos, true)]);
         frame(ctx, scm, git, vec![button(pos, false)])
+    }
+
+    #[test]
+    fn shift_click_picks_a_range_and_row_buttons_act_on_the_picked_rows() {
+        let rows: Vec<Change> = ["a", "b", "c", "d"].map(|p| Change { path: p.into(), state: FileState::Modified }).to_vec();
+        let mut picked = Picked::default();
+        picked.click(false, "b", true, &rows);
+        assert_eq!(picked.paths, ["b"]);
+        picked.click(false, "d", true, &rows);
+        assert_eq!(picked.paths, ["b", "c", "d"]);
+        assert_eq!(picked.targets(false, "c", &rows), ["b", "c", "d"]);
+        assert_eq!(picked.targets(false, "a", &rows), ["a"]);
+        assert_eq!(picked.targets(true, "c", &rows), ["c"]);
+        picked.click(false, "c", false, &rows);
+        assert_eq!(picked.paths, ["b", "d"]);
+        picked.click(false, "a", true, &rows);
+        assert_eq!(picked.paths, ["a", "b", "c"]);
+        picked.only(false, "d");
+        assert_eq!(picked.targets(false, "d", &rows), ["d"]);
+        picked.click(true, "a", false, &rows);
+        assert!(picked.staged && picked.paths == ["a"]);
     }
 
     #[test]
@@ -857,7 +927,7 @@ mod tests {
         assert_eq!(click(&ctx, &mut scm, &mut git, 222.0, row), [Command::OpenPath(git.top().unwrap().join("a.txt"))]);
 
         click(&ctx, &mut scm, &mut git, 242.0, row);
-        assert_eq!(scm.discard, Some(Some("a.txt".into())));
+        assert_eq!(scm.discard, Some(vec!["a.txt".to_owned()]));
         frame(&ctx, &mut scm, &mut git, vec![]);
         let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         frame(&ctx, &mut scm, &mut git, vec![key(Key::Escape)]);
@@ -884,7 +954,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "three").unwrap();
         git.refresh(&ctx);
         git.wait(|g| g.changes(false).len() == 1);
-        scm.discard = Some(Some("a.txt".into()));
+        scm.discard = Some(vec!["a.txt".to_owned()]);
         frame(&ctx, &mut scm, &mut git, vec![]);
         frame(&ctx, &mut scm, &mut git, vec![key(Key::Enter)]);
         assert!(scm.discard.is_none() && !ctx.input(|i| i.key_pressed(Key::Enter)));

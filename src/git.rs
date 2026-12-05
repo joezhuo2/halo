@@ -863,16 +863,25 @@ impl Git {
         self.status.as_ref().map(|s| s.branches.as_slice()).unwrap_or_default()
     }
 
-    pub fn stage(&mut self, path: Option<&str>) {
-        self.act(&[&["add", "-A", "--", path.unwrap_or(".")]]);
+    pub fn stage(&mut self, paths: &[String]) {
+        self.act_on(&["add", "-A", "--"], paths);
     }
 
-    pub fn unstage(&mut self, path: Option<&str>) {
-        self.act(&[&["reset", "-q", "--", path.unwrap_or(".")]]);
+    pub fn unstage(&mut self, paths: &[String]) {
+        self.act_on(&["reset", "-q", "--"], paths);
     }
 
-    pub fn discard(&mut self, path: Option<&str>) {
-        self.act(&[&["checkout", "--", path.unwrap_or(".")]]);
+    pub fn discard(&mut self, paths: &[String]) {
+        self.act_on(&["checkout", "--"], paths);
+    }
+
+    fn act_on(&mut self, command: &[&str], paths: &[String]) {
+        let mut args = command.to_vec();
+        match paths.is_empty() {
+            true => args.push("."),
+            false => args.extend(paths.iter().map(String::as_str)),
+        }
+        self.act(&[args.as_slice()]);
     }
 
     pub fn commit(&mut self, message: &str) {
@@ -1250,7 +1259,7 @@ mod tests {
         let texts = g.take_texts();
         assert_eq!(texts[0].0, "a.txt (changes)");
         assert!(texts[0].1.contains("-one") && texts[0].1.contains("+changed"));
-        g.discard(Some("a.txt"));
+        g.discard(&["a.txt".into()]);
         g.wait(|g| !g.busy() && g.changes(false).is_empty());
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap().replace('\r', ""), "one\n");
 
