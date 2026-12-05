@@ -386,6 +386,8 @@ Each of these can be switched off under **Settings > Text Editor**.
 - **Find in Folder...** (`Shift+Alt+F`) opens Search limited to that folder,
   and **Open in Integrated Terminal** starts a terminal there. Reveal Active
   File in Explorer selects the open file in the tree.
+- **Count Lines** opens a Markdown summary of a folder: files, lines, blank
+  lines, spaces, size and a table per file type.
 - `Escape` in the editor, when it has nothing else to close, moves focus to
   the current file in the Explorer, so `Delete`, `Backspace`, `F2` and the
   arrow keys act on the file.
@@ -408,7 +410,8 @@ Each of these can be switched off under **Settings > Text Editor**.
 ### Source control
 
 - Stage, unstage and discard changes, write a message and commit with
-  `Ctrl+Enter`. Amend, or undo the last commit.
+  `Ctrl+Enter`. Amend, or undo the last commit. Shift-click selects a range
+  of files and Ctrl-click adds one, so they stage or discard together.
 - Switch or create branches, push, pull, fetch, and synchronize from the
   status bar. Merge, rebase and cherry-pick, with Continue, Abort and Skip
   while one is in progress. **Interactive rebase** to reorder, reword,

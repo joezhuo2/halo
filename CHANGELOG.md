@@ -6,6 +6,31 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-05
+
+### Added
+
+- The AI panel shows an animated orb while a session starts, until the CLI
+  draws its first output. The orb is a port of the MIT "searching" orb from
+  thinking-orbs (libraries.dev/orbs) (#52).
+- `Ctrl+Alt+I` toggles the AI panel (#53).
+- Source Control: Shift-click selects a range of files and Ctrl-click adds
+  or removes one. Stage, Unstage and Discard on a selected row act on every
+  selected file (#54).
+- Explorer: Count Lines in the right-click menu writes a Markdown summary of
+  the folder (files, lines, code and blank lines, spaces and tabs,
+  characters, size, a table per file type and the largest files) and opens
+  it in the Markdown preview. It counts the files Git does not ignore (#55).
+
+### Fixed
+
+- Opening a folder with File > Open Folder closes idle terminals and brings
+  back the new folder's saved terminals, so new shells start in the new
+  folder. Terminals running a command and tasks keep running (#51).
+- Errors and warnings show sooner: Halo asks language servers that support
+  pull diagnostics for them right after each change, beside the ones the
+  server pushes (#26).
+
 ## [0.2.8] - 2026-11-30
 
 ### Added
