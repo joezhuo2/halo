@@ -1102,6 +1102,10 @@ impl Explorer {
             *action = Some(Action::Compare(Command::FindInFolder(Some(dir.clone()))));
             ui.close();
         }
+        if ui::menu_item(ui, "Count Lines").clicked() {
+            *action = Some(Action::Compare(Command::CountLines(Some(dir.clone()))));
+            ui.close();
+        }
         if let Some(path) = path {
             ui.separator();
             let at = Some(path.to_path_buf());

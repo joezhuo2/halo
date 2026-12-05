@@ -32,6 +32,7 @@ mod mcp;
 mod menus;
 mod jsonc;
 mod layers;
+mod line_count;
 mod live_server;
 mod icon_theme;
 mod lsp;

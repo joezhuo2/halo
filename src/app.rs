@@ -69,6 +69,7 @@ pub struct Halo {
     theme_fade: Option<(f64, egui::Color32)>,
     icon_dark: Option<bool>,
     update: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    counted: Option<std::sync::mpsc::Receiver<PathBuf>>,
     pub updated: Option<String>,
     pub(crate) restart: Option<Vec<String>>,
     pub debug: crate::debug::Debug,
@@ -235,6 +236,7 @@ impl Halo {
             theme_fade: None,
             icon_dark: None,
             update: None,
+            counted: None,
             updated: None,
             restart: None,
             debug: Default::default(),
@@ -981,6 +983,23 @@ impl Halo {
                 Some(dir) => self.dispatch(NewTerminalIn(dir), ctx),
                 None => self.dispatch(NewTerminal, ctx),
             },
+            CountLines(dir) => {
+                let Some(dir) = dir.or_else(|| self.explorer.target_dir()).or(cwd.clone()) else { return ui::notify("Open a folder to count its lines.") };
+                let (tx, rx) = std::sync::mpsc::channel();
+                let progress = ui::progress(format!("Counting lines in {}", dir.display()));
+                let wake = ctx.clone();
+                std::thread::spawn(move || {
+                    match crate::line_count::write(&dir) {
+                        Ok(file) => {
+                            progress.done(format!("Counted lines in {}", dir.display()));
+                            let _ = tx.send(file);
+                        }
+                        Err(error) => progress.failed(format!("Could not write the line count: {error}")),
+                    }
+                    wake.request_repaint();
+                });
+                self.counted = Some(rx);
+            }
             FindInFolder(dir) => {
                 let rel = dir.or_else(|| self.explorer.target_dir()).and_then(|d| self.session.workspace.relative(&d)).filter(|r| !r.is_empty());
                 self.reveal(View::Search);
@@ -1334,6 +1353,11 @@ impl Halo {
         }
         if self.editors.take_saved() {
             self.after_save(&ctx);
+        }
+        if let Some(file) = self.counted.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.counted = None;
+            self.editors.open(&file);
+            self.cmds.push(Command::MarkdownPreview);
         }
         if let Some(result) = self.update.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.update = None;

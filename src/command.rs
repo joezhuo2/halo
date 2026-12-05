@@ -290,6 +290,7 @@ pub enum Command {
     CopyActiveRelativePath,
     RevealActiveFile,
     FindInFolder(Option<PathBuf>),
+    CountLines(Option<PathBuf>),
     OpenInTerminal(Option<PathBuf>),
     ShowAllEditors,
     QuickOpenView,
@@ -908,7 +909,7 @@ pub fn all() -> Vec<Command> {
         GoToFile, ShowCommands, FindInFiles, NewSearchEditor, OpenSearchEditor, RerunSearchEditorSearch, ToggleSearchEditorContextLines,
         ToggleSearchEditorCaseSensitive, ToggleSearchEditorWholeWord, ToggleSearchEditorRegex, GoToSymbol, GoToLine, GoToBracket, NextEditor, PrevEditor, GoBack, GoForward, GoToLastEditLocation,
         ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, JumpToVisible, ShowTodos, ReopenClosed,
-        KeepEditor, FindInFolder(None), ShowAllEditors, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
+        KeepEditor, FindInFolder(None), CountLines(None), ShowAllEditors, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
         GoToWorkspaceSymbol, ShowCallHierarchy, ShowTypeHierarchy, CursorWordPartLeft, CursorWordPartRight,
         ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers, SelectPythonInterpreter,
         TriggerInlineSuggestion, SuggestNextEdit,
@@ -1120,6 +1121,7 @@ impl Command {
             Self::CopyActiveRelativePath => return "copyRelativeFilePath".into(),
             Self::RevealActiveFile => return "workbench.files.action.showActiveFileInExplorer".into(),
             Self::FindInFolder(_) => return "filesExplorer.findInFolder".into(),
+            Self::CountLines(_) => return "countLines".into(),
             Self::OpenInTerminal(_) => return "openInIntegratedTerminal".into(),
             Self::CopyPermalink(_) => return "issue.copyGithubPermalink".into(),
             Self::CopyFileLink(_) => return "issue.copyGithubHeadLink".into(),
@@ -1185,7 +1187,7 @@ impl Command {
             GoToFile | ShowCommands | FindInFiles | GoToSymbol | GoToLine | CursorWordPartLeft | CursorWordPartRight | GoToBracket | GoTo(..) | NextEditor | PrevEditor | GoBack
             | GoForward | GoToLastEditLocation | ToggleBookmark | LabelBookmark | NextBookmark | PrevBookmark | ListBookmarks | ClearBookmarks
             | GoToBookmark(..) | JumpToVisible | ShowTodos | ReopenClosed | KeepEditor | NextChange | PrevChange | ShowNextChange | ShowPrevChange | AccessibleDiffViewerNext | AccessibleDiffViewerPrev | GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition
-            | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy | FindInFolder(_) | ShowAllEditors => "Go",
+            | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy | FindInFolder(_) | CountLines(_) | ShowAllEditors => "Go",
             NewSearchEditor | OpenSearchEditor | RerunSearchEditorSearch | ToggleSearchEditorContextLines | ToggleSearchEditorCaseSensitive
             | ToggleSearchEditorWholeWord | ToggleSearchEditorRegex => "Go",
             ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers
@@ -1492,6 +1494,7 @@ impl Command {
             CopyActiveRelativePath => "File: Copy Relative Path of Active File",
             RevealActiveFile => "Reveal Active File in Explorer",
             FindInFolder(_) => "Find in Folder...",
+            CountLines(_) => "Count Lines",
             OpenInTerminal(_) => "Open in Integrated Terminal",
             ShowAllEditors => "View: Show All Editors By Most Recently Used",
             QuickOpenView => "View: Open View...",
