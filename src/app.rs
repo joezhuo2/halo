@@ -286,6 +286,7 @@ impl Halo {
 
     fn open_workspace(&mut self, workspace: Workspace, ctx: &egui::Context) {
         if self.session.workspace == workspace { return; }
+        let moved = self.session.folder != workspace.first();
         let had_folder = self.session.folder.is_some() || self.session.workspace.file.is_some();
         self.store_folder_state();
         self.session.sync_states();
@@ -299,12 +300,19 @@ impl Halo {
         self.session.pinned = self.editors.pinned_paths();
         self.session.grid = Some(self.editors.grid_state());
         self.session.save();
+        if moved {
+            crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
+        }
     }
 
     fn set_workspace(&mut self, workspace: Workspace, ctx: &egui::Context) {
+        let moved = self.session.folder != workspace.first();
         self.store_folder_state();
         self.configure_workspace(workspace, ctx);
         self.session.save();
+        if moved {
+            crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
+        }
     }
 
     fn configure_workspace(&mut self, workspace: Workspace, ctx: &egui::Context) {
@@ -312,6 +320,7 @@ impl Halo {
         if self.session.folder != folder {
             self.live = None;
             crate::terminal_restore::save(&self.bottom, &self.editors, &self.settings, self.session.folder.as_deref());
+            self.bottom.leave_folder();
         }
         crate::debug::store(&mut self.session, &self.editors.marks);
         self.session.style_marks.clone_from(&self.editors.style_marks);

@@ -1398,6 +1398,10 @@ impl ProblemFilter {
     }
 }
 
+fn busy(p: &Terminal) -> bool {
+    p.is_alive() && p.integration.lock().unwrap().commands.last().is_some_and(|r| r.output.is_some() && r.end.is_none())
+}
+
 impl BottomPanel {
     pub fn new() -> Self {
         Self {
@@ -1556,8 +1560,15 @@ impl BottomPanel {
     }
 
     pub fn busy_terminals(&self) -> Vec<String> {
-        let busy = |p: &&Terminal| p.task.is_none() && p.is_alive() && p.integration.lock().unwrap().commands.last().is_some_and(|r| r.output.is_some() && r.end.is_none());
-        self.groups.iter().flat_map(|g| &g.panes).filter(busy).map(Terminal::title).collect()
+        self.groups.iter().flat_map(|g| &g.panes).filter(|p| p.task.is_none() && busy(p)).map(Terminal::title).collect()
+    }
+
+    pub fn leave_folder(&mut self) {
+        for group in &mut self.groups {
+            group.panes.retain(|p| p.task.is_some() || busy(p));
+        }
+        self.prune();
+        self.started = !self.groups.is_empty();
     }
 
     pub fn terminal_list(&self) -> Vec<(u64, String)> {
@@ -2419,6 +2430,18 @@ mod tests {
         assert!(panel.recent().is_empty());
         drop((panel, editors));
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn leaving_a_folder_closes_idle_shells_so_the_next_one_starts_in_the_new_folder() {
+        let ctx = egui::Context::default();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+        let settings = Settings { terminals: vec![ShellProfile { name: "test".into(), program: shell.into(), args: vec![] }], default_terminal: "test".into(), ..Settings::default() };
+        let mut panel = BottomPanel::new();
+        panel.exec(&Command::NewTerminal, &settings, Some(&std::env::temp_dir()), &ctx);
+        assert!(panel.started && panel.groups.len() == 1);
+        panel.leave_folder();
+        assert!(!panel.started && panel.groups.is_empty());
     }
 
     #[test]
