@@ -476,7 +476,7 @@ Each of these can be switched off under **Settings > Text Editor**.
 
 ### AI panel
 
-- `Ctrl+Alt+B`, or the robot button in the status bar, opens a panel with a
+- `Ctrl+Alt+I` (Toggle AI Panel), or the robot button in the status bar, opens a panel with a
   **Claude**, **Codex**, **Gemini** and **OpenCode** tab. Each runs that CLI
   in the open folder when you press **Start session**. Nothing starts until
   you ask.
@@ -739,6 +739,7 @@ The defaults follow VS Code:
 | `Ctrl+B` | Toggle side bar |
 | `Ctrl+J` | Toggle panel |
 | `Ctrl+Alt+B` | Toggle secondary side bar (AI) |
+| `Ctrl+Alt+I` | Toggle AI panel |
 | `Ctrl+\` | Split editor |
 | `` Ctrl+Shift+` `` | New terminal |
 | `Ctrl+K Ctrl+O` | Open folder |

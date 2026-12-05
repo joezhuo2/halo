@@ -743,6 +743,7 @@ fn defaults() -> Vec<Binding> {
         g(cs, Key::Backtick, NewTerminal),
         g(cs, Key::Tab, PrevEditor),
         g(ca, Key::B, ToggleSecondarySidebar),
+        g(ca, Key::I, ToggleAi),
         e(cs, Key::Z, Redo),
         e(ca, Key::ArrowUp, AddCursorAbove),
         e(ca, Key::ArrowDown, AddCursorBelow),

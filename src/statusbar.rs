@@ -181,7 +181,8 @@ impl Halo {
                         if item(ui, &theme, icon, false, "Color theme").clicked() {
                             self.cmds.push(Command::SelectTheme);
                         }
-                        if item(ui, &theme, icons::ROBOT, self.editors.ai_open, "Toggle AI Panel").clicked() {
+                        let tip = crate::command::shortcut_text(ui.ctx(), &Command::ToggleAi).map_or("Toggle AI Panel".to_owned(), |k| format!("Toggle AI Panel ({k})"));
+                        if item(ui, &theme, icons::ROBOT, self.editors.ai_open, &tip).clicked() {
                             self.cmds.push(Command::ToggleAi);
                         }
                         if let Some(text) = self.editors.image_status() {
