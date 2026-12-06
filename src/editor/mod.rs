@@ -880,7 +880,7 @@ impl Editors {
     fn open_as(&mut self, path: &Path, preview: bool) {
         self.active = self.active.min(self.groups.len() - 1);
         if let Some(id) = self.find_doc(path) {
-            return self.show_doc(id);
+            return self.show_doc(id, true);
         }
         let id = self.insert_pending(path);
         self.place(id, preview);
@@ -927,14 +927,14 @@ impl Editors {
         order
     }
 
-    fn show_doc(&mut self, id: u64) {
+    fn show_doc(&mut self, id: u64, preview: bool) {
         let group = &mut self.groups[self.active];
         match group.tabs.iter().position(|t| t.doc == id && t.diff.is_none() && t.md.is_none()) {
             Some(t) => {
                 group.active = t;
                 self.want_focus = true;
             }
-            None => self.place(id, true),
+            None => self.place(id, preview),
         }
     }
 
@@ -973,6 +973,10 @@ impl Editors {
     }
 
     pub fn open_text(&mut self, title: &str, text: &str, syntax: Option<&Path>) {
+        self.open_text_as(title, text, syntax, true);
+    }
+
+    fn open_text_as(&mut self, title: &str, text: &str, syntax: Option<&Path>, preview: bool) {
         self.active = self.active.min(self.groups.len() - 1);
         let text = if text.is_empty() { "No differences.\n".to_owned() } else { text.replace("\r\n", "\n") };
         let mut buf = Document::from_text(&text, title.to_owned());
@@ -985,7 +989,7 @@ impl Editors {
             doc.max_cols = (0, 0);
             doc.buf = buf;
         }
-        self.show_doc(id);
+        self.show_doc(id, preview);
     }
 
     pub fn open_table(&mut self, title: &str, text: &str) {
@@ -1443,7 +1447,7 @@ impl Editors {
                 let last = self.docs.iter().filter_map(|(id, d)| Some((d.buf.edited?, *id))).max_by_key(|(edit, _)| edit.0);
                 if let Some(((_, pos), id)) = last {
                     self.remember();
-                    self.show_doc(id);
+                    self.show_doc(id, true);
                     self.with_active(|_, tab| tab.sels = vec![Sel::caret(pos)]);
                 }
             }

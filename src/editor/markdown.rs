@@ -1121,7 +1121,7 @@ impl Editors {
             (self.active, self.groups[g].active, self.want_focus) = (g, t, true);
             return;
         }
-        self.open_text(title, text, Some(Path::new("notes.md")));
+        self.open_text_as(title, text, Some(Path::new("notes.md")), false);
         if let Some((g, t)) = self.active_tab() {
             self.groups[g].tabs[t].md = Some(Default::default());
         }
@@ -1431,10 +1431,12 @@ mod tests {
     fn text_opens_once_as_a_read_only_preview() {
         let ctx = egui::Context::default();
         let mut editors = Editors::new();
+        editors.open_text("other.txt", "kept", None);
+        assert!(editors.groups[0].tabs[0].preview);
         editors.open_markdown_text("Release Notes", "# Release Notes\n\n## [0.2.8]\n\n- new\n");
         editors.open_markdown_text("Release Notes", "# Release Notes\n");
-        let tabs: Vec<_> = editors.groups.iter().flat_map(|g| &g.tabs).collect();
-        assert!(tabs.len() == 1 && tabs[0].md.is_some());
+        let tabs: Vec<_> = editors.groups.iter().flat_map(|g| &g.tabs).filter(|t| t.md.is_some()).collect();
+        assert!(tabs.len() == 1 && !tabs[0].preview && editors.groups[0].tabs.len() == 2, "the release notes keep the open preview tab");
         let doc = &editors.docs[&tabs[0].doc];
         assert!(doc.buf.read_only && doc.buf.rope.to_string().contains("- new"));
         frame(&ctx, &mut editors);
