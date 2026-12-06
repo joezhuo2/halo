@@ -1584,7 +1584,7 @@ impl BottomPanel {
             group.panes.retain(|p| p.task.is_some() || busy(p));
         }
         self.prune();
-        self.started = !self.groups.is_empty();
+        self.started = false;
     }
 
     pub fn terminal_list(&self) -> Vec<(u64, String)> {
@@ -1865,7 +1865,7 @@ impl BottomPanel {
 
     fn terminals(&mut self, ui: &mut Ui, body: Rect, theme: &Theme, settings: &Settings, cwd: Option<&Path>, cmds: &mut Vec<Command>) {
         let ctx = ui.ctx().clone();
-        if self.groups.is_empty() && !self.started {
+        if !self.started {
             self.new_group(default_profile(settings, cwd).as_ref(), cwd, &ctx);
         }
         let mut area = body;
