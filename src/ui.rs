@@ -432,11 +432,20 @@ pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: &str, size: f32, active: bo
 }
 
 pub fn tabs(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize) -> Option<usize> {
-    let (mut underline, mut dragged) = (None, None);
+    tab_row(ui, theme, id, labels, active, false).0
+}
+
+pub fn tab_row(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize, closable: bool) -> (Option<usize>, Option<usize>) {
+    let (mut underline, mut dragged, mut closed) = (None, None, None);
+    let extra = if closable { 16.0 } else { 0.0 };
     for (index, label) in labels.iter().enumerate() {
         let galley = ui.painter().layout_no_wrap((*label).to_owned(), FontId::proportional(11.5), Color32::PLACEHOLDER);
-        let (r, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 20.0, 32.0), Sense::click_and_drag());
-        if resp.clicked() {
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 20.0 + extra, 32.0), Sense::click_and_drag());
+        let x = Rect::from_center_size(egui::pos2(r.right() - 16.0, r.center().y), egui::vec2(14.0, 14.0));
+        let on_x = |pos: Option<egui::Pos2>| closable && pos.is_some_and(|p| x.contains(p));
+        if closable && (resp.middle_clicked() || resp.clicked() && on_x(resp.interact_pointer_pos())) {
+            closed = Some(index);
+        } else if resp.clicked() {
             *active = index;
         }
         if resp.drag_started() {
@@ -446,7 +455,11 @@ pub fn tabs(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut us
         let h = anim(ui, resp.id.with("hover"), resp.hovered());
         item(ui, &resp, Role::Tab, label, *active == index);
         focus_ring(ui, theme, r, resp.id);
-        ui.painter().galley(r.center() - galley.size() / 2.0, galley, mix(theme.text_dim, theme.text, a.max(h)));
+        ui.painter().galley(r.center() - egui::vec2(extra / 2.0, 0.0) - galley.size() / 2.0, galley, mix(theme.text_dim, theme.text, a.max(h)));
+        if closable && (resp.hovered() || *active == index) {
+            let color = if on_x(resp.hover_pos()) { theme.text } else { theme.text_dim };
+            ui.painter().text(x.center(), Align2::CENTER_CENTER, icons::X, FontId::proportional(11.0), color);
+        }
         if *active == index {
             underline = Some(r);
         }
@@ -454,11 +467,11 @@ pub fn tabs(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut us
     if let Some(r) = underline {
         let time = if crate::a11y::reduced() { 0.0 } else { ANIM };
         let left = ui.ctx().animate_value_with_time(id.with("left"), r.left() + 10.0, time);
-        let right = ui.ctx().animate_value_with_time(id.with("right"), r.right() - 10.0, time);
+        let right = ui.ctx().animate_value_with_time(id.with("right"), r.right() - 10.0 - extra, time);
         let bar = Rect::from_min_max(egui::pos2(left, r.bottom() - 4.0), egui::pos2(right, r.bottom() - 2.5));
         ui.painter().rect_filled(bar, CornerRadius::ZERO, theme.accent);
     }
-    dragged
+    (dragged, closed)
 }
 
 pub fn fade_in(ui: &Ui, id: Id) -> f32 {

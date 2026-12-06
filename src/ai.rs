@@ -115,13 +115,30 @@ fn mention(cli: &str, item: &Ref, root: Option<&Path>) -> String {
     }
 }
 
+struct Tab {
+    cli: usize,
+    n: usize,
+    id: u64,
+    session: Option<Terminal>,
+    error: Option<String>,
+    booting: bool,
+}
+
+impl Tab {
+    fn label(&self) -> String {
+        match self.n {
+            1 => CLIS[self.cli].0.to_owned(),
+            n => format!("{} {n}", CLIS[self.cli].0),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AiPanel {
     tab: usize,
-    sessions: [Option<Terminal>; 4],
-    errors: [Option<String>; 4],
+    tabs: Vec<Tab>,
+    next: u64,
     found: [Option<bool>; 4],
-    booting: [bool; 4],
     focused: bool,
     pub review: crate::agent_changes::Review,
     pub mcp: crate::mcp::Manager,
@@ -139,21 +156,47 @@ impl AiPanel {
         self.focused = false;
     }
 
-    pub fn running(&self) -> Vec<&'static str> {
-        self.sessions.iter().zip(CLIS).filter(|(s, _)| s.as_ref().is_some_and(Terminal::is_alive)).map(|(_, cli)| cli.0).collect()
+    pub fn running(&self) -> Vec<String> {
+        self.tabs.iter().filter(|t| t.session.as_ref().is_some_and(Terminal::is_alive)).map(Tab::label).collect()
+    }
+
+    fn open(&mut self, cli: usize) {
+        let n = (1..).find(|n| !self.tabs.iter().any(|t| t.cli == cli && t.n == *n)).unwrap_or(1);
+        self.tabs.push(Tab { cli, n, id: self.next, session: None, error: None, booting: false });
+        self.next += 1;
+        self.tab = self.tabs.len() - 1;
+    }
+
+    fn close(&mut self, index: usize) {
+        self.tabs.remove(index);
+        if self.tab > index || self.tab >= self.tabs.len() {
+            self.tab = self.tab.saturating_sub(1);
+        }
+        self.ensure();
+    }
+
+    fn ensure(&mut self) {
+        if self.tabs.is_empty() {
+            self.open(0);
+        }
+    }
+
+    fn session(&self) -> Option<&Terminal> {
+        self.tabs.get(self.tab)?.session.as_ref()
     }
 
     fn start(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
         self.review.started(cwd, ctx);
-        self.spawn(launch(CLIS[self.tab].1, cwd, &settings.ai_mcp_servers), cwd, ctx);
+        self.spawn(launch(CLIS[self.tabs[self.tab].cli].1, cwd, &settings.ai_mcp_servers), cwd, ctx);
     }
 
     pub fn attach(&mut self, refs: &[Ref], settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
-        let cli = CLIS[self.tab].1;
+        self.ensure();
+        let cli = CLIS[self.tabs[self.tab].cli].1;
         let text: String = refs.iter().map(|r| mention(cli, r, cwd)).collect();
         let now = ctx.input(|i| i.time);
         let mut wait = 0.0;
-        if !self.sessions[self.tab].as_ref().is_some_and(Terminal::is_alive) {
+        if !self.session().is_some_and(Terminal::is_alive) {
             if cwd.and_then(crate::wsl::parse).is_none() && locate(cli).is_none() {
                 ui::notify(format!("The {cli} CLI is not installed. Install it from the AI panel first."));
                 return;
@@ -166,7 +209,7 @@ impl AiPanel {
     }
 
     pub fn last_block(&self, theme: &Theme) -> Option<String> {
-        let session = self.sessions[self.tab].as_ref()?;
+        let session = self.session()?;
         session.selection().or_else(|| crate::ai_blocks::detect(&session.rows(theme, None).2).pop().map(|b| b.text))
     }
 
@@ -221,7 +264,7 @@ impl AiPanel {
     }
 
     fn blocks_ui(&mut self, ui: &mut Ui, theme: &Theme, cmds: &mut Vec<Command>) {
-        let Some(session) = self.sessions[self.tab].as_ref() else { return };
+        let Some(session) = self.tabs.get(self.tab).and_then(|t| t.session.as_ref()) else { return };
         let Some((resp, cell)) = session.hit.clone() else { return };
         let rect = resp.rect;
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
@@ -275,18 +318,19 @@ impl AiPanel {
 
     fn spawn(&mut self, (program, args, env): Launch, cwd: Option<&Path>, ctx: &egui::Context) {
         self.found = Default::default();
-        match Terminal::spawn_with(TERMINAL_ID + self.tab as u64, CLIS[self.tab].0, &program, &args, cwd, &env, ctx.clone()) {
+        let tab = &mut self.tabs[self.tab];
+        match Terminal::spawn_with(TERMINAL_ID + tab.id, &tab.label(), &program, &args, cwd, &env, ctx.clone()) {
             Ok(terminal) => {
-                self.sessions[self.tab] = Some(terminal);
-                self.errors[self.tab] = None;
-                self.booting[self.tab] = true;
+                tab.session = Some(terminal);
+                tab.error = None;
+                tab.booting = true;
             }
-            Err(error) => self.errors[self.tab] = Some(format!("Could not start {program}: {error}")),
+            Err(error) => tab.error = Some(format!("Could not start {program}: {error}")),
         }
     }
 
     pub fn exec(&mut self, cmd: &Command, ctx: &egui::Context) -> bool {
-        let Some(session) = self.sessions[self.tab].as_mut() else { return false };
+        let Some(session) = self.tabs.get_mut(self.tab).and_then(|t| t.session.as_mut()) else { return false };
         match cmd {
             Command::Paste => {
                 session.focus();
@@ -311,11 +355,22 @@ impl AiPanel {
         let mut body = Rect::from_min_max(pos2(full.left(), header.bottom()), full.max);
         ui.allocate_rect(full, Sense::hover());
 
+        self.ensure();
         let before = self.tab;
-        let (mut start, mut setup) = (false, false);
+        let (mut start, mut setup, mut closed, mut added) = (false, false, None, None);
         ui.scope_builder(UiBuilder::new().max_rect(header.shrink2(vec2(10.0, 0.0))), |ui| {
             ui.horizontal_centered(|ui| {
-                ui::tabs(ui, theme, Id::new("ai_tab"), &CLIS.map(|c| c.0), &mut self.tab);
+                let labels: Vec<String> = self.tabs.iter().map(Tab::label).collect();
+                closed = ui::tab_row(ui, theme, Id::new("ai_tab"), &labels.iter().map(String::as_str).collect::<Vec<_>>(), &mut self.tab, true).1;
+                let plus = ui::icon_button(ui, theme, icons::PLUS, 24.0, false, "New AI Session");
+                egui::Popup::menu(&plus).show(|ui| {
+                    ui::menu_pad(ui);
+                    for (i, cli) in CLIS.iter().enumerate() {
+                        if ui::menu_item(ui, cli.0).clicked() {
+                            added = Some(i);
+                        }
+                    }
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let close = crate::command::shortcut_text(ui.ctx(), &Command::ToggleAi).map_or("Close AI Panel".to_owned(), |k| format!("Close AI Panel ({k})"));
                     if ui::icon_button(ui, theme, icons::X, 24.0, false, &close).clicked() {
@@ -324,22 +379,29 @@ impl AiPanel {
                     if ui::icon_button(ui, theme, icons::PLUGS, 24.0, false, "MCP Servers").clicked() {
                         cmds.push(Command::AiConfigureMcp);
                     }
-                    if self.sessions[self.tab].is_some() {
+                    if self.tabs[self.tab].session.is_some() {
                         if ui::icon_button(ui, theme, icons::STOP, 24.0, false, "Stop Session").clicked() {
-                            self.sessions[self.tab] = None;
+                            self.tabs[self.tab].session = None;
                         }
                         start |= ui::icon_button(ui, theme, icons::ARROW_CLOCKWISE, 24.0, false, "Restart Session").clicked();
                     }
                 });
             });
         });
+        if let Some(index) = closed {
+            self.close(index);
+        }
+        if let Some(cli) = added {
+            self.open(cli);
+            start |= cwd.and_then(crate::wsl::parse).is_some() || locate(CLIS[cli].1).is_some();
+        }
         if self.tab != before
-            && let Some(session) = &mut self.sessions[self.tab]
+            && let Some(session) = &mut self.tabs[self.tab].session
         {
             session.focus();
         }
 
-        let alive = self.sessions.iter().flatten().any(Terminal::is_alive);
+        let alive = self.tabs.iter().filter_map(|t| t.session.as_ref()).any(Terminal::is_alive);
         self.review.tick(alive, &ctx, cmds);
         let max = body.height();
         let height = self.review.height(max, strip);
@@ -350,7 +412,7 @@ impl AiPanel {
             self.review.splitter(ui, theme, rect, strip, max);
         }
         self.review.dialog(ui);
-        let running = self.sessions[self.tab].as_ref().is_some_and(Terminal::is_alive);
+        let running = self.session().is_some_and(Terminal::is_alive);
         for act in self.mcp.ui(&ctx, theme, cwd, running) {
             match act {
                 crate::mcp::Act::Restart => start = true,
@@ -364,7 +426,7 @@ impl AiPanel {
         }
         self.gemini_dialog(&ctx);
         if let Some((text, at)) = self.pending.take() {
-            match &mut self.sessions[self.tab] {
+            match &mut self.tabs[self.tab].session {
                 Some(s) if s.is_alive() && (s.bracketed() && ctx.input(|i| i.time) >= at || ctx.input(|i| i.time) > at + 20.0) => {
                     s.paste(&text);
                     s.focus();
@@ -377,9 +439,10 @@ impl AiPanel {
             }
         }
 
-        let (name, cli, _) = CLIS[self.tab];
-        let ended = self.sessions[self.tab].as_ref().is_some_and(|s| !s.is_alive());
-        let note = match &self.errors[self.tab] {
+        let (kind, id) = (self.tabs[self.tab].cli, self.tabs[self.tab].id);
+        let (name, cli, _) = CLIS[kind];
+        let ended = self.session().is_some_and(|s| !s.is_alive());
+        let note = match &self.tabs[self.tab].error {
             Some(error) => Some((error.clone(), theme.error)),
             None => ended.then(|| (format!("The {name} session ended."), theme.text_dim)),
         };
@@ -394,21 +457,21 @@ impl AiPanel {
         self.focused = false;
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             ui.set_clip_rect(body.intersect(ui.clip_rect()));
-            match &mut self.sessions[self.tab] {
+            let current = &mut self.tabs[self.tab];
+            match &mut current.session {
                 Some(session) => {
-                    let booting = &mut self.booting[self.tab];
-                    *booting &= session.is_alive() && session.text().trim().is_empty();
+                    current.booting &= session.is_alive() && session.text().trim().is_empty();
                     session.ui(ui, theme, font_size, cmds);
                     self.focused = session.has_focus();
-                    if *booting {
+                    if current.booting {
                         starting(ui, theme, body, name);
                     }
                     self.blocks_ui(ui, theme, cmds);
                 }
                 None => {
                     let wsl = cwd.and_then(crate::wsl::parse).is_some();
-                    let found = wsl || *self.found[self.tab].get_or_insert_with(|| locate(cli).is_some());
-                    ui.set_opacity(ui::fade_in(ui, Id::new(("ai_start", self.tab))));
+                    let found = wsl || *self.found[kind].get_or_insert_with(|| locate(cli).is_some());
+                    ui.set_opacity(ui::fade_in(ui, Id::new(("ai_start", id))));
                     ui.vertical_centered(|ui| {
                         ui.add_space(28.0);
                         ui.label(RichText::new(icons::ROBOT).size(30.0).color(theme.text_dim));
@@ -429,7 +492,7 @@ impl AiPanel {
         if start {
             self.start(settings, cwd, &ctx);
         } else if setup {
-            let (program, args) = install(self.tab);
+            let (program, args) = install(kind);
             self.spawn((program, args, vec![]), cwd, &ctx);
         }
     }
@@ -458,20 +521,41 @@ mod tests {
         let mut cmds = vec![];
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, &Theme::dark(), &mut Settings::default(), None, &mut Default::default(), &mut cmds));
         out.textures_delta.clear();
-        assert!(panel.sessions.iter().all(Option::is_none));
+        assert!(panel.tabs.len() == 1 && panel.tabs[0].session.is_none());
         assert!(!panel.exec(&Command::Copy, &ctx));
 
         assert!(locate("halo-no-such-cli-xyz").is_none());
         panel.spawn(launch("halo-no-such-cli-xyz", None, &Map::new()), None, &ctx);
         let started = std::time::Instant::now();
-        let ended = |p: &AiPanel| p.errors[0].is_some() || p.sessions[0].as_ref().is_some_and(|s| !s.is_alive());
+        let ended = |p: &AiPanel| p.tabs[0].error.is_some() || p.tabs[0].session.as_ref().is_some_and(|s| !s.is_alive());
         while !ended(&panel) && started.elapsed() < std::time::Duration::from_secs(15) {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(ended(&panel));
-        assert_eq!(panel.sessions[0].is_some(), cfg!(windows));
+        assert_eq!(panel.tabs[0].session.is_some(), cfg!(windows));
         assert_eq!(install(2).1.last().unwrap().split(' ').next_back(), Some("@google/gemini-cli"));
         assert!(install(3).1.iter().any(|a| a.ends_with("opencode-ai")));
+    }
+
+    #[test]
+    fn opens_numbered_session_tabs_and_keeps_one_after_closing() {
+        let mut panel = AiPanel::default();
+        panel.ensure();
+        panel.open(0);
+        panel.open(1);
+        let labels = |p: &AiPanel| p.tabs.iter().map(Tab::label).collect::<Vec<_>>();
+        assert_eq!(labels(&panel), ["Claude", "Claude 2", "Codex"]);
+        assert_eq!(panel.tab, 2);
+        panel.close(0);
+        assert_eq!((labels(&panel), panel.tab), (vec!["Claude 2".to_owned(), "Codex".to_owned()], 1));
+        panel.open(0);
+        assert_eq!(labels(&panel)[2], "Claude");
+        let ids: Vec<u64> = panel.tabs.iter().map(|t| t.id).collect();
+        assert!(ids.windows(2).all(|w| w[0] != w[1]));
+        for _ in 0..3 {
+            panel.close(panel.tab);
+        }
+        assert_eq!((labels(&panel), panel.tab), (vec!["Claude".to_owned()], 0));
     }
 
     #[test]
