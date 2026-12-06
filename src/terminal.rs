@@ -320,6 +320,7 @@ pub struct Terminal {
     want_focus: bool,
     wheel: f32,
     presses: u8,
+    wheeled: bool,
     last_input: f64,
     task: Option<String>,
     pub pid: Option<u32>,
@@ -423,6 +424,7 @@ impl Terminal {
             want_focus: true,
             wheel: 0.0,
             presses: 1,
+            wheeled: false,
             last_input: 0.0,
             task: task.map(str::to_owned),
             pid,
@@ -946,6 +948,40 @@ impl Terminal {
         if self.find.open {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
+        if resp.hovered() {
+            self.wheel += ui.input(|i| i.smooth_scroll_delta.y);
+            let lines = (self.wheel / cell.y) as i32;
+            if lines != 0 {
+                self.wheel -= lines as f32 * cell.y;
+                if mode.intersects(TermMode::MOUSE_MODE) {
+                    let at = resp.hover_pos().map(|pos| self.point_at(rect, pos, cell, 0).0).unwrap_or_default();
+                    let report = encode_wheel(lines > 0, at.column.0, at.line.0 as usize, mode.contains(TermMode::SGR_MOUSE));
+                    for _ in 0..lines.unsigned_abs() {
+                        self.write(report.clone());
+                    }
+                } else if mode.contains(TermMode::ALT_SCREEN) {
+                    let key = if lines > 0 { Key::ArrowUp } else { Key::ArrowDown };
+                    for _ in 0..lines.unsigned_abs() {
+                        if let Some(bytes) = encode_key(key, Modifiers::NONE, mode.contains(TermMode::APP_CURSOR), self.windows_word_erase) {
+                            self.write(bytes);
+                        }
+                    }
+                } else {
+                    self.term.lock().scroll_display(Scroll::Delta(lines));
+                    self.wheeled |= resp.is_pointer_button_down_on();
+                }
+            }
+        }
+        let selecting = resp.dragged() && self.term.lock().selection.is_some();
+        if selecting
+            && let Some(pos) = resp.interact_pointer_pos()
+            && !rect.y_range().contains(pos.y)
+        {
+            let over = if pos.y < rect.top() { rect.top() - pos.y } else { pos.y - rect.bottom() };
+            let lines = ((over / cell.y).ceil() as i32).clamp(1, 5);
+            self.term.lock().scroll_display(Scroll::Delta(if pos.y < rect.top() { lines } else { -lines }));
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         let offset = self.term.lock().grid().display_offset();
         let link = match (ui.input(|i| i.modifiers.command), resp.hover_pos()) {
             (true, Some(pos)) => self.hovered_link(self.point_at(rect, pos, cell, offset).0),
@@ -964,6 +1000,7 @@ impl Terminal {
             let (point, side) = self.point_at(rect, pos, cell, offset);
             let mut term = self.term.lock();
             if ui.input(|i| i.pointer.primary_pressed()) && resp.is_pointer_button_down_on() {
+                self.wheeled = false;
                 self.presses = ui::press_count(ui, id, pos);
                 if self.presses > 1 {
                     term.selection = Some(Selection::new(if self.presses == 2 { SelectionType::Semantic } else { SelectionType::Lines }, point, side));
@@ -982,7 +1019,7 @@ impl Terminal {
                 term.selection = Some(Selection::new(SelectionType::Lines, point, side));
             } else if resp.double_clicked() {
                 term.selection = Some(Selection::new(SelectionType::Semantic, point, side));
-            } else if resp.clicked() && link.is_none() {
+            } else if resp.clicked() && link.is_none() && !self.wheeled {
                 term.selection = None;
             }
             if resp.secondary_clicked() {
@@ -1005,27 +1042,6 @@ impl Terminal {
         }
         if resp.hovered() {
             ctx.set_cursor_icon(if link.is_some() { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Text });
-            self.wheel += ui.input(|i| i.smooth_scroll_delta.y);
-            let lines = (self.wheel / cell.y) as i32;
-            if lines != 0 {
-                self.wheel -= lines as f32 * cell.y;
-                if mode.intersects(TermMode::MOUSE_MODE) {
-                    let at = resp.hover_pos().map(|pos| self.point_at(rect, pos, cell, 0).0).unwrap_or_default();
-                    let report = encode_wheel(lines > 0, at.column.0, at.line.0 as usize, mode.contains(TermMode::SGR_MOUSE));
-                    for _ in 0..lines.unsigned_abs() {
-                        self.write(report.clone());
-                    }
-                } else if mode.contains(TermMode::ALT_SCREEN) {
-                    let key = if lines > 0 { Key::ArrowUp } else { Key::ArrowDown };
-                    for _ in 0..lines.unsigned_abs() {
-                        if let Some(bytes) = encode_key(key, Modifiers::NONE, mode.contains(TermMode::APP_CURSOR), self.windows_word_erase) {
-                            self.write(bytes);
-                        }
-                    }
-                } else {
-                    self.term.lock().scroll_display(Scroll::Delta(lines));
-                }
-            }
         }
 
         let fade = ui::fade_in(ui, id.with("born"));
@@ -2313,6 +2329,38 @@ mod tests {
         assert_eq!(terminal.selection().as_deref(), Some("alpha beta"));
         drag(&mut terminal, at(7.5), None);
         assert_eq!(terminal.selection().as_deref(), Some("beta"));
+    }
+
+    #[test]
+    fn dragging_a_selection_past_the_top_scrolls_back_and_keeps_it() {
+        let ctx = egui::Context::default();
+        let (program, args): (&str, Vec<String>) = if cfg!(windows) { ("cmd.exe", vec![]) } else { ("sh", vec![]) };
+        let mut terminal = Terminal::spawn(1, "test", program, &args, None, ctx.clone()).unwrap();
+        let theme = Theme::dark();
+        let frame = |terminal: &mut Terminal, events: Vec<Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 300.0))), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| terminal.ui(ui, &theme, 14.0, &mut vec![]));
+            out.textures_delta.clear();
+        };
+        frame(&mut terminal, vec![]);
+        frame(&mut terminal, vec![]);
+        terminal.write(if cfg!(windows) { b"for /L %i in (1,1,80) do @echo row%i\r".to_vec() } else { b"for i in $(seq 1 80); do echo row$i; done\r".to_vec() });
+        assert!(wait_for(|| terminal.text().contains("row80")), "{}", terminal.text());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let rect = ctx.read_response(Id::new(("terminal", 1u64))).unwrap().rect;
+        let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let start = rect.center();
+        frame(&mut terminal, vec![Event::PointerMoved(start)]);
+        frame(&mut terminal, vec![button(start, true)]);
+        frame(&mut terminal, vec![Event::PointerMoved(start - egui::vec2(0.0, 30.0))]);
+        let above = pos2(start.x, rect.top() - 40.0);
+        for _ in 0..6 {
+            frame(&mut terminal, vec![Event::PointerMoved(above)]);
+        }
+        let scrolled = terminal.term.lock().grid().display_offset();
+        frame(&mut terminal, vec![button(above, false)]);
+        assert!(scrolled > 0, "the view scrolls back while the drag is above the terminal");
+        assert!(terminal.selection().is_some_and(|s| s.lines().count() > 2));
     }
 
     fn integrated(program: &str, base: &[&str], lines: &[&str]) -> (Terminal, Vec<Record>, PathBuf) {
