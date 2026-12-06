@@ -1198,9 +1198,18 @@ impl Halo {
                 ui.add_space(4.0);
                 for folder in self.session.recent.iter().take(6) {
                     let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
-                    let resp = ui
-                        .add(egui::Button::new(RichText::new(name).color(theme.text)).frame(false))
-                        .on_hover_text(folder.to_string_lossy());
+                    let id = Id::new(("recent_hot", folder));
+                    let hot = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+                    let text = match hot {
+                        true => RichText::new(name).color(theme.accent).underline(),
+                        false => RichText::new(name).color(theme.text),
+                    };
+                    let resp = ui.add(egui::Button::new(text).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.hovered() != hot {
+                        ui.data_mut(|d| d.insert_temp(id, resp.hovered()));
+                        ui.ctx().request_repaint();
+                    }
+                    let resp = resp.on_hover_text(folder.to_string_lossy());
                     if resp.clicked() {
                         self.cmds.push(open_recent(folder));
                     }
