@@ -114,8 +114,9 @@ fn main() -> eframe::Result {
             std::process::exit(launch(&args, &dir));
         }
     }
-    windows::set_secondary(args.new_window);
     let server = if test { None } else { ipc::claim(&dir, restart) };
+    // a new window started while no other instance holds the server becomes the main one
+    windows::set_secondary(args.new_window && server.is_none());
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Halo")
         .with_app_id("halo")

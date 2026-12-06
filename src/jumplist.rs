@@ -64,12 +64,13 @@ unsafe fn build(folders: &[PathBuf], files: &[PathBuf]) -> windows::core::Result
             }
         }
         let room = (slots as usize * 2 / 3).max(1);
-        for (category, paths, take, icon) in [("Recent Folders", folders, room, 3), ("Recent", files, (slots as usize).saturating_sub(room).max(1), 0)] {
+        for (category, paths, take, icon, new) in [("Recent Folders", folders, room, 3, true), ("Recent", files, (slots as usize).saturating_sub(room).max(1), 0, false)] {
             let items = collection()?;
             let mut count = 0;
-            for path in paths.iter().filter(|p| !gone.contains(&quote(p))).take(take) {
+            let args = |path: &std::path::Path| if new { format!("{} {}", crate::windows::FLAG, quote(path)) } else { quote(path) };
+            for path in paths.iter().filter(|p| !gone.contains(&quote(p)) && !gone.contains(&args(p.as_path()))).take(take) {
                 let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-                items.AddObject(&link(&name, &quote(path), Some(icon))?)?;
+                items.AddObject(&link(&name, &args(path), Some(icon))?)?;
                 count += 1;
             }
             if count > 0 {
