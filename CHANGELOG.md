@@ -6,6 +6,31 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-05
+
+### Added
+
+- The AI panel holds several sessions at once. The + button opens another
+  tab for Claude, Codex, Gemini or OpenCode (Claude 2, Codex, ...) and starts
+  it; the x on a tab or a middle click closes it (#58).
+- Folders under Recent on the home screen change color and underline on
+  hover (#59).
+
+### Changed
+
+- A recent folder picked from the taskbar icon's right-click menu opens in a
+  new window instead of replacing the folder of the open one (#62).
+
+### Fixed
+
+- Dragging a terminal selection above or below the terminal scrolls it, so
+  the selection keeps growing, and the mouse wheel during a selection no
+  longer clears it (#57).
+- Opening another folder always starts a new terminal in that folder, even
+  when a terminal running a command is kept (#60).
+- The release notes tab after an update opens beside the open tabs instead of
+  taking the place of the preview tab (#61).
+
 ## [0.2.9] - 2026-12-05
 
 ### Added

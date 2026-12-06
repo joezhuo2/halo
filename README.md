@@ -491,9 +491,12 @@ Each of these can be switched off under **Settings > Text Editor**.
 ### AI panel
 
 - `Ctrl+Alt+I` (Toggle AI Panel), or the robot button in the status bar, opens a panel with a
-  **Claude**, **Codex**, **Gemini** and **OpenCode** tab. Each runs that CLI
-  in the open folder when you press **Start session**. Nothing starts until
-  you ask.
+  **Claude** tab. It runs that CLI in the open folder when you press
+  **Start session**. Nothing starts until you ask.
+- The **+** button opens another session tab for **Claude**, **Codex**,
+  **Gemini** or **OpenCode** and starts it. Run as many as you like side by
+  side (Claude, Claude 2, ...); the x on a tab, or a middle click, closes it
+  and stops its session.
 - If a CLI is missing, the tab offers **Install <name> CLI**, which runs the
   official installer (Claude's install script, or `npm install -g` for the
   others) in the panel's terminal.
@@ -647,7 +650,8 @@ what it searches:
 - **Open Recent** (`Ctrl+R`, or File > Open Recent) lists the recent folders
   and files to open again.
 - **Windows:** right-click the taskbar icon for recent folders, recent files
-  and New Window. Pin an item to keep it in the list.
+  and New Window. A recent folder opens in a new window, so the current one
+  keeps its folder. Pin an item to keep it in the list.
 - **macOS:** the native traffic lights sit in the title bar, and the green
   button opens a fullscreen Space.
 
