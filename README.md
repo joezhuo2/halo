@@ -256,7 +256,8 @@ Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If your
   are not.
 - **Markdown preview** (`Ctrl+Shift+V`, or `Ctrl+K V` to the side) follows
   the source as you type and scroll. Tables size their columns to the
-  content and code blocks have a copy button. It renders the HTML that
+  content and code blocks have a copy button. Drag to select text and
+  `Ctrl+C` to copy it. It renders the HTML that
   READMEs use (centred images and badges, `<details>`, `<kbd>`, tables,
   `<sub>`/`<sup>`, alignment), typesets TeX math (`$...$`, `$$...$$` and
   `math` code blocks) and draws Mermaid flowcharts, sequence diagrams and
@@ -308,7 +309,8 @@ Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If your
 - **EditorConfig** is built in: indentation, line endings, charset, trailing
   whitespace and final newline follow `.editorconfig` files.
 - **Hot exit:** unsaved and untitled files come back the next time Halo
-  opens. When a file you changed also changes on disk, a bar offers Compare,
+  opens. A file changed by another program reloads by itself within about a
+  second. When a file you changed also changes on disk, a bar offers Compare,
   Use Disk Version and Overwrite.
 - **Process Explorer** (Developer: Open Process Explorer): CPU and memory of
   Halo and every process it started (language servers, terminals, debug
