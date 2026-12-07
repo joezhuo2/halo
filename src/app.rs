@@ -1340,6 +1340,9 @@ impl Halo {
             self.editors.refresh_blame();
             self.timeline.reload();
         }
+        if self.editors.watch_disk(&ctx) {
+            self.git.refresh(&ctx);
+        }
         if self.session.workspace.is_multi() {
             let active = self.editors.active_path();
             self.git.follow(active.as_deref(), &ctx);

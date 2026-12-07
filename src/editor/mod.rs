@@ -9,6 +9,7 @@ mod clipboard;
 mod decor;
 pub mod diff;
 mod diff_view;
+mod disk_watch;
 mod emmet;
 mod folding;
 mod grid;
@@ -363,6 +364,7 @@ pub struct Editors {
     grid: grid::Grid,
     searches: Vec<(u64, std::sync::mpsc::Receiver<String>)>,
     links: md_links::Links,
+    disk_watch: disk_watch::DiskWatch,
     ai: ai_inline::Ai,
     chat: chat::Chat,
     pub vim: vim::Vim,
@@ -758,6 +760,7 @@ impl Editors {
             grid: Default::default(),
             searches: vec![],
             links: Default::default(),
+            disk_watch: Default::default(),
             ai: Default::default(),
             chat: Default::default(),
         }
@@ -1925,14 +1928,28 @@ impl Editors {
     }
 
     pub fn reload_clean(&mut self) {
+        self.reload(true);
+    }
+
+    pub fn watch_disk(&mut self, ctx: &egui::Context) -> bool {
+        let open = self.docs.values().filter_map(|d| Some((d.buf.path.as_ref()?, d.buf.disk)));
+        self.disk_watch.poll(ctx, open) && self.reload(false)
+    }
+
+    fn reload(&mut self, all: bool) -> bool {
+        let mut reloaded = false;
         self.links.stale();
         for doc in self.docs.values_mut().filter(|d| !d.buf.is_dirty() && d.content.is_text() && !d.buf.large) {
             let Some(path) = doc.buf.path.clone() else { continue };
+            if !all && buffer::disk_time(&path) == doc.buf.disk {
+                continue;
+            }
             match Document::load(&path) {
                 Ok(buf) if buf.rope != doc.buf.rope => {
                     doc.hl = Highlighter::new(Some(&path), &buf.rope);
                     doc.max_cols = (0, 0);
                     doc.buf = buf;
+                    reloaded = true;
                 }
                 Ok(buf) => (doc.buf.disk, doc.buf.disk_hash) = (buf.disk, buf.disk_hash),
                 Err(_) => {}
@@ -1941,6 +1958,7 @@ impl Editors {
         for doc in self.docs.values_mut().filter(|d| d.buf.is_dirty() && d.buf.disk.is_some()) {
             doc.stale = doc.buf.disk_changed();
         }
+        reloaded
     }
 
     pub fn path_changed(&mut self, old: &Path, new: Option<&Path>) {
@@ -5298,6 +5316,26 @@ three
         frame(&ctx, &mut editors, vec![]);
         let file = editors.tests.of(&path).unwrap();
         assert_eq!((file.tests[0].0, file.failures.len(), file.coverage.is_none()), (2, 0, true));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn watching_reloads_only_files_whose_disk_time_changed() {
+        let path = std::env::temp_dir().join(format!("halo-watch-test-{}.txt", std::process::id()));
+        std::fs::write(&path, "one
+").unwrap();
+        let mut editors = Editors::new();
+        editors.open(&path);
+        editors.finish_loads();
+        assert!(!editors.reload(false));
+        std::fs::write(&path, "two
+").unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        assert!(editors.reload(false));
+        assert_eq!(editors.docs.values().next().unwrap().buf.rope.to_string(), "two
+");
+        assert!(!editors.reload(false));
         let _ = std::fs::remove_file(&path);
     }
 
