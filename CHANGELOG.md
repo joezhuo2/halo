@@ -6,6 +6,17 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-07
+
+### Fixed
+
+- A file changed outside Halo, for example by an AI session or a tool in WSL,
+  is reloaded in its open tab within about a second when it has no unsaved
+  edits. Before, it stayed stale until a Git action in Halo or a restart
+  (#64).
+- Text in the Markdown preview can be selected by dragging, across
+  paragraphs, tables and code blocks, and copied with `Ctrl+C` (#65).
+
 ## [0.2.10] - 2026-12-05
 
 ### Added
