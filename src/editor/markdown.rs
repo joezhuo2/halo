@@ -8,6 +8,7 @@ use super::math::{self, MathBox};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::text_selection::LabelSelectionState;
 use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ropey::Rope;
@@ -748,7 +749,7 @@ impl Paint<'_> {
         let (mut job, links, marks) = self.job(spans, size, color, ui.available_width());
         job.halign = self.halign;
         let galley = ui.painter().layout_job(job);
-        let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click_and_drag());
         let origin = rect.min - galley.rect.min.to_vec2();
         for (start, mark) in &marks {
             if let Mark::Kbd(end) = mark {
@@ -757,7 +758,7 @@ impl Paint<'_> {
                 }
             }
         }
-        ui.painter().galley(origin, galley.clone(), color);
+        LabelSelectionState::label_text_selection(ui, &resp, origin, galley.clone(), color, Stroke::NONE);
         for (start, mark) in &marks {
             if let Mark::Math(b) = mark
                 && let Some((base, _)) = glyph_at(&galley, *start)
@@ -818,9 +819,9 @@ impl Paint<'_> {
         job.wrap.max_width = (ui.available_width() - 20.0).max(40.0);
         let galley = ui.painter().layout_job(job);
         let width = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(vec2(width, galley.size().y + 20.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, galley.size().y + 20.0), Sense::click_and_drag());
         ui.painter().rect_filled(rect, CornerRadius::same(4), theme.panel);
-        ui.painter().galley(rect.min + vec2(10.0, 10.0), galley, theme.text);
+        LabelSelectionState::label_text_selection(ui, &resp, rect.min + vec2(10.0, 10.0), galley, theme.text, Stroke::NONE);
         if resp.double_clicked() {
             self.out.push(Out::Reveal(line));
         }
@@ -1320,6 +1321,45 @@ mod tests {
         frame(&mut tab, vec![click(false)]);
         let found = frame(&mut tab, vec![]);
         assert!(found.iter().any(|f| f.0.contains("Hidden")), "{found:?}");
+    }
+
+    #[test]
+    fn drag_selects_text_across_blocks_and_copies_it() {
+        let ctx = egui::Context::default();
+        let (theme, buf, mut tab) = (Theme::dark(), Document::from_text("First words
+
+```
+code
+```
+
+Last words
+", "a.md".into()), MdTab::default());
+        let preview = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+        let frame = |tab: &mut MdTab, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(preview), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                tab.ui(ui, &theme, preview, &buf, 0, 14.0);
+            });
+            out.textures_delta.clear();
+            let (mut found, mut rects) = (vec![], vec![]);
+            texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>(), &mut found, &mut rects);
+            let copied = out.platform_output.commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            });
+            (found, copied)
+        };
+        frame(&mut tab, vec![]);
+        let (found, _) = frame(&mut tab, vec![]);
+        let rect = |text: &str| found.iter().find(|f| f.0.starts_with(text)).unwrap().1;
+        let (from, to) = (rect("First").left_center() + vec2(1.0, 0.0), rect("Last").right_center() - vec2(1.0, 0.0));
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut tab, vec![egui::Event::PointerMoved(from), button(from, true)]);
+        frame(&mut tab, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut tab, vec![button(to, false)]);
+        let (_, copied) = frame(&mut tab, vec![egui::Event::Copy]);
+        let copied = copied.expect("the selection is copied");
+        assert!(copied.starts_with("First words") && copied.contains("code") && copied.ends_with("Last words"), "{copied:?}");
     }
 
     #[test]
