@@ -1007,7 +1007,7 @@ fn installed(ui: &mut Ui, theme: &Theme) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
         ui::fit(ui, rect.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(13.0), theme.text, 218.0);
         let at = rect.left_center() + vec2(230.0, 0.0);
-        ui::fit(ui, at, Align2::LEFT_CENTER, &extensions, FontId::proportional(12.5), theme.text_dim, rect.width() - 230.0);
+        ui::fit(ui, at, Align2::LEFT_CENTER, extensions, FontId::proportional(12.5), theme.text_dim, rect.width() - 230.0);
     }
 }
 
