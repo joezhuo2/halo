@@ -1916,7 +1916,6 @@ impl BottomPanel {
                                 _ if at + 1 == count => ("└", FontId::monospace(13.0)),
                                 _ => ("├", FontId::monospace(13.0)),
                             };
-                            let p = ui.painter().with_clip_rect(r.shrink2(vec2(26.0, 0.0)).translate(vec2(-16.0, 0.0)));
                             let pane = &mut group.panes[at];
                             let failed = pane.failed();
                             ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, icon, font, pane.tint(theme));
@@ -1935,7 +1934,7 @@ impl BottomPanel {
                                     }
                                 }
                                 None => {
-                                    p.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, pane.title(), FontId::proportional(12.5), theme.text);
+                                    ui::fit(ui, pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, &pane.title(), FontId::proportional(12.5), theme.text, r.width() - 74.0);
                                 }
                             }
                             let mut to_editor = false;
@@ -2104,10 +2103,10 @@ fn problems_ui(
             let name = shown.file_name().unwrap_or(shown.as_os_str()).to_string_lossy();
             let folder = shown.parent().map(|dir| dir.to_string_lossy()).unwrap_or_default();
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-            let painter = ui.painter().with_clip_rect(r);
+            let max = r.right() - 12.0;
             let title = format!("{}  {name}", icons::FILE_CODE);
-            let end = painter.text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, title, FontId::proportional(12.5), theme.text);
-            painter.text(pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, folder, FontId::proportional(11.5), theme.text_dim);
+            let end = ui::fit(ui, r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, &title, FontId::proportional(12.5), theme.text, max - r.left() - 12.0);
+            ui::fit(ui, pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, &folder, FontId::proportional(11.5), theme.text_dim, max - end.right() - 10.0);
             for problem in items {
                 let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                 ui::row_bg(ui, theme, r, row.id, row.hovered(), false);
@@ -2120,9 +2119,13 @@ fn problems_ui(
                 let painter = ui.painter().with_clip_rect(r);
                 painter.text(r.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(13.0), color);
                 let message = problem.message.lines().next().unwrap_or_default();
-                let end = painter.text(r.left_center() + vec2(50.0, 0.0), Align2::LEFT_CENTER, message, FontId::proportional(12.5), theme.text);
+                // the row's own tooltip already shows the whole message
+                let max = r.right() - 12.0;
+                let galley = ui::elide(ui, message, FontId::proportional(12.5), theme.text, max - r.left() - 50.0);
+                let end = r.left() + 50.0 + galley.size().x;
+                painter.galley(pos2(r.left() + 50.0, r.center().y - galley.size().y / 2.0), galley, theme.text);
                 let place = format!("{}  [Ln {}, Col {}]", problem.source, problem.start.0 + 1, problem.start.1 + 1);
-                painter.text(pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, place, FontId::proportional(11.5), theme.text_dim);
+                ui::fit(ui, pos2(end + 10.0, r.center().y), Align2::LEFT_CENTER, &place, FontId::proportional(11.5), theme.text_dim, max - end - 10.0);
                 if row.clicked() {
                     cmds.push(Command::OpenPath(path.clone()));
                     cmds.push(Command::GoTo(problem.start.0 + 1, problem.start.1 + 1));

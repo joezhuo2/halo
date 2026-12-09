@@ -775,11 +775,13 @@ impl Editors {
         painter.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
         let (left_label, right_label) = (Spec::label(Some(&d.spec.left)), Spec::label(d.spec.right.as_deref()));
         let font = FontId::proportional(12.0);
+        // the status text and the buttons take about 280 px at the right end of the bar
+        let end = bar.right() - 280.0;
         if d.inline {
-            painter.text(bar.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, format!("{left_label}  vs  {right_label}"), font, theme.text_dim);
+            ui::fit(ui, bar.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, &format!("{left_label}  vs  {right_label}"), font, theme.text_dim, end - bar.left() - 12.0);
         } else {
-            painter.text(bar.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, left_label, font.clone(), theme.text_dim);
-            painter.text(pos2(right_col.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, right_label, font, theme.text_dim);
+            ui::fit(ui, bar.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, &left_label, font.clone(), theme.text_dim, right_col.left().min(end) - bar.left() - 24.0);
+            ui::fit(ui, pos2(right_col.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, &right_label, font, theme.text_dim, end - right_col.left() - 12.0);
         }
         let line = doc.buf.line_of(tab.sels.first().map_or(0, |s| s.head));
         let hunks = &d.model.hunks;
@@ -1374,8 +1376,6 @@ mod tests {
         crate::git::exec(dir, &["diff", "--cached", "--no-color", "-U0"]).unwrap()
     }
 
-    fn hunks(editors: &Editors) -> usize {
-        active(editors).0.diff.as_ref().map_or(0, |d| d.model.hunks.len())
     #[test]
     fn diffs_open_in_the_preview_tab_and_replace_each_other() {
         let ctx = egui::Context::default();
@@ -1393,6 +1393,8 @@ mod tests {
         assert_eq!(titles(&editors), [(Some("a.txt (staged)".to_owned()), true)], "the next diff takes the place of the preview tab");
     }
 
+    fn hunks(editors: &Editors) -> usize {
+        active(editors).0.diff.as_ref().map_or(0, |d| d.model.hunks.len())
     }
 
     fn click_bar(ctx: &egui::Context, editors: &mut Editors, id: u64, line: usize) -> bool {

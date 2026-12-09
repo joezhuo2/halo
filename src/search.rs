@@ -491,8 +491,9 @@ impl Search {
                             };
                             painter.text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(14.0), tint);
                         }
-                        let end = painter.text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(12.5), color);
-                        painter.text(egui::pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(11.5), theme.text_dim);
+                        let max = r.right() - 10.0;
+                        let end = ui::fit(ui, r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, &label, FontId::proportional(12.5), color, max - r.left() - 32.0);
+                        ui::fit(ui, egui::pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, &detail, FontId::proportional(11.5), theme.text_dim, max - end.right() - 10.0);
                         let group = match index {
                             0 if self.recent_rows > 0 => Some("recently used"),
                             i if i == self.recent_rows && i > 0 => Some("other commands"),

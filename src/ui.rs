@@ -497,6 +497,32 @@ pub fn press_count(ui: &Ui, id: Id, pos: egui::Pos2) -> u8 {
     if near && now - before < delay * 2.0 { 3 } else if near && now - last < delay { 2 } else { 1 }
 }
 
+pub fn elide(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    ui.painter().layout_job(job)
+}
+
+// call after the row's own interact, so the tooltip area sits on top of it without taking its clicks
+pub fn elided_tip(ui: &Ui, rect: Rect, galley: &egui::Galley, text: &str) {
+    if galley.elided && ui.is_rect_visible(rect) {
+        let id = ui.id().with(("elided", text, rect.min.x as i32, rect.min.y as i32));
+        ui.interact(rect, id, Sense::hover()).on_hover_text(text);
+    }
+}
+
+// one line of painted text: what does not fit `width` ends in an ellipsis and shows whole in a tooltip
+pub fn fit(ui: &Ui, pos: egui::Pos2, anchor: Align2, text: &str, font: FontId, color: Color32, width: f32) -> Rect {
+    if width < 1.0 {
+        return Rect::from_min_size(pos, Vec2::ZERO);
+    }
+    let galley = elide(ui, text, font, color, width);
+    let rect = anchor.anchor_size(pos, galley.size());
+    elided_tip(ui, rect, &galley, text);
+    ui.painter().galley(rect.min, galley, color);
+    rect
+}
+
 pub fn with_alpha(color: Color32, t: f32) -> Color32 {
     color.gamma_multiply(t.clamp(0.0, 1.0))
 }
@@ -658,7 +684,7 @@ pub fn section(ui: &mut Ui, theme: &Theme, title: &str, open: &mut bool) -> Resp
     painter.rect_filled(rect, CornerRadius::ZERO, mix(theme.panel, theme.bar, 0.5 + 0.5 * h));
     painter.hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0, theme.border));
     caret(&painter, egui::pos2(rect.left() + 12.0, rect.center().y), t, theme.text);
-    painter.text(egui::pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, title, FontId::proportional(11.5), theme.text);
+    fit(ui, egui::pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, title, FontId::proportional(11.5), theme.text, rect.width() - 36.0);
     focus_ring(ui, theme, rect, resp.id);
     resp
 }
@@ -1029,5 +1055,33 @@ pub(crate) mod tests {
         assert!((0..20).all(|i| cubic_out(i as f32 / 20.0) <= cubic_out((i + 1) as f32 / 20.0)));
         assert!((0..50).all(|row| (0.35..=0.85).contains(&skeleton_fraction(row))));
         assert!((0..4).map(skeleton_fraction).any(|f| f != skeleton_fraction(0)));
+    }
+
+    #[test]
+    fn text_that_does_not_fit_ends_in_an_ellipsis_with_a_tooltip() {
+        let ctx = egui::Context::default();
+        let long = "a very long file name that does not fit in the row.rs";
+        let font = FontId::proportional(13.0);
+        let mut rects = vec![];
+        let mut cut = vec![];
+        let frame = |events: Vec<Event>, rects: &mut Vec<Rect>, cut: &mut Vec<bool>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 300.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                *rects = [(long, 400.0), (long, 120.0), (long, 0.0)].map(|(text, width)| fit(ui, pos2(10.0, 20.0), Align2::LEFT_CENTER, text, font.clone(), Color32::WHITE, width)).to_vec();
+                *cut = [400.0, 120.0].map(|width| elide(ui, long, font.clone(), Color32::WHITE, width).elided).to_vec();
+            });
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Text(t) => Some(t.galley.text().to_owned()), _ => None }).collect::<Vec<_>>()
+        };
+        frame(vec![], &mut rects, &mut cut);
+        assert_eq!(cut, [false, true]);
+        assert!(rects[0].width() > 120.0 && rects[1].width() <= 120.0 && rects[2].width() == 0.0, "{rects:?}");
+
+        let over = rects[1].center();
+        let mut texts = frame(vec![Event::PointerMoved(over)], &mut rects, &mut cut);
+        for _ in 0..120 {
+            texts = frame(vec![], &mut rects, &mut cut);
+        }
+        assert_eq!(texts.iter().filter(|t| *t == long).count(), 3, "both rows and the tooltip with the whole text: {texts:?}");
     }
 }

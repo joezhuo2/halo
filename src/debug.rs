@@ -1440,12 +1440,12 @@ fn row(ui: &mut Ui, theme: &Theme, selected: bool) -> (Rect, Response) {
 }
 
 fn pair(ui: &Ui, r: Rect, x: f32, theme: &Theme, name: &str, value: &str, value_color: Color32) {
-    let painter = ui.painter().with_clip_rect(r);
     let font = FontId::proportional(12.5);
-    let shown = painter.text(pos2(x, r.center().y), Align2::LEFT_CENTER, name, font.clone(), theme.text);
+    let max = r.right() - 12.0;
+    let shown = ui::fit(ui, pos2(x, r.center().y), Align2::LEFT_CENTER, name, font.clone(), theme.text, max - x);
     if !value.is_empty() {
         let first = value.lines().next().unwrap_or_default();
-        painter.text(pos2(shown.right() + 6.0, r.center().y), Align2::LEFT_CENTER, first, font, value_color);
+        ui::fit(ui, pos2(shown.right() + 6.0, r.center().y), Align2::LEFT_CENTER, first, font, value_color, max - shown.right() - 6.0);
     }
 }
 

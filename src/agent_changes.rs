@@ -272,8 +272,7 @@ impl Review {
             let (_, bar) = ui.allocate_space(vec2(rect.width(), NOTE));
             let color = if error == NOT_GIT { theme.text_dim } else { theme.error };
             ui.painter().rect_filled(bar, CornerRadius::ZERO, ui::mix(theme.panel, color, 0.12));
-            let clip = ui.painter().with_clip_rect(bar.shrink2(vec2(10.0, 0.0)));
-            clip.text(pos2(bar.left() + 10.0, bar.center().y), Align2::LEFT_CENTER, error, FontId::proportional(12.5), color);
+            ui::fit(ui, pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, error, FontId::proportional(12.5), color, bar.width() - 24.0);
         }
         let Some(snapshot) = self.snapshot.as_ref().filter(|s| !s.entries.is_empty()) else { return };
         let busy = self.job.is_some();
@@ -329,8 +328,8 @@ impl Review {
                     let (icon, color) = file_icon(name, theme);
                     painter.text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(15.0), color);
                 }
-                let drawn = painter.text(pos2(x + 21.0, y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color);
-                painter.text(pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, small, theme.text_dim);
+                let drawn = ui::fit(ui, pos2(x + 21.0, y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color, right - x - 21.0);
+                ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, small, theme.text_dim, right - drawn.right() - 8.0);
                 if resp.clicked() {
                     let args = ["diff", &snapshot.tree, "--", &change.path].map(str::to_owned).to_vec();
                     cmds.push(Command::OpenDiff(format!("{name} (Agent Changes)"), args));

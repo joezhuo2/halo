@@ -101,7 +101,7 @@ impl Explorer {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
                             let painter = ui.painter().with_clip_rect(r);
                             painter.text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, icons::FOLDER_OPEN, FontId::proportional(14.0), theme.text_dim);
-                            painter.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, &dir, FontId::proportional(12.5), theme.text_dim);
+                            ui::fit(ui, pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, &dir, FontId::proportional(12.5), theme.text_dim, r.width() - 44.0);
                         }
                         folder.clone_from(&dir);
                         let indent = if tree && !dir.is_empty() { 14.0 } else { 0.0 };
@@ -118,11 +118,10 @@ impl Explorer {
                             painter.text(pos2(r.left() + 12.0 + indent, r.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(15.0), color);
                         }
                         let tint = name_color(theme, tab.severity, None);
-                        let title = painter.layout_no_wrap(tab.title.clone(), FontId::proportional(13.0), tint);
-                        let after = r.left() + 34.0 + indent + title.size().x + 8.0;
-                        painter.galley(pos2(r.left() + 34.0 + indent, r.center().y - title.size().y / 2.0), title, tint);
+                        let max = close.left() - 4.0;
+                        let title = ui::fit(ui, pos2(r.left() + 34.0 + indent, r.center().y), Align2::LEFT_CENTER, &tab.title, FontId::proportional(13.0), tint, max - r.left() - 34.0 - indent);
                         if !tree && !dir.is_empty() {
-                            painter.text(pos2(after, r.center().y), Align2::LEFT_CENTER, dir, FontId::proportional(11.5), theme.text_dim);
+                            ui::fit(ui, pos2(title.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &dir, FontId::proportional(11.5), theme.text_dim, max - title.right() - 8.0);
                         }
                         if resp.hovered() || x.hovered() {
                             let hover = ui::anim(ui, x.id.with("hover"), x.hovered());

@@ -216,7 +216,7 @@ impl RemoteView {
                     let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
                     painter.text(pos2(x, r.center().y), Align2::LEFT_CENTER, icon, font.clone(), theme.text_dim);
                     let label = if needle.is_empty() { entry.path.rsplit('/').next().unwrap_or(&entry.path) } else { &entry.path };
-                    painter.text(pos2(x + 18.0, r.center().y), Align2::LEFT_CENTER, label, font.clone(), theme.text);
+                    ui::fit(ui, pos2(x + 18.0, r.center().y), Align2::LEFT_CENTER, label, font.clone(), theme.text, r.right() - 12.0 - x - 18.0);
                     if resp.clicked() {
                         clicked = Some((*entry).clone());
                     }

@@ -191,7 +191,8 @@ impl ProcessView {
                     ui::row_bg(ui, theme, r, resp.id, resp.hovered(), false);
                     let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
                     let name = if range.start + index == 0 { format!("{} (Halo)", row.name) } else { row.name.clone() };
-                    painter.text(pos2(r.left() + 12.0 + row.depth as f32 * 16.0, r.center().y), Align2::LEFT_CENTER, name, font.clone(), theme.text);
+                    let x = r.left() + 12.0 + row.depth as f32 * 16.0;
+                    ui::fit(ui, pos2(x, r.center().y), Align2::LEFT_CENTER, &name, font.clone(), theme.text, right(0) - columns[0].1 - 8.0 - x);
                     let cells = [format!("{:.1}", row.cpu), super::image_view::size_label(row.mem), row.pid.to_string()];
                     for (k, cell) in cells.into_iter().enumerate() {
                         painter.text(pos2(right(k) - 8.0, r.center().y), Align2::RIGHT_CENTER, cell, font.clone(), theme.text_dim);

@@ -629,8 +629,9 @@ fn row(ui: &mut Ui, theme: &Theme, depth: usize, open: Option<bool>, icon: &str,
         ui::caret(&painter, pos2(x + 4.0, r.center().y), if open { 1.0 } else { 0.0 }, theme.text_dim);
     }
     painter.text(pos2(x + 14.0, r.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(13.0), if strong { theme.accent } else { theme.text_dim });
-    let end = painter.text(pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), if strong { theme.accent } else { theme.text }).right();
-    painter.text(pos2(end + 8.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(11.5), theme.text_dim);
+    let max = r.right() - 12.0;
+    let end = ui::fit(ui, pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), if strong { theme.accent } else { theme.text }, max - x - 32.0).right();
+    ui::fit(ui, pos2(end + 8.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(11.5), theme.text_dim, max - end - 8.0);
     resp
 }
 

@@ -450,8 +450,7 @@ impl AiPanel {
             let bar = Rect::from_min_max(pos2(body.left(), body.bottom() - 28.0), body.max);
             body.max.y = bar.top();
             ui.painter().rect_filled(bar, CornerRadius::ZERO, ui::mix(theme.panel, color, 0.18));
-            let clip = ui.painter().with_clip_rect(bar.shrink2(vec2(10.0, 0.0)));
-            clip.text(pos2(bar.left() + 10.0, bar.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.5), color);
+            ui::fit(ui, pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, &text, FontId::proportional(12.5), color, bar.width() - 24.0);
         }
 
         self.focused = false;
