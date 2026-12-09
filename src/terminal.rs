@@ -2070,7 +2070,7 @@ fn problems_ui(
 ) {
     ui.horizontal(|ui| {
         ui.add_space(10.0);
-        ui.add(TextEdit::singleline(&mut filter.text).hint_text("Filter (e.g. text, path, source)").desired_width(220.0));
+        ui.add(TextEdit::singleline(&mut filter.text).margin(crate::ui::FIELD).hint_text("Filter (e.g. text, path, source)").desired_width(220.0));
         ui.add_space(4.0);
         for (index, (icon, tip)) in [(icons::X_CIRCLE, "Show Errors"), (icons::WARNING, "Show Warnings"), (icons::INFO, "Show Infos")].into_iter().enumerate() {
             if ui::icon_button(ui, theme, icon, 22.0, !filter.hide[index], tip).clicked() {

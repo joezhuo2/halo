@@ -231,7 +231,7 @@ impl StreamView {
             let status = format!("{}  ·  {} lines{}", super::image_view::size_label(scanned), lines, if done { "" } else { "  ·  indexing…" });
             ui.label(egui::RichText::new(status).size(12.0).color(theme.text_dim));
             ui.add_space(12.0);
-            let edit = ui.add(TextEdit::singleline(&mut self.query).hint_text("Search").desired_width(220.0));
+            let edit = ui.add(TextEdit::singleline(&mut self.query).margin(crate::ui::FIELD).hint_text("Search").desired_width(220.0));
             if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 match self.query == self.searched {
                     true => self.step(!ui.input(|i| i.modifiers.shift), rows),

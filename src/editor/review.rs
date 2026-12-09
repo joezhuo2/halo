@@ -383,7 +383,7 @@ impl Editors {
                             }
                             ui.add_space(6.0);
                             let reply = review.replies.entry(thread.id.clone()).or_default();
-                            ui.add(TextEdit::multiline(reply).hint_text("Reply...").desired_rows(2).desired_width(f32::INFINITY));
+                            ui.add(TextEdit::multiline(reply).margin(crate::ui::FIELD).hint_text("Reply...").desired_rows(2).desired_width(f32::INFINITY));
                             if ui.add_enabled(!busy && !reply.trim().is_empty(), egui::Button::new("Reply")).clicked() {
                                 changed = Some(Change::Reply(thread.id.clone(), reply.trim().to_owned()));
                             }
@@ -392,7 +392,7 @@ impl Editors {
                             let Some(draft) = review.draft.as_mut() else { return };
                             let side = if draft.left { " (original)" } else { "" };
                             ui.label(RichText::new(format!("New comment on line {}{side}", draft.line + 1)).size(11.5).color(theme.text_dim));
-                            let edit = ui.add(TextEdit::multiline(&mut draft.text).hint_text("Comment...").desired_rows(3).desired_width(f32::INFINITY));
+                            let edit = ui.add(TextEdit::multiline(&mut draft.text).margin(crate::ui::FIELD).hint_text("Comment...").desired_rows(3).desired_width(f32::INFINITY));
                             if std::mem::take(&mut review.focus) {
                                 edit.request_focus();
                             }

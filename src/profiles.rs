@@ -117,7 +117,7 @@ impl Dialog {
                 ui.heading("New Profile");
                 ui.label("A profile keeps its own settings, keyboard shortcuts, snippets and theme.");
                 ui.add_space(8.0);
-                let edit = ui.add(egui::TextEdit::singleline(name).hint_text("Profile name").desired_width(f32::INFINITY));
+                let edit = ui.add(egui::TextEdit::singleline(name).margin(crate::ui::FIELD).hint_text("Profile name").desired_width(f32::INFINITY));
                 if edit.gained_focus() || ui.memory(|m| m.focused().is_none()) {
                     edit.request_focus();
                 }
