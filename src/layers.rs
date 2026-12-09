@@ -112,6 +112,7 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("virtual_space", "editor.virtualSpace"),
     ("tab_close_button", "workbench.editor.tabCloseButton"),
     ("enable_preview", "workbench.editor.enablePreview"),
+    ("language_detection", "workbench.editor.languageDetection"),
     ("wrap_tabs", "workbench.editor.wrapTabs"),
     ("confirm_delete", "explorer.confirmDelete"),
     ("explorer_sort", "explorer.sortOrder"),
