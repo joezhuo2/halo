@@ -936,7 +936,8 @@ mod tests {
         frame(&ctx, &mut scm, &mut git, vec![]);
 
         click(&ctx, &mut scm, &mut git, 262.0, row);
-        git.wait(|g| g.changes(true).len() == 1 && g.changes(false).is_empty());
+        assert!(git.changes(true).len() == 1 && git.changes(false).is_empty(), "the row moves before git answers");
+        git.wait(|g| !g.busy() && !g.loading() && g.changes(true).len() == 1 && g.changes(false).is_empty());
 
         ctx.memory_mut(|m| m.request_focus(Id::new("scm_message")));
         frame(&ctx, &mut scm, &mut git, vec![]);
