@@ -747,9 +747,11 @@ impl Editors {
                 }
             }
             None => {
-                self.add_tab(doc, vec![Sel::caret(0)]);
+                self.active = self.active.min(self.groups.len() - 1);
+                self.place(doc, true);
                 let pos = first.zip(self.docs.get(&doc)).map(|(line, d)| d.buf.line_start(line));
-                if let Some(tab) = self.groups[self.active].tabs.last_mut() {
+                let group = &mut self.groups[self.active];
+                if let Some(tab) = group.tabs.get_mut(group.active) {
                     tab.diff = Some(Box::new(fresh));
                     if let Some(pos) = pos {
                         (tab.sels, tab.reveal) = (vec![Sel::caret(pos)], Some(pos));
@@ -1374,6 +1376,23 @@ mod tests {
 
     fn hunks(editors: &Editors) -> usize {
         active(editors).0.diff.as_ref().map_or(0, |d| d.model.hunks.len())
+    #[test]
+    fn diffs_open_in_the_preview_tab_and_replace_each_other() {
+        let ctx = egui::Context::default();
+        let dir = repo("preview", "one\n");
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        crate::git::exec(&dir, &["add", "."]).unwrap();
+        std::fs::write(dir.join("a.txt"), "three\n").unwrap();
+        let mut editors = Editors::new();
+        let titles = |e: &Editors| e.groups[0].tabs.iter().map(|t| (t.diff.as_ref().map(|d| d.title.clone()), t.preview)).collect::<Vec<_>>();
+        assert!(editors.compare("a.txt (changes)", &strings(&["diff", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the first diff", |e| !e.groups[0].tabs.is_empty());
+        assert_eq!(titles(&editors), [(Some("a.txt (changes)".to_owned()), true)]);
+        assert!(editors.compare("a.txt (staged)", &strings(&["diff", "--cached", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the second diff", |e| titles(e)[0].0.as_deref() == Some("a.txt (staged)"));
+        assert_eq!(titles(&editors), [(Some("a.txt (staged)".to_owned()), true)], "the next diff takes the place of the preview tab");
+    }
+
     }
 
     fn click_bar(ctx: &egui::Context, editors: &mut Editors, id: u64, line: usize) -> bool {
@@ -1698,7 +1717,7 @@ mod tests {
         let dir = repo("edit", "one\ntwo\nthree\nfour\n");
         std::fs::write(dir.join("a.txt"), "one\nthree\nfour\nfive\n").unwrap();
         let mut editors = Editors::new();
-        editors.open(&dir.join("a.txt"));
+        editors.open_kept(&dir.join("a.txt"));
         editors.finish_loads();
         let plain = editors.find_doc(&dir.join("a.txt")).unwrap();
         assert!(editors.compare("a.txt (changes)", &strings(&["diff", "--", "a.txt"]), &dir, false, &ctx));

@@ -133,6 +133,7 @@ pub struct Git {
     details_requested: bool,
     cloned: Option<PathBuf>,
     busy: bool,
+    shifted: bool,
     error: Option<String>,
     status_error: Option<String>,
     diffs: RefCell<HashMap<PathBuf, (Option<LineChanges>, bool)>>,
@@ -526,6 +527,7 @@ impl Git {
             details_requested: false,
             cloned: None,
             busy: false,
+            shifted: false,
             error: None,
             status_error: None,
             diffs: RefCell::new(HashMap::new()),
@@ -752,7 +754,12 @@ impl Git {
                         self.status_error = status.as_ref().err().filter(|e| !e.contains("not a git repository")).cloned();
                     }
                     if current && self.status_error.is_none() {
-                        let status = status.ok();
+                        let mut status = status.ok();
+                        // a status read before the stage or unstage finished would move the rows back
+                        if let (true, Some(new), Some(old)) = (self.shifted, status.as_mut(), self.status.as_mut()) {
+                            new.staged = std::mem::take(&mut old.staged);
+                            new.unstaged = std::mem::take(&mut old.unstaged);
+                        }
                         self.repo_name = status
                             .as_ref()
                             .and_then(|s| s.top.file_name())
@@ -805,6 +812,7 @@ impl Git {
                 Msg::Done(root, result) => {
                     acted = true;
                     self.busy = false;
+                    self.shifted = false;
                     if std::mem::take(&mut self.prs_stale) {
                         self.prs = None;
                     }
@@ -864,11 +872,34 @@ impl Git {
     }
 
     pub fn stage(&mut self, paths: &[String]) {
+        self.shift(paths, true);
         self.act_on(&["add", "-A", "--"], paths);
+        self.shifted &= self.busy;
     }
 
     pub fn unstage(&mut self, paths: &[String]) {
+        self.shift(paths, false);
         self.act_on(&["reset", "-q", "--"], paths);
+        self.shifted &= self.busy;
+    }
+
+    // the rows move at once; the status read after the command replaces them
+    fn shift(&mut self, paths: &[String], staged: bool) {
+        let Some(status) = self.status.as_mut().filter(|_| !self.busy) else { return };
+        let (from, to) = match staged {
+            true => (&mut status.unstaged, &mut status.staged),
+            false => (&mut status.staged, &mut status.unstaged),
+        };
+        let (moved, kept): (Vec<Change>, Vec<Change>) = std::mem::take(from).into_iter().partition(|c| paths.is_empty() || paths.contains(&c.path));
+        *from = kept;
+        for change in moved {
+            if !to.iter().any(|c| c.path == change.path) {
+                to.push(change);
+            }
+        }
+        // git lists untracked files after the tracked ones
+        to.sort_by_key(|c| (!staged && c.state == FileState::Added, c.path.clone()));
+        self.shifted = true;
     }
 
     pub fn discard(&mut self, paths: &[String]) {
@@ -1122,6 +1153,17 @@ mod tests {
         git(&["reset", "-q"]);
         g.refresh(&ctx);
         g.wait(|g| !g.loading() && g.error().is_none());
+
+        g.stage(&["new.txt".into()]);
+        assert_eq!(paths(g.changes(true)), ["new.txt"], "the row moves before git answers");
+        assert_eq!(paths(g.changes(false)), ["sub/a.txt"]);
+        g.wait(|g| !g.busy() && !g.loading());
+        assert_eq!(g.changes(true), [Change { path: "new.txt".into(), state: FileState::Added }]);
+        g.unstage(&[]);
+        assert!(g.changes(true).is_empty());
+        assert_eq!(paths(g.changes(false)), ["sub/a.txt", "new.txt"]);
+        g.wait(|g| !g.busy() && !g.loading());
+        assert_eq!(paths(g.changes(false)), ["sub/a.txt", "new.txt"]);
 
         let nap = ["-c", "alias.nap=!sleep 5", "nap"];
         let started = std::time::Instant::now();
