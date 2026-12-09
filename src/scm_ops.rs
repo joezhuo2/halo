@@ -355,7 +355,7 @@ impl Scm {
                     ui.heading(op.label());
                     let reference = matches!(op, Op::CherryPick | Op::BranchAt | Op::InteractiveRebase);
                     if reference {
-                        ui.add(egui::TextEdit::singleline(revision).hint_text("Commit hash or reference"));
+                        ui.add(egui::TextEdit::singleline(revision).margin(crate::ui::FIELD).hint_text("Commit hash or reference"));
                         let valid = !revision.trim().is_empty();
                         if keys.primary(ui, "Use Reference", valid) {
                             next = Some((*op, Some(revision.trim().to_owned())));

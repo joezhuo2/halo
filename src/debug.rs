@@ -1456,7 +1456,7 @@ fn hover_button(ui: &mut Ui, theme: &Theme, r: Rect, slot: usize, icon: &str, ti
 }
 
 fn inline_edit(ui: &mut Ui, text: &mut String, hint: &str) -> Option<bool> {
-    let resp = ui.add(TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY));
+    let resp = ui.add(TextEdit::singleline(text).margin(crate::ui::FIELD).hint_text(hint).desired_width(f32::INFINITY));
     if resp.lost_focus() {
         return Some(!ui.input(|i| i.key_pressed(Key::Escape)));
     }
@@ -1933,7 +1933,7 @@ impl Debug {
                     Ask::Hit => (1, "Break when the hit count matches, for example >= 5"),
                     Ask::Log => (2, "Message to log, with {expression} in braces"),
                 };
-                let resp = ui.add(TextEdit::singleline(&mut dialog.texts[index]).hint_text(hint).desired_width(f32::INFINITY));
+                let resp = ui.add(TextEdit::singleline(&mut dialog.texts[index]).margin(crate::ui::FIELD).hint_text(hint).desired_width(f32::INFINITY));
                 if std::mem::take(&mut dialog.focus) {
                     resp.request_focus();
                 }

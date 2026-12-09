@@ -216,7 +216,7 @@ impl Views {
             ui.set_width(380.0);
             ui.heading("Open Memory View");
             ui.add_space(6.0);
-            let resp = ui.add(TextEdit::singleline(text).hint_text("Address (0x...) or expression").desired_width(f32::INFINITY));
+            let resp = ui.add(TextEdit::singleline(text).margin(crate::ui::FIELD).hint_text("Address (0x...) or expression").desired_width(f32::INFINITY));
             if std::mem::take(focus) {
                 resp.request_focus();
             }

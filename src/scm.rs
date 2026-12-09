@@ -183,7 +183,9 @@ impl Scm {
             ui.add_space(6.0);
             let label = RichText::new(format!("{}  Commit", icons::CHECK)).color(theme.accent);
             ui.horizontal(|ui| {
-                let width = (ui.available_width() - 91.0).max(50.0);
+                // the commit button takes what the two buttons after it leave, so the row never grows past the side bar
+                let amend_width = egui::WidgetText::from("Amend").into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button).size().x + 2.0 * ui.spacing().button_padding.x;
+                let width = (ui.available_width() - 26.0 - amend_width - 2.0 * ui.spacing().item_spacing.x).max(50.0);
                 let button = ui.add_enabled(can_commit, egui::Button::new(label).min_size(vec2(width, 26.0)))
                     .on_disabled_hover_text("Type a message to commit.");
                 if can_commit && (button.clicked() || submit) {

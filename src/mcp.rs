@@ -311,8 +311,8 @@ fn pairs_ui(ui: &mut Ui, id: &str, list: &mut Vec<(String, String)>, hint: &str)
     let mut drop = None;
     for (i, (key, value)) in list.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(key).id_salt((id, i, 0)).hint_text("NAME").desired_width(150.0));
-            ui.add(TextEdit::singleline(value).id_salt((id, i, 1)).hint_text("value").password(true).desired_width(220.0));
+            ui.add(TextEdit::singleline(key).margin(crate::ui::FIELD).id_salt((id, i, 0)).hint_text("NAME").desired_width(150.0));
+            ui.add(TextEdit::singleline(value).margin(crate::ui::FIELD).id_salt((id, i, 1)).hint_text("value").password(true).desired_width(220.0));
             if ui.small_button(ui::icons::X).on_hover_text("Remove").clicked() {
                 drop = Some(i);
             }
@@ -364,7 +364,7 @@ impl Manager {
                 ui.add_space(6.0);
                 egui::Grid::new("mcp_form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Name");
-                    ui.add(TextEdit::singleline(&mut form.name).desired_width(300.0));
+                    ui.add(TextEdit::singleline(&mut form.name).margin(crate::ui::FIELD).desired_width(300.0));
                     ui.end_row();
                     ui.label("Scope");
                     ui.horizontal(|ui| {
@@ -381,16 +381,16 @@ impl Manager {
                     ui.end_row();
                     if form.kind == 0 {
                         ui.label("Command");
-                        ui.add(TextEdit::singleline(&mut form.command).hint_text("npx").desired_width(400.0));
+                        ui.add(TextEdit::singleline(&mut form.command).margin(crate::ui::FIELD).hint_text("npx").desired_width(400.0));
                         ui.end_row();
                         ui.label("Arguments");
-                        ui.add(TextEdit::multiline(&mut form.args).hint_text("One per line").desired_rows(3).desired_width(400.0));
+                        ui.add(TextEdit::multiline(&mut form.args).margin(crate::ui::FIELD).hint_text("One per line").desired_rows(3).desired_width(400.0));
                         ui.end_row();
                         ui.label("Environment");
                         ui.vertical(|ui| pairs_ui(ui, "mcp_env", &mut form.env, "Variable"));
                     } else {
                         ui.label("URL");
-                        ui.add(TextEdit::singleline(&mut form.url).hint_text("https://").desired_width(400.0));
+                        ui.add(TextEdit::singleline(&mut form.url).margin(crate::ui::FIELD).hint_text("https://").desired_width(400.0));
                         ui.end_row();
                         ui.label("Headers");
                         ui.vertical(|ui| pairs_ui(ui, "mcp_headers", &mut form.headers, "Header"));

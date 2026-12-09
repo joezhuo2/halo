@@ -161,7 +161,7 @@ impl RemoteView {
         ui.painter().rect_filled(bar, CornerRadius::ZERO, theme.panel);
         ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
         ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 5.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let resp = ui.add(TextEdit::singleline(&mut self.input).hint_text("owner/name, owner/name@branch or a GitHub URL").desired_width((ui.available_width() - 260.0).max(160.0)));
+            let resp = ui.add(TextEdit::singleline(&mut self.input).margin(crate::ui::FIELD).hint_text("owner/name, owner/name@branch or a GitHub URL").desired_width((ui.available_width() - 260.0).max(160.0)));
             if std::mem::take(&mut self.focus) {
                 resp.request_focus();
             }
@@ -170,7 +170,7 @@ impl RemoteView {
                 self.submit(&ctx);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(TextEdit::singleline(&mut self.filter).hint_text("Filter files").desired_width(160.0));
+                ui.add(TextEdit::singleline(&mut self.filter).margin(crate::ui::FIELD).hint_text("Filter files").desired_width(160.0));
             });
         });
         let body = rect.with_min_y(bar.bottom());

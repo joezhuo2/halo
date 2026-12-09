@@ -236,7 +236,7 @@ impl FindPanel {
         let body = ui.available_rect_before_wrap().shrink2(vec2(8.0, 6.0));
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 5.0);
-            let width = ui.available_width() - 16.0;
+            let width = ui.available_width();
             let enter = ui.input(|i| i.key_pressed(Key::Enter));
             let (pass, mut focused) = (ui.ctx().cumulative_pass_nr(), None);
             let mut field = |ui: &mut Ui, text: &mut String, hint: &str, focus: bool| {

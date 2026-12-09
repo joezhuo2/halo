@@ -139,7 +139,7 @@ pub fn ui(ui: &mut Ui, theme: &Theme, font_size: f32, cmds: &mut Vec<Command>) {
                 ui.selectable_value(&mut view.channel, name.clone(), name);
             }
         });
-        ui.add(egui::TextEdit::singleline(&mut view.filter).hint_text("Filter").desired_width(180.0));
+        ui.add(egui::TextEdit::singleline(&mut view.filter).margin(crate::ui::FIELD).hint_text("Filter").desired_width(180.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(8.0);
             if ui::icon_button(ui, theme, icons::ARROW_SQUARE_OUT, 22.0, false, "Open in Editor").clicked() {
