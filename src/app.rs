@@ -62,6 +62,7 @@ pub struct Halo {
     pub(crate) exiting: bool,
     focused: bool,
     pub chord: Option<egui::KeyboardShortcut>,
+    cast: crate::screencast::Screencast,
     pub macros: crate::macros::Macro,
     run_form: Option<crate::run_form::Form>,
     auto_save_focus: (bool, bool),
@@ -229,6 +230,7 @@ impl Halo {
             exiting: false,
             focused: true,
             chord: None,
+            cast: Default::default(),
             macros: Default::default(),
             run_form: None,
             auto_save_focus: (false, true),
@@ -509,6 +511,7 @@ impl Halo {
                     None => self.git.diff(title, args),
                 }
             }
+            ToggleScreencastMode => self.cast.on ^= true,
             OpenProcessExplorer => self.editors.open_process_explorer(ctx),
             OpenRemoteRepository => self.editors.open_remote_repository(),
             OpenText(title, text, path) => self.editors.open_text(&title, &text, Some(&path)),
@@ -1387,6 +1390,7 @@ impl Halo {
         }
         command::set_context(self.when_keys(&ctx));
         if crate::a11y::frame(&ctx, self.editors.lsp.counts()) {
+        self.cast.frame(&ctx, &self.theme);
             self.apply_settings(&ctx);
         }
         crate::a11y::watch("tests", self.testing.status().map(|s| s.1).unwrap_or_default().split(" (").next().unwrap_or_default());

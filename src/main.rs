@@ -43,6 +43,7 @@ mod python;
 mod run_form;
 mod scm;
 mod scratch;
+mod screencast;
 mod search;
 mod secrets;
 mod settings;

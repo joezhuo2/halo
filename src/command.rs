@@ -216,6 +216,7 @@ pub enum Command {
     ToggleFullScreen,
     ToggleZenMode,
     ToggleCenteredLayout,
+    ToggleScreencastMode,
     ToggleSidebarPosition,
     ToggleSecondarySidebar,
     MovePanelLeft,
@@ -902,7 +903,7 @@ pub fn all() -> Vec<Command> {
         AgentChangesKeepAll, AgentChangesUndoAll, AgentChangesShow, AgentChangesResetBaseline,
         AiConfigureMcp, AiWriteMcpGemini, AiAddFileToChat, AiAddSelectionToChat, AiApplyCodeBlock, AiInsertCodeBlock,
         ToggleTheme, ZoomIn, ZoomOut, ZoomReset, ShowProblems, RefreshExplorer, ToggleInlineDiff, ToggleUnchangedRegions, ToggleIgnoreTrimWhitespace, FilterExplorer, ToggleFileNesting, FocusOpenEditors,
-        MarkdownPreview, MarkdownPreviewSide, OpenInLogViewer, ReopenInHexEditor, ToggleTableView, ToggleFullScreen, ToggleZenMode, ToggleCenteredLayout, ToggleSidebarPosition, ToggleSecondarySidebar,
+        MarkdownPreview, MarkdownPreviewSide, OpenInLogViewer, ReopenInHexEditor, ToggleTableView, ToggleFullScreen, ToggleZenMode, ToggleScreencastMode, ToggleCenteredLayout, ToggleSidebarPosition, ToggleSecondarySidebar,
         MovePanelLeft, MovePanelRight, MovePanelBottom, MovePanelTop, TogglePanelPosition, ToggleMaximizedPanel, AlignPanelCenter, AlignPanelJustify,
         AlignPanelLeft, AlignPanelRight, ActivityBarSide, ActivityBarTop, ActivityBarHidden, MoveView, MoveViewToNewWindow, MoveViewBackToMain, ResetViewLocations, ToggleOpenEditorsTree,
         SetWindowColor, ZoomInEditor, ZoomOutEditor, ZoomResetEditor, SaveLayout, SwitchLayout, DeleteLayout, CloseEditorsToTheRight, CloseSavedEditors, QuickOpenView,
@@ -1178,7 +1179,7 @@ impl Command {
             | LayoutTwoColumns | LayoutThreeColumns | LayoutTwoRows | LayoutThreeRows | LayoutGrid | LayoutTwoRowsRight | LayoutTwoColumnsBottom
             | ToggleMaximizeGroup | ToggleEditorGroupLock | ResetGroupSizes | FocusGroupLeft | FocusGroupRight | FocusGroupUp | FocusGroupDown | MoveEditorLeft
             | MoveEditorRight | MoveEditorUp | MoveEditorDown | CloseGroup | MoveEditorToNewWindow | CopyEditorToNewWindow
-            | MoveEditorToMainWindow | ToggleFullScreen | ToggleZenMode | ToggleCenteredLayout
+            | MoveEditorToMainWindow | ToggleFullScreen | ToggleZenMode | ToggleScreencastMode | ToggleCenteredLayout
             | ToggleSidebarPosition | ToggleSecondarySidebar | MovePanelLeft | MovePanelRight | MovePanelBottom | MovePanelTop
             | TogglePanelPosition | ToggleMaximizedPanel | AlignPanelCenter | AlignPanelJustify | AlignPanelLeft | AlignPanelRight
             | ActivityBarSide | ActivityBarTop | ActivityBarHidden | MoveView | MoveViewTo(_) | MoveViewPlace(..) | MoveViewToNewWindow | MoveViewBackToMain | DetachView(_) | AttachView(_) | ResetViewLocations
@@ -1422,6 +1423,7 @@ impl Command {
             ToggleZenMode => "View: Toggle Zen Mode",
             ToggleCenteredLayout => "View: Toggle Centered Layout",
             ToggleSidebarPosition => "View: Toggle Primary Side Bar Position",
+            ToggleScreencastMode => "Developer: Toggle Screencast Mode",
             ToggleSecondarySidebar => "View: Toggle Secondary Side Bar Visibility",
             MovePanelLeft => "View: Move Panel Left",
             MovePanelRight => "View: Move Panel Right",
