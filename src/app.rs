@@ -1604,9 +1604,8 @@ pub(crate) fn outline(
             ui::row_bg(ui, theme, r, row.id, row.hovered(), current == Some(index));
             ui::tree_item(ui, &row, &symbol.name, current == Some(index), symbol.depth, None);
             let x = r.left() + 12.0 + symbol.depth as f32 * 12.0;
-            let painter = ui.painter().with_clip_rect(r);
-            painter.text(pos2(x, r.center().y), Align2::LEFT_CENTER, lsp::symbol_icon(symbol.kind), FontId::proportional(13.0), theme.accent);
-            painter.text(pos2(x + 20.0, r.center().y), Align2::LEFT_CENTER, &symbol.name, FontId::proportional(12.5), theme.text);
+            ui.painter().with_clip_rect(r).text(pos2(x, r.center().y), Align2::LEFT_CENTER, lsp::symbol_icon(symbol.kind), FontId::proportional(13.0), theme.accent);
+            ui::fit(ui, pos2(x + 20.0, r.center().y), Align2::LEFT_CENTER, &symbol.name, FontId::proportional(12.5), theme.text, r.right() - 12.0 - x - 20.0);
             if row.clicked() {
                 cmds.push(Command::GoTo(symbol.line + 1, symbol.col + 1));
             }

@@ -184,7 +184,10 @@ impl MultiDiff {
                         let caret = if self.closed.contains(&i) { icons::CARET_RIGHT } else { icons::CARET_DOWN };
                         painter.text(row.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, caret, FontId::proportional(12.0), theme.text_dim);
                         let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
-                        let drawn = painter.text(row.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), theme.text);
+                        let counts = painter.text(row.right_center() - vec2(64.0, 0.0), Align2::RIGHT_CENTER, format!("\u{2212}{}", file.removed), FontId::proportional(12.0), theme.deleted);
+                        let added = painter.text(pos2(counts.left() - 8.0, row.center().y), Align2::RIGHT_CENTER, format!("+{}", file.added), FontId::proportional(12.0), theme.added);
+                        let max = added.left() - 12.0;
+                        let drawn = ui::fit(ui, row.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), theme.text, max - row.left() - 28.0);
                         let mut extra = dir.to_owned();
                         if let Some(from) = &file.from {
                             extra = format!("{extra}  renamed from {from}");
@@ -192,9 +195,7 @@ impl MultiDiff {
                         if file.binary {
                             extra = format!("{extra}  binary file");
                         }
-                        painter.text(pos2(drawn.right() + 8.0, row.center().y), Align2::LEFT_CENTER, extra.trim(), FontId::proportional(11.5), theme.text_dim);
-                        let counts = painter.text(row.right_center() - vec2(64.0, 0.0), Align2::RIGHT_CENTER, format!("\u{2212}{}", file.removed), FontId::proportional(12.0), theme.deleted);
-                        painter.text(pos2(counts.left() - 8.0, row.center().y), Align2::RIGHT_CENTER, format!("+{}", file.added), FontId::proportional(12.0), theme.added);
+                        ui::fit(ui, pos2(drawn.right() + 8.0, row.center().y), Align2::LEFT_CENTER, extra.trim(), FontId::proportional(11.5), theme.text_dim, max - drawn.right() - 8.0);
                         let mut clicked_button = false;
                         for (index, (icon, tip)) in [(icons::FILE, "Open File"), (icons::GIT_DIFF, "Open Changes")].into_iter().enumerate() {
                             let r = Rect::from_center_size(pos2(row.right() - 16.0 - 24.0 * index as f32, row.center().y), vec2(22.0, 22.0));

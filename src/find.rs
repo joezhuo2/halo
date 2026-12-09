@@ -307,11 +307,11 @@ impl FindPanel {
                     ui::row_bg(ui, theme, r, row.id, row.hovered(), false);
                     let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
                     ui::tree_item(ui, &row, &format!("{name} {dir}, {} matches", file.hits.len()), false, 0, Some(file.open));
-                    let painter = ui.painter().with_clip_rect(r.with_max_x(r.right() - 52.0));
+                    let max = r.right() - 52.0;
                     let caret = if file.open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
-                    painter.text(pos2(r.left() + 8.0, r.center().y), Align2::CENTER_CENTER, caret, FontId::proportional(10.0), theme.text_dim);
-                    let end = painter.text(pos2(r.left() + 18.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(12.5), theme.text);
-                    painter.text(pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, dir, FontId::proportional(11.5), theme.text_dim);
+                    ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::CENTER_CENTER, caret, FontId::proportional(10.0), theme.text_dim);
+                    let end = ui::fit(ui, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(12.5), theme.text, max - r.left() - 22.0);
+                    ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, dir, FontId::proportional(11.5), theme.text_dim, max - end.right() - 8.0);
                     let side = r.with_min_x(r.right() - 50.0);
                     if self.replace && ui.rect_contains_pointer(r) {
                         ui.scope_builder(UiBuilder::new().max_rect(side).layout(Layout::right_to_left(Align::Center)), |ui| {
@@ -338,9 +338,10 @@ impl FindPanel {
                         job.append(&text[..from], 0.0, plain.clone());
                         job.append(&text[from..to], 0.0, found);
                         job.append(&text[to..], 0.0, plain);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 38.0);
                         let painter = ui.painter().with_clip_rect(r);
                         let galley = painter.layout_job(job);
-                        painter.galley(pos2(r.left() + 26.0, r.center().y - galley.size().y / 2.0), galley, Color32::PLACEHOLDER);
+                        painter.galley(pos2(r.left() + 30.0, r.center().y - galley.size().y / 2.0), galley, Color32::PLACEHOLDER);
                         if row.on_hover_text(format!("{}:{}", file.path, hit.line)).clicked() {
                             cmds.extend(resolve(roots, &file.path).map(Command::OpenPath));
                             cmds.push(Command::GoTo(hit.line, hit.col));

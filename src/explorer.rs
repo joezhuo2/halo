@@ -1414,7 +1414,9 @@ impl Explorer {
         let kind = if self.collapsed { crate::icon_theme::Kind::Root } else { crate::icon_theme::Kind::RootOpen };
         let icon = crate::icon_theme::paint(&painter, pos2(rect.left() + 32.0, rect.center().y), 14.0, &folder, kind, 1.0);
         let name = folder.to_uppercase();
-        painter.text(pos2(rect.left() + if icon { 44.0 } else { 24.0 }, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(11.5), theme.text);
+        let x = rect.left() + if icon { 44.0 } else { 24.0 };
+        let max = rect.right() - if h > 0.0 { 98.0 } else { 12.0 };
+        ui::fit(ui, pos2(x, rect.center().y), Align2::LEFT_CENTER, &name, FontId::proportional(11.5), theme.text, max - x);
         if resp.clicked() {
             self.collapsed ^= true;
         }
@@ -1614,8 +1616,9 @@ impl Explorer {
                             continue;
                         }
 
-                        let galley = painter.layout_no_wrap(row.name.clone(), FontId::proportional(13.0), tint);
+                        let badge = state_badge(state);
                         let left = x + 31.0;
+                        let galley = ui::elide(ui, &row.name, FontId::proportional(13.0), tint, rect.right() - if badge.is_empty() { 12.0 } else { 26.0 } - left);
                         let at = |index: usize| left + galley.pos_from_cursor(CCursor::new(index)).min.x;
                         let mut spans_x: Vec<(f32, f32)> = vec![];
                         let mut start = 0;
@@ -1633,8 +1636,11 @@ impl Explorer {
                             let mark = Rect::from_min_max(pos2(at(index), y - 8.0), pos2(at(index + 1), y + 8.0));
                             painter.rect_filled(mark, 2, ui::with_alpha(theme.accent, 0.35 * fade));
                         }
-                        painter.galley(pos2(left, y - galley.size().y / 2.0), galley, tint);
-                        let badge = state_badge(state);
+                        let name = Rect::from_min_size(pos2(left, y - galley.size().y / 2.0), galley.size());
+                        if interactive {
+                            ui::elided_tip(ui, name, &galley, &row.name);
+                        }
+                        painter.galley(name.min, galley, tint);
                         if row.is_dir && !badge.is_empty() {
                             painter.circle_filled(pos2(rect.right() - 14.0, y), 3.0, ui::with_alpha(color, 0.8));
                         } else if !badge.is_empty() {

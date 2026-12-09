@@ -377,7 +377,7 @@ impl Editors {
                     let (r, row) = ui.allocate_exact_size(vec2(320.0, 24.0), Sense::hover());
                     ui::row_bg(ui, theme, r, row.id, false, index == at);
                     let title = self.docs.get(doc).map(|d| d.buf.title.clone()).or_else(|| self.terminals.get(doc).map(|t| t.title())).unwrap_or_default();
-                    ui.painter().with_clip_rect(r).text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, title, FontId::proportional(13.0), theme.text);
+                    ui::fit(ui, r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, &title, FontId::proportional(13.0), theme.text, r.width() - 20.0);
                 }
             });
         });

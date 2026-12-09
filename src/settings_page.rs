@@ -1004,10 +1004,9 @@ fn installed(ui: &mut Ui, theme: &Theme) {
     ui.add_space(5.0);
     for (name, extensions) in languages {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-        let names = ui.painter().with_clip_rect(rect.with_max_x(rect.left() + 218.0));
-        names.text(rect.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(13.0), theme.text);
+        ui::fit(ui, rect.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(13.0), theme.text, 218.0);
         let at = rect.left_center() + vec2(230.0, 0.0);
-        ui.painter().with_clip_rect(rect).text(at, Align2::LEFT_CENTER, extensions, FontId::proportional(12.5), theme.text_dim);
+        ui::fit(ui, at, Align2::LEFT_CENTER, &extensions, FontId::proportional(12.5), theme.text_dim, rect.width() - 230.0);
     }
 }
 

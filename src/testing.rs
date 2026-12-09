@@ -723,9 +723,10 @@ impl Testing {
                 painter.text(icon_at, Align2::CENTER_CENTER, icon, FontId::proportional(13.0), color);
             }
         }
-        let end = painter.text(pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), theme.text);
+        let max = r.right() - 12.0;
+        let end = ui::fit(ui, pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), theme.text, max - x - 32.0);
         if !resp.hovered() && !detail.is_empty() {
-            painter.text(pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(11.5), theme.text_dim);
+            ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(11.5), theme.text_dim, max - end.right() - 8.0);
         }
         (r, resp)
     }
@@ -881,7 +882,7 @@ impl Testing {
             let bar = Rect::from_min_size(pos2(percent.left() - 56.0, r.center().y - 2.0), vec2(48.0, 4.0));
             painter.rect_filled(bar, 2.0, ui::with_alpha(theme.text_dim, 0.25));
             painter.rect_filled(Rect::from_min_size(bar.min, vec2(48.0 * share, 4.0)), 2.0, color);
-            painter.with_clip_rect(r.with_max_x(bar.left() - 6.0)).text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, tp::rel(&root, path), FontId::proportional(12.5), theme.text);
+            ui::fit(ui, pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, &tp::rel(&root, path), FontId::proportional(12.5), theme.text, bar.left() - 8.0 - r.left() - 24.0);
             if resp.on_hover_text(format!("{covered} of {total} lines covered")).clicked() {
                 cmds.push(Command::OpenPath(path.clone()));
             }

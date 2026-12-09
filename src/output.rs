@@ -185,7 +185,7 @@ pub fn ui(ui: &mut Ui, theme: &Theme, font_size: f32, cmds: &mut Vec<Command>) {
                 _ if text.starts_with("[warning]") => theme.warning,
                 _ => theme.text,
             };
-            painter.text(egui::pos2(stamp.right() + 10.0, rect.center().y), Align2::LEFT_CENTER, text, font.clone(), color);
+            ui::fit(ui, egui::pos2(stamp.right() + 10.0, rect.center().y), Align2::LEFT_CENTER, &text, font.clone(), color, rect.right() - 12.0 - stamp.right() - 10.0);
         }
     });
 }

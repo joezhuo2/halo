@@ -689,9 +689,10 @@ impl Docker {
         } else if let Some(color) = dot(theme, &row.state) {
             painter.circle_filled(icon_at, 4.0, color);
         }
-        let end = painter.text(pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, &row.label, FontId::proportional(12.5), theme.text);
+        let max = r.right() - 12.0;
+        let end = ui::fit(ui, pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, &row.label, FontId::proportional(12.5), theme.text, max - x - 32.0);
         if !resp.hovered() {
-            painter.text(pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &row.detail, FontId::proportional(11.5), theme.text_dim);
+            ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &row.detail, FontId::proportional(11.5), theme.text_dim, max - end.right() - 8.0);
         }
         let ops = self.ops(&row.target);
         let mut used = false;

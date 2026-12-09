@@ -244,8 +244,9 @@ pub(crate) fn list_popup(
                     }
                     let painter = ui.painter().with_clip_rect(r.shrink2(vec2(6.0, 0.0)));
                     painter.text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, *icon, FontId::proportional(13.0), theme.accent);
-                    let end = painter.text(r.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, *label, font.clone(), theme.text);
-                    painter.text(pos2(end.right() + 12.0, r.center().y), Align2::LEFT_CENTER, *detail, FontId::proportional(11.5), theme.text_dim);
+                    let max = r.right() - 8.0;
+                    let end = ui::fit(ui, r.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, label, font.clone(), theme.text, max - r.left() - 28.0);
+                    ui::fit(ui, pos2(end.right() + 12.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(11.5), theme.text_dim, max - end.right() - 12.0);
                     if index == selected && reveal {
                         ui.scroll_to_rect(r, None);
                     }
@@ -1857,10 +1858,10 @@ impl Editors {
                     let source = peek.files.get(&lsp::key(&item.path)).and_then(|f| f.display(item.start.0, hide)).unwrap_or_default();
                     let label = if item.label.is_empty() || matches!(source, std::borrow::Cow::Owned(_)) { source.trim().to_owned() } else { format!("{}   {}", item.label, source.trim()) };
                     ui::list_item(ui, &row, &label, index == peek.selected, (index, peek.items.len()));
-                    let p = ui.painter().with_clip_rect(r.shrink2(vec2(6.0, 0.0)));
-                    let end = p.text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, &label, FontId::proportional(12.5), theme.text);
+                    let max = r.right() - 8.0;
+                    let end = ui::fit(ui, r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, &label, FontId::proportional(12.5), theme.text, max - r.left() - 8.0);
                     let place = format!("{}:{}", file_name(&item.path), item.start.0 + 1);
-                    p.text(pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, place, FontId::proportional(11.5), theme.text_dim);
+                    ui::fit(ui, pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, &place, FontId::proportional(11.5), theme.text_dim, max - end.right() - 10.0);
                     if index == peek.selected && reveal {
                         ui.scroll_to_rect(r, None);
                     }

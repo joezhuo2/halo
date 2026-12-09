@@ -1,7 +1,7 @@
 use super::buffer::Document;
 use crate::theme::Theme;
 use crate::ui;
-use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{Align2, CornerRadius, FontId, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use std::cmp::Ordering;
 use std::path::Path;
 
@@ -147,11 +147,13 @@ impl TableView {
                         ui.close();
                     }
                 });
-                let cell = |painter: &egui::Painter, x: f32, y: f32, w: f32, text: &str, color| {
+                let cell = |ui: &Ui, x: f32, y: f32, w: f32, text: &str, color| {
                     let (text, color) = if text == NULL { ("NULL", theme.text_dim) } else { (text, color) };
-                    let shown: String = text.chars().take(MAX_CHARS).map(|c| if c.is_control() { ' ' } else { c }).collect();
-                    let clip = Rect::from_min_size(pos2(x, y), vec2(w - 8.0, row_h));
-                    painter.with_clip_rect(clip.intersect(painter.clip_rect())).text(pos2(x + 8.0, y + row_h / 2.0), Align2::LEFT_CENTER, shown, font.clone(), color);
+                    let mut shown: String = text.chars().take(MAX_CHARS).map(|c| if c.is_control() { ' ' } else { c }).collect();
+                    if text.chars().nth(MAX_CHARS).is_some() {
+                        shown.push('\u{2026}');
+                    }
+                    ui::fit(ui, pos2(x + 8.0, y + row_h / 2.0), Align2::LEFT_CENTER, &shown, font.clone(), color, w - 16.0);
                 };
                 for (i, &row) in self.order.iter().enumerate().take(last).skip(first) {
                     let y = origin.y + (i + 1) as f32 * row_h;
@@ -161,7 +163,7 @@ impl TableView {
                     painter.text(pos2(origin.x + number_w - 8.0, y + row_h / 2.0), Align2::RIGHT_CENTER, (row + 1).to_string(), font.clone(), theme.text_dim);
                     let mut x = origin.x + number_w;
                     for (c, w) in col_w.iter().enumerate() {
-                        cell(&painter, x, y, *w, self.rows[row].get(c).map_or("", String::as_str), theme.text);
+                        cell(ui, x, y, *w, self.rows[row].get(c).map_or("", String::as_str), theme.text);
                         x += w;
                     }
                 }
@@ -181,7 +183,7 @@ impl TableView {
                         _ => "",
                     };
                     let name = format!("{}{arrow}", self.rows[0].get(c).map_or("", String::as_str));
-                    cell(&painter, x, head_y, *w + 16.0, &name, theme.text);
+                    cell(ui, x, head_y, *w + 16.0, &name, theme.text);
                     painter.line_segment([pos2(x, head_y + 4.0), pos2(x, head_y + row_h - 4.0)], Stroke::new(1.0, theme.border));
                     if resp.clicked() {
                         clicked = Some(c);

@@ -142,12 +142,12 @@ impl Scm {
         }
         let dots = if view.three { "..." } else { ".." };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-        let painter = ui.painter().with_clip_rect(rect.with_max_x(rect.right() - 48.0));
+        let max = rect.right() - 52.0;
         let (x, y) = (rect.left() + 14.0, rect.center().y);
-        painter.text(pos2(x, y), Align2::LEFT_CENTER, icons::GIT_DIFF, FontId::proportional(14.0), theme.accent);
-        let title = painter.text(pos2(x + 20.0, y), Align2::LEFT_CENTER, format!("{}{dots}{}", view.left, view.right), FontId::proportional(13.0), theme.text);
+        ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, icons::GIT_DIFF, FontId::proportional(14.0), theme.accent);
+        let title = ui::fit(ui, pos2(x + 20.0, y), Align2::LEFT_CENTER, &format!("{}{dots}{}", view.left, view.right), FontId::proportional(13.0), theme.text, max - x - 20.0);
         if let Some(Ok((_, files))) = &view.files {
-            painter.text(pos2(title.right() + 8.0, y), Align2::LEFT_CENTER, format!("{} files", files.len()), FontId::proportional(11.5), theme.text_dim);
+            ui::fit(ui, pos2(title.right() + 8.0, y), Align2::LEFT_CENTER, &format!("{} files", files.len()), FontId::proportional(11.5), theme.text_dim, max - title.right() - 8.0);
         }
         let toggle = if view.three { "Compare the trees (two-dot)" } else { "Compare with the merge base (three-dot)" };
         let hit = buttons(ui, theme, rect, true, &[(icons::X, "Close Comparison"), (icons::ARROWS_LEFT_RIGHT, toggle)]);
@@ -166,14 +166,13 @@ impl Scm {
                     let resp = ui.interact(rect, id, Sense::click());
                     ui::row_bg(ui, theme, rect, id, resp.hovered(), false);
                     ui::item(ui, &resp, ui::Role::ListItem, &change.path, false);
-                    let painter = ui.painter().with_clip_rect(rect.with_max_x(rect.right() - 8.0));
                     let (dir, name) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
                     let color = state_color(theme, Some(change.state));
-                    let (x, y) = (rect.left() + 34.0, rect.center().y);
-                    let drawn = painter.text(pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color);
-                    painter.text(pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(11.5), theme.text_dim);
+                    let (x, y, max) = (rect.left() + 34.0, rect.center().y, rect.right() - 28.0);
+                    let drawn = ui::fit(ui, pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color, max - x);
+                    ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(11.5), theme.text_dim, max - drawn.right() - 8.0);
                     let badge = if change.state == FileState::Added { "A" } else { state_badge(Some(change.state)) };
-                    painter.text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(11.5), color);
+                    ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(11.5), color);
                     if resp.clicked() {
                         let title = format!("{name} ({}{dots}{})", view.left, view.right);
                         cmds.push(Command::OpenDiff(title, ["diff", base.as_str(), view.right.as_str(), "--", change.path.as_str()].map(str::to_owned).to_vec()));
