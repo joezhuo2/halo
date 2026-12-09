@@ -165,7 +165,9 @@ Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If your
   **word completion** in files without a server, and **Emmet**: `Tab` expands
   an abbreviation such as `ul>li*3` in HTML, Vue, Svelte and PHP files.
 - **Status bar pickers** for the language, indentation (detect and convert),
-  encoding and line ending of the file.
+  encoding and line ending of the file. An untitled file whose text looks
+  like code gets an offer to switch to that language
+  (`workbench.editor.languageDetection`).
 - **Links** and paths to existing files in the text open with `Ctrl+Click`;
   holding `Ctrl` underlines what a click would follow.
 - **Syntax highlighting** for 68 languages from the bundled grammars, plus
@@ -424,7 +426,8 @@ Each of these can be switched off under **Settings > Text Editor**.
 
 - Stage, unstage and discard changes, write a message and commit with
   `Ctrl+Enter`. Amend, or undo the last commit. Shift-click selects a range
-  of files and Ctrl-click adds one, so they stage or discard together.
+  of files and Ctrl-click adds one, so they stage or discard together. A
+  click on a changed file opens its diff in the preview tab.
 - Switch or create branches, push, pull, fetch, and synchronize from the
   status bar. Merge, rebase and cherry-pick, with Continue, Abort and Skip
   while one is in progress. **Interactive rebase** to reorder, reword,
@@ -633,6 +636,8 @@ what it searches:
 
 - **Zen mode** (`Ctrl+K Z`, `Esc Esc` to leave), **full screen** (`F11`) and
   a centered editor.
+- **Screencast mode** ("Developer: Toggle Screencast Mode") shows the pressed
+  keys and the command a shortcut runs, for demos and recordings.
 - The side bar can sit on the left or right, the panel on any side, and the
   activity bar at the side, at the top of the side bar, or hidden.
 - A **secondary side bar** (`Ctrl+Alt+B`) holds the AI view. "View: Move

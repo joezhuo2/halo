@@ -6,6 +6,39 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.12] - 2026-12-09
+
+### Added
+
+- Screencast mode for demos and recordings: "Developer: Toggle Screencast
+  Mode" shows each pressed key near the bottom of the window, and the name
+  of the command when the keys are a shortcut (#11).
+- An untitled file whose text looks like code gets an offer to switch to
+  that language. The guess covers Python, Rust, Go, Java, C#, C, C++,
+  JavaScript, PHP, Ruby, shell, SQL, CSS, HTML, XML, YAML, JSON and Markdown,
+  and `workbench.editor.languageDetection` turns it off (#12).
+
+### Changed
+
+- In Source Control a file moves between Changes and Staged Changes the
+  moment its + or - button is clicked, instead of after Git answers. A click
+  on a changed file opens its diff in the preview tab, so looking through
+  several files no longer leaves a tab for each (#69).
+- Text that does not fit its row ends in an ellipsis and shows whole in a
+  tooltip, instead of being cut off at the border. This covers the Explorer,
+  Open Editors, Outline, Source Control, Search, Testing, Run and Debug,
+  Docker, Database, Problems, Output, the terminal list, Quick Open and the
+  command list, completion and peek lists, and diff and table headers (#70).
+
+### Fixed
+
+- The commit button row in Source Control no longer runs past the side bar,
+  which cut off the status letters and header buttons below it. The fields
+  of the Search view end as far from the right edge as they start from the
+  left, and the filter and form fields of the Problems, Output, Debug,
+  Profiles and MCP views have the same inner padding as the other fields
+  (#68).
+
 ## [0.2.11] - 2026-12-07
 
 ### Fixed
