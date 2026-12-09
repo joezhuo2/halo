@@ -104,7 +104,7 @@ pub fn language(text: &str) -> Option<&'static str> {
             (score, *name)
         })
         .collect();
-    scores.sort_by(|a, b| b.0.cmp(&a.0));
+    scores.sort_by_key(|score| std::cmp::Reverse(score.0));
     let (best, next) = (scores[0], scores[1]);
     (best.0 >= 6 && best.0 >= next.0 + 3).then_some(best.1)
 }
