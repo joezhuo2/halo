@@ -511,10 +511,11 @@ impl Halo {
                     None => self.git.diff(title, args),
                 }
             }
-            ToggleScreencastMode => self.cast.on ^= true,
             OpenProcessExplorer => self.editors.open_process_explorer(ctx),
             OpenRemoteRepository => self.editors.open_remote_repository(),
             OpenText(title, text, path) => self.editors.open_text(&title, &text, Some(&path)),
+            SetLanguage(title, name) => self.editors.set_language_of(&title, &name),
+            ToggleScreencastMode => self.cast.on ^= true,
             OpenAllChanges => match self.git.top().map(std::path::Path::to_path_buf).or_else(|| self.active_root()) {
                 Some(top) => self.editors.open_multi_diff("All Changes", &["diff".into(), "HEAD".into()], &top, ctx),
                 None => ui::notify_warning("Open a Git repository to see its changes."),
@@ -1389,8 +1390,8 @@ impl Halo {
             ctx.send_viewport_cmd(ViewportCommand::Icon(Some(std::sync::Arc::new(egui::IconData { rgba, width: 128, height: 128 }))));
         }
         command::set_context(self.when_keys(&ctx));
-        if crate::a11y::frame(&ctx, self.editors.lsp.counts()) {
         self.cast.frame(&ctx, &self.theme);
+        if crate::a11y::frame(&ctx, self.editors.lsp.counts()) {
             self.apply_settings(&ctx);
         }
         crate::a11y::watch("tests", self.testing.status().map(|s| s.1).unwrap_or_default().split(" (").next().unwrap_or_default());

@@ -36,6 +36,7 @@ pub enum Command {
     CheckItem(usize),
     CheckRun(crate::github::CheckOp, usize, bool),
     OpenText(String, String, PathBuf),
+    SetLanguage(String, String),
     RestoreSnapshot(PathBuf, PathBuf),
     Save,
     SaveAs,
@@ -215,8 +216,8 @@ pub enum Command {
     ZoomReset,
     ToggleFullScreen,
     ToggleZenMode,
-    ToggleCenteredLayout,
     ToggleScreencastMode,
+    ToggleCenteredLayout,
     ToggleSidebarPosition,
     ToggleSecondarySidebar,
     MovePanelLeft,
@@ -1206,7 +1207,7 @@ impl Command {
             | NewTerminalInEditor | MoveTerminalToEditor | MoveTerminalToPanel | ClearRestoredHistory | OpenInTerminal(_) | QuickOpenTerminal | FocusTerminal(_) => "Terminal",
             CompareFile | CompareClipboard | CompareSaved | SelectForCompare | CompareWithSelected | SelectComparePath(_) | ComparePath(_)
             | CompareFolders | CompareFoldersAgain | NewScratch | NewScratchAs(_) | OpenScratch => "File",
-            OpenDiff(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
+            OpenDiff(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | SetLanguage(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
             | CopyPermalink(_) | CopyFileLink(_) | OpenFileOnGitHub(_) | ShowChecks | CheckItem(_) | CheckRun(..)
             | UnstageHunk | StageSelectedRanges | RevertSelectedRanges | UnstageSelectedRanges | MergeOpen | OpenMerge(_)
             | MergeAcceptIncoming | MergeAcceptCurrent | MergeAcceptBoth | MergeAcceptAllIncoming | MergeAcceptAllCurrent
@@ -1249,6 +1250,7 @@ impl Command {
             CheckItem(_) => "GitHub: Check Actions",
             CheckRun(op, ..) => op.label(),
             OpenText(..) => "Open Text",
+            SetLanguage(..) => "Change Language Mode",
             OpenLineCommitOnRemote => "Git: Open Current Line's Commit on Remote",
             RestoreSnapshot(..) => "Restore Contents",
             Save => "Save",
@@ -1421,9 +1423,9 @@ impl Command {
             ZoomReset => "Reset Zoom",
             ToggleFullScreen => "View: Toggle Full Screen",
             ToggleZenMode => "View: Toggle Zen Mode",
+            ToggleScreencastMode => "Developer: Toggle Screencast Mode",
             ToggleCenteredLayout => "View: Toggle Centered Layout",
             ToggleSidebarPosition => "View: Toggle Primary Side Bar Position",
-            ToggleScreencastMode => "Developer: Toggle Screencast Mode",
             ToggleSecondarySidebar => "View: Toggle Secondary Side Bar Visibility",
             MovePanelLeft => "View: Move Panel Left",
             MovePanelRight => "View: Move Panel Right",

@@ -13,6 +13,7 @@ mod disk_watch;
 mod emmet;
 mod folding;
 mod grid;
+mod guess;
 mod highlight;
 mod hex_view;
 mod image_hover;
@@ -125,6 +126,7 @@ struct Doc {
     blame: crate::blame::Blame,
     content: Content,
     top: usize,
+    guess: (u64, bool),
 }
 
 impl Doc {
@@ -846,7 +848,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0 });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false) });
         id
     }
 
@@ -1776,6 +1778,29 @@ impl Editors {
         }
     }
 
+    pub fn set_language_of(&mut self, title: &str, name: &str) {
+        if let Some(doc) = self.docs.values_mut().find(|d| d.buf.path.is_none() && !d.buf.read_only && d.buf.title == title) {
+            doc.hl = Highlighter::named(name, &doc.buf.rope);
+        }
+    }
+
+    // an untitled file still in Plain Text gets one offer, once its text looks like a language
+    fn guess_language(&mut self) {
+        let Some((g, t)) = self.active_tab().filter(|_| self.config.language_detection) else { return };
+        let Some(doc) = self.docs.get_mut(&self.groups[g].tabs[t].doc) else { return };
+        let untitled = doc.buf.path.is_none() && !doc.buf.read_only && doc.content.is_text() && doc.hl.language == "Plain Text";
+        if !untitled || doc.guess.1 || doc.guess.0 == doc.buf.version {
+            return;
+        }
+        doc.guess.0 = doc.buf.version;
+        let head: String = doc.buf.rope.chars().take(8000).collect();
+        if let Some(name) = guess::language(&head) {
+            doc.guess.1 = true;
+            let action = (format!("Switch to {name}"), Command::SetLanguage(doc.buf.title.clone(), name.to_owned()));
+            ui::notify_with(ui::Severity::Info, format!("{} looks like {name}.", doc.buf.title), vec![action]);
+        }
+    }
+
     pub fn set_indent(&mut self, indent: Option<(bool, usize)>) {
         if let Some((doc, _)) = self.active_doc() {
             doc.buf.indent = indent.or_else(|| doc.buf.detect_indent());
@@ -2032,6 +2057,7 @@ impl Editors {
         self.poll_diffs(ui.ctx());
         self.poll_merges();
         self.poll_searches();
+        self.guess_language();
         self.process(settings, ui.ctx());
         self.ai_poll(settings, ui.ctx());
         let mut pending = vec![];
