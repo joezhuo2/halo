@@ -433,6 +433,7 @@ struct Paint<'a> {
     math: &'a mut HashMap<(String, bool, u32), Result<Arc<MathBox>, String>>,
     spaces: HashMap<u32, f32>,
     details: &'a mut HashMap<usize, bool>,
+    compact: Option<FontId>,
 }
 
 impl Paint<'_> {
@@ -449,7 +450,8 @@ impl Paint<'_> {
         match &block.kind {
             Kind::Heading(level, anchor, spans) => {
                 self.anchors.push((anchor.clone(), ui.cursor().top() - self.top));
-                let size = self.size * [1.9, 1.6, 1.35, 1.18, 1.05, 1.0][(*level as usize).clamp(1, 6) - 1];
+                let scale = if self.compact.is_some() { [1.15, 1.1, 1.05, 1.0, 1.0, 1.0] } else { [1.9, 1.6, 1.35, 1.18, 1.05, 1.0] };
+                let size = self.size * scale[(*level as usize).clamp(1, 6) - 1];
                 let bold = spans.iter().map(|s| match s {
                     Span::Text(t, style) => Span::Text(t.clone(), Style { bold: true, ..style.clone() }),
                     other => other.clone(),
@@ -457,7 +459,7 @@ impl Paint<'_> {
                 let old = std::mem::replace(&mut self.size, size);
                 self.paragraph(ui, &bold.collect::<Vec<_>>(), block.line);
                 self.size = old;
-                if *level <= 2 {
+                if *level <= 2 && self.compact.is_none() {
                     ui.add_space(3.0);
                     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
                     ui.painter().rect_filled(line, CornerRadius::ZERO, theme.border);
@@ -496,8 +498,11 @@ impl Paint<'_> {
                 }
             }
             Kind::Rule => {
-                ui.add_space(6.0);
-                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                if self.compact.is_none() {
+                    ui.add_space(6.0);
+                }
+                let width = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
+                let (line, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
                 ui.painter().rect_filled(line, CornerRadius::ZERO, theme.border);
             }
             Kind::Table(aligns, head, rows) => self.table(ui, aligns, head, rows, block.line),
@@ -801,9 +806,10 @@ impl Paint<'_> {
     fn code_block(&mut self, ui: &mut Ui, lang: &str, text: &str, line: usize) {
         let theme = self.theme;
         let lines = self.code.entry(line).or_insert_with(|| highlight(text, lang, theme));
-        let font = FontId::monospace(self.size * 0.92);
+        let font = self.compact.clone().unwrap_or_else(|| FontId::monospace(self.size * 0.92));
+        let body = if self.compact.is_some() { text.trim_end_matches('\n') } else { text };
         let mut job = LayoutJob::default();
-        for (n, row) in text.split_inclusive('\n').enumerate() {
+        for (n, row) in body.split_inclusive('\n').enumerate() {
             let (mut at, spans) = (0, lines.get(n).map(Vec::as_slice).unwrap_or_default());
             for (len, color) in spans {
                 let end = (at + len).min(row.len());
@@ -815,6 +821,13 @@ impl Paint<'_> {
             if at < row.len() {
                 job.append(&row[at..], 0.0, TextFormat::simple(font.clone(), theme.text));
             }
+        }
+        if self.compact.is_some() {
+            job.wrap.max_width = ui.available_width();
+            let galley = ui.painter().layout_job(job);
+            let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click_and_drag());
+            LabelSelectionState::label_text_selection(ui, &resp, rect.min, galley, theme.text, Stroke::NONE);
+            return;
         }
         job.wrap.max_width = (ui.available_width() - 20.0).max(40.0);
         let galley = ui.painter().layout_job(job);
@@ -1080,6 +1093,7 @@ impl MdTab {
             math: &mut self.math,
             spaces: HashMap::new(),
             details: &mut self.details,
+            compact: None,
         };
         let pad = ((rect.width() - 860.0) / 2.0).max(24.0);
         let column = Rect::from_min_max(pos2(rect.left() + pad, rect.top()), pos2(rect.right() - pad, rect.bottom()));
@@ -1098,6 +1112,46 @@ impl MdTab {
             ui.ctx().request_repaint();
         }
         out
+    }
+
+    pub(super) fn compact(blocks: Vec<Block>) -> Self {
+        Self { blocks, ..Default::default() }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    pub(super) fn compact_ui(&mut self, ui: &mut Ui, theme: &Theme, code: &FontId) {
+        let key = [theme.text, theme.syntax.keyword, theme.syntax.string, theme.syntax.comment];
+        if self.code_key.replace(key) != Some(key) {
+            self.code.clear();
+        }
+        let mut paint = Paint {
+            theme,
+            size: egui::TextStyle::Body.resolve(ui.style()).size,
+            dir: Path::new(""),
+            top: 0.0,
+            gap: 6.0,
+            marks: vec![],
+            anchors: vec![],
+            old: &[],
+            images: &mut self.images,
+            code: &mut self.code,
+            out: vec![],
+            scroll_to: None,
+            halign: Align::Min,
+            math: &mut self.math,
+            spaces: HashMap::new(),
+            details: &mut self.details,
+            compact: Some(code.clone()),
+        };
+        for (n, block) in self.blocks.iter().enumerate() {
+            if n > 0 {
+                ui.add_space(paint.gap);
+            }
+            paint.block(ui, block);
+        }
     }
 }
 

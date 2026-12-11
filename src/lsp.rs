@@ -397,31 +397,6 @@ pub fn hover(value: &Value) -> String {
     }
 }
 
-pub fn blocks(text: &str) -> Vec<(bool, String)> {
-    let mut out = vec![];
-    let (mut code, mut current) = (false, String::new());
-    let mut flush = |code: bool, current: &mut String| {
-        if !current.trim().is_empty() {
-            out.push((code, current.trim_matches('\n').to_owned()));
-        }
-        current.clear();
-    };
-    for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            flush(code, &mut current);
-            code = !code;
-        } else if code {
-            current.push_str(line);
-            current.push('\n');
-        } else {
-            current.push_str(&line.trim_start_matches('#').trim_start().replace("**", "").replace('`', ""));
-            current.push('\n');
-        }
-    }
-    flush(code, &mut current);
-    out
-}
-
 pub fn signature(value: &Value) -> Option<Signature> {
     let all = value["signatures"].as_array()?;
     let sig = all.get(value["activeSignature"].as_u64().unwrap_or(0) as usize).or(all.first())?;
@@ -1463,7 +1438,7 @@ mod tests {
         assert_eq!((items[1].text.as_str(), items[1].range, items[1].extra.len()), ("len()", Some(((2, 4), (2, 7))), 1));
 
         let text = hover(&json!({"contents": {"kind": "markdown", "value": "```rust\nfn a()\n```\n# Title\nSome **bold** `code`"}}));
-        assert_eq!(blocks(&text), vec![(true, "fn a()".to_owned()), (false, "Title\nSome bold code".to_owned())]);
+        assert_eq!(text, "```rust\nfn a()\n```\n# Title\nSome **bold** `code`");
         assert_eq!(hover(&json!({"contents": ["plain", {"language": "c", "value": "int x"}]})), "plain\n\n```c\nint x\n```");
 
         let help = json!({"activeParameter": 1, "signatures": [{"label": "f(a: i32, b: u8)", "parameters": [{"label": "a: i32"}, {"label": [10, 15]}]}]});

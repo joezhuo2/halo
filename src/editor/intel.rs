@@ -1,5 +1,6 @@
 use super::buffer::{After, Document, Kind, Sel, is_word};
 use super::load::Place;
+use super::markdown::{self, Block, Kind as MdKind, MdTab, Span, Style};
 use super::{Editors, Tab, decor, image_hover, linked, links, notice, path_complete, snippet};
 use crate::command::Command;
 use crate::lsp::{self, Completion, FoldRange, Hint, Location, Lsp, Pos, Signature, Symbol};
@@ -329,61 +330,63 @@ pub(super) fn problem_at(problems: &[lsp::Diagnostic], at: Pos) -> bool {
     problems.iter().any(|d| d.severity <= 3 && d.start <= at && (at < d.end || at == d.start))
 }
 
-fn hover_links(text: &str) -> (String, Vec<(usize, usize, String)>) {
-    let (mut out, mut found, mut rest) = (String::new(), vec![], text);
-    while let Some(open) = rest.find('[') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        let link = after.find("](").and_then(|mid| Some((mid, mid + 2 + after[mid + 2..].find(')')?)));
-        match link.filter(|&(mid, end)| !after[..mid].contains(['[', ']', '\n']) && links(&after[mid + 2..end]) == [(0, after[mid + 2..end].chars().count())]) {
-            Some((mid, end)) => {
-                let from = out.chars().count();
-                out.push_str(&after[..mid]);
-                found.push((from, out.chars().count(), after[mid + 2..end].to_owned()));
-                rest = &after[end + 1..];
+fn linkify(spans: Vec<Span>) -> Vec<Span> {
+    let mut out = vec![];
+    for span in spans {
+        match span {
+            Span::Text(text, style) if style.link.is_none() && !style.code => {
+                let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(b, _)| b);
+                let mut at = 0;
+                for (from, to) in links(&text) {
+                    let (from, to) = (byte(from), byte(to));
+                    out.push(Span::Text(text[at..from].to_owned(), style.clone()));
+                    out.push(Span::Text(text[from..to].to_owned(), Style { link: Some(text[from..to].to_owned()), ..style.clone() }));
+                    at = to;
+                }
+                out.push(Span::Text(text[at..].to_owned(), style));
             }
-            None => {
-                out.push('[');
-                rest = after;
-            }
+            other => out.push(other),
         }
     }
-    out.push_str(rest);
-    for (from, to) in links(&out) {
-        if !found.iter().any(|link| link.0 < to && from < link.1) {
-            found.push((from, to, out.chars().skip(from).take(to - from).collect()));
-        }
-    }
-    found.sort();
-    (out, found)
+    out.retain(|s| !matches!(s, Span::Text(t, _) if t.is_empty()));
+    out
 }
 
-fn link_text(ui: &mut Ui, theme: &Theme, text: &str, found: &[(usize, usize, String)]) {
-    let (font, width, painter) = (egui::TextStyle::Body.resolve(ui.style()), ui.available_width(), ui.painter().clone());
-    let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(b, _)| b);
-    let layout = |under: Option<usize>| {
-        let mut job = LayoutJob { wrap: egui::text::TextWrapping::wrap_at_width(width), ..Default::default() };
-        let mut at = 0;
-        for (index, (from, to, _)) in found.iter().enumerate() {
-            job.append(&text[byte(at)..byte(*from)], 0.0, TextFormat::simple(font.clone(), theme.text));
-            let underline = if under == Some(index) { Stroke::new(1.0, theme.accent) } else { Stroke::NONE };
-            job.append(&text[byte(*from)..byte(*to)], 0.0, TextFormat { underline, ..TextFormat::simple(font.clone(), theme.accent) });
-            at = *to;
-        }
-        job.append(&text[byte(at)..], 0.0, TextFormat::simple(font.clone(), theme.text));
-        painter.layout_job(job)
-    };
-    let galley = layout(None);
-    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
-    let at = resp.hover_pos().map(|p| usize::from(galley.cursor_from_pos(p - rect.min).index));
-    let over = at.and_then(|c| found.iter().position(|link| link.0 <= c && c < link.1));
-    if let Some(index) = over {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        if resp.clicked() {
-            ui::open_url(&found[index].2);
+fn linkify_blocks(blocks: &mut [Block]) {
+    for block in blocks {
+        match &mut block.kind {
+            MdKind::Para(spans) | MdKind::Heading(_, _, spans) => *spans = linkify(std::mem::take(spans)),
+            MdKind::Quote(inner) => linkify_blocks(inner),
+            MdKind::List(_, items) => items.iter_mut().for_each(|item| linkify_blocks(&mut item.blocks)),
+            _ => {}
         }
     }
-    painter.galley(rect.min, if over.is_some() { layout(over) } else { galley }, theme.text);
+}
+
+fn hover_markdown(parts: &[(u8, String)]) -> Vec<Block> {
+    let (mut blocks, mut line) = (vec![], 0);
+    for (kind, text) in parts.iter().filter(|p| p.0 < 2) {
+        blocks.push(Block { line, kind: MdKind::Rule });
+        match kind {
+            0 => blocks.extend(markdown::parse(text).into_iter().map(|b| Block { line: b.line + line, ..b })),
+            _ => blocks.push(Block { line, kind: MdKind::Para(vec![Span::Text(text.trim().to_owned(), Style::default())]) }),
+        }
+        line += text.lines().count() + 1;
+    }
+    linkify_blocks(&mut blocks);
+    blocks.dedup_by(|b, a| a.kind == MdKind::Rule && b.kind == MdKind::Rule);
+    let start = blocks.iter().position(|b| b.kind != MdKind::Rule).unwrap_or(blocks.len());
+    blocks.drain(..start);
+    while blocks.last().is_some_and(|b| b.kind == MdKind::Rule) {
+        blocks.pop();
+    }
+    blocks
+}
+
+fn thin_rule(ui: &mut Ui, theme: &Theme) {
+    let width = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
+    let (line, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+    ui.painter().rect_filled(line, CornerRadius::ZERO, theme.border);
 }
 
 fn hierarchy_title(call: bool, outgoing: bool) -> &'static str {
@@ -464,6 +467,7 @@ pub(super) struct Hover {
     asked: bool,
     pinned: bool,
     blocks: Vec<(u8, String)>,
+    info: MdTab,
     drawn: usize,
     image: Option<image_hover::Source>,
 }
@@ -878,7 +882,10 @@ impl Editors {
             Want::Signature { doc } => self.intel.signature = lsp::signature(&value).map(|found| (doc, found)),
             Want::Hover { doc, word } => {
                 if let Some(hover) = self.intel.hover.as_mut().filter(|h| h.doc == doc && h.word == word) {
-                    hover.blocks.extend(lsp::blocks(&lsp::hover(&value)).into_iter().map(|(code, text)| (code as u8, text)));
+                    let text = lsp::hover(&value);
+                    if !text.trim().is_empty() {
+                        hover.blocks.push((u8::from(value["contents"]["kind"] == "plaintext"), text));
+                    }
                 }
             }
             Want::Locations { doc, pos, title, peek } => {
@@ -1388,7 +1395,7 @@ impl Editors {
             ShowHover => {
                 let word = buf.word_at(head);
                 let blocks = problem_blocks(&self.lsp, &path, to_lsp(buf, word.0), to_lsp(buf, word.1));
-                self.intel.hover = Some(Hover { group: g, doc: id, word, since: 0.0, asked: true, pinned: true, blocks, drawn: 0, image: None });
+                self.intel.hover = Some(Hover { group: g, doc: id, word, since: 0.0, asked: true, pinned: true, blocks, info: MdTab::default(), drawn: 0, image: None });
                 ("textDocument/hover", here, Want::Hover { doc: id, word })
             }
             RenameSymbol => {
@@ -1583,7 +1590,7 @@ impl Editors {
             Some((true, word, pinned)) if Some(word) == over || on_popup || (pinned && over.is_none()) => {}
             None if over.is_none() => return,
             _ => {
-                self.intel.hover = over.map(|word| Hover { group: g, doc: id, word, since: now, asked: false, pinned: false, blocks: vec![], drawn: 0, image: None });
+                self.intel.hover = over.map(|word| Hover { group: g, doc: id, word, since: now, asked: false, pinned: false, blocks: vec![], info: MdTab::default(), drawn: 0, image: None });
                 self.intel.hover_rect = None;
                 ctx.request_repaint_after(Duration::from_millis(450));
             }
@@ -1620,9 +1627,9 @@ impl Editors {
         let drawn = hover.blocks.len() * 2 + usize::from(hover.image.as_ref().is_some_and(|image| previews.ready(image)));
         let changed = std::mem::replace(&mut hover.drawn, drawn) != drawn;
         if changed {
+            hover.info = MdTab::compact(hover_markdown(&hover.blocks));
             ctx.request_discard("hover content changed");
         }
-        let hover = &*hover;
         let area = Area::new(Id::new("hover_info")).order(Order::Foreground).pivot(pivot).fixed_pos(pos).sizing_pass(changed).show(ctx, |ui| {
             popup_frame(theme).inner_margin(8.0).show(ui, |ui| {
                 ui.set_max_width(580.0);
@@ -1637,21 +1644,21 @@ impl Editors {
                         ui.add(egui::Label::new(RichText::new(text).font(font.clone()).color(theme.text)).wrap());
                         return;
                     }
-                    for (kind, text) in &hover.blocks {
-                        let (shown, found) = if *kind == 0 { hover_links(text) } else { Default::default() };
-                        let rich = match kind {
-                            0 if !found.is_empty() => {
-                                link_text(ui, theme, &shown, &found);
-                                ui.add_space(4.0);
-                                continue;
-                            }
-                            0 => RichText::new(text).color(theme.text),
-                            1 => RichText::new(text).font(font.clone()).color(theme.text),
-                            severity => RichText::new(text).color(severity_color(theme, severity - 1)),
-                        };
-                        ui.add(egui::Label::new(rich).wrap());
-                        ui.add_space(4.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let mut problems = hover.blocks.iter().filter(|b| b.0 >= 2).peekable();
+                    let any = problems.peek().is_some();
+                    while let Some((severity, text)) = problems.next() {
+                        ui.add(egui::Label::new(RichText::new(text).color(severity_color(theme, severity - 1))).wrap());
+                        if problems.peek().is_some() {
+                            ui.add_space(4.0);
+                        }
                     }
+                    if any && !hover.info.is_empty() {
+                        ui.add_space(6.0);
+                        thin_rule(ui, theme);
+                        ui.add_space(6.0);
+                    }
+                    hover.info.compact_ui(ui, theme, font);
                 });
             });
         });
@@ -1984,12 +1991,37 @@ mod tests {
     }
 
     #[test]
-    fn extracts_links_from_hover_text() {
-        let (text, found) = hover_links("See [the dócs](https://a.io/x) or https://b.io. [x] [y](file:///z) [https://c.io](https://c.io)");
-        assert_eq!(text, "See the dócs or https://b.io. [x] [y](file:///z) https://c.io");
-        let spans: Vec<(String, &str)> = found.iter().map(|(from, to, url)| (text.chars().skip(*from).take(to - from).collect(), url.as_str())).collect();
-        assert_eq!(spans, vec![("the dócs".into(), "https://a.io/x"), ("https://b.io".into(), "https://b.io"), ("https://c.io".into(), "https://c.io")]);
-        assert!(hover_links("plain [text]").1.is_empty());
+    fn builds_hover_markdown_without_stray_rules_and_with_links() {
+        let parts = [(3, "unused".to_owned()), (0, "---\n```rust\nfn a()\n```\n\n---\n\n---\n\nSee **bold** at https://b.io or [docs](https://a.io)\n\n---".to_owned()), (1, "plain **text**".to_owned())];
+        let blocks = hover_markdown(&parts);
+        assert!(matches!(&blocks[0].kind, MdKind::Code(lang, text) if lang == "rust" && text == "fn a()\n"));
+        assert_eq!((blocks.len(), &blocks[1].kind, &blocks[3].kind), (5, &MdKind::Rule, &MdKind::Rule));
+        let MdKind::Para(spans) = &blocks[2].kind else { panic!("{:?}", blocks[2]) };
+        let urls: Vec<_> = spans.iter().filter_map(|s| match s { Span::Text(t, style) => style.link.as_deref().map(|url| (t.as_str(), url)), _ => None }).collect();
+        assert_eq!(urls, vec![("https://b.io", "https://b.io"), ("docs", "https://a.io")]);
+        assert!(spans.iter().any(|s| matches!(s, Span::Text(t, style) if t == "bold" && style.bold)));
+        assert_eq!(blocks[4].kind, MdKind::Para(vec![Span::Text("plain **text**".into(), Style::default())]));
+        assert!(hover_markdown(&[(0, "---\n\n---".into())]).is_empty());
+    }
+
+    #[test]
+    fn hover_paints_markdown_without_raw_markup() {
+        let (ctx, settings) = (egui::Context::default(), Settings::default());
+        let mut editors = editor_with_lines(&ctx, &settings);
+        let (g, id) = (editors.active, editors.groups[editors.active].tabs[editors.groups[editors.active].active].doc);
+        let blocks = vec![(2, "bad thing".into()), (0, "```rust\nfn a()\n```\n---\n# Title\nSome **bold** `code`\n\n- item".into())];
+        editors.intel.hover = Some(Hover { group: g, doc: id, word: (0, 3), since: 0.0, asked: true, pinned: false, blocks, info: MdTab::default(), drawn: 0, image: None });
+        let mut texts = vec![];
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| editors.hover_ui(ui.ctx(), &Theme::dark(), &FontId::monospace(13.0), g, id, Some(pos2(100.0, 100.0)), 16.0, None));
+            out.textures_delta.clear();
+            texts = out.shapes.iter().filter_map(|s| match &s.shape { Shape::Text(t) => Some(t.galley.job.text.clone()), _ => None }).collect::<Vec<_>>();
+        }
+        let all = texts.concat();
+        assert!(["bad thing", "fn a()", "Title", "bold", "code", "item"].iter().all(|want| all.contains(want)), "{texts:?}");
+        assert!(!all.contains("**") && !all.contains('`') && !all.contains("---") && !all.contains('#'), "{texts:?}");
+        assert!(editors.intel.hover_rect.is_some_and(|r| r.width() <= 600.0 && r.height() > 40.0));
     }
 
     #[test]
@@ -2070,7 +2102,7 @@ mod tests {
                     hover.blocks = vec![(3, "unused variable 'x'  clang(-Wunused-variable)".into())];
                 }
                 if frame == 40 {
-                    hover.blocks.extend([(1, "int unused_variable_1 = 1".into()), (0, "Type: int\nmore\nlines".into())]);
+                    hover.blocks.push((0, "```c\nint unused_variable_1 = 1\n```\n---\nType: `int`\n\nmore\n\nlines".into()));
                 }
                 if hover.asked {
                     assert_eq!(*since.get_or_insert(hover.since), hover.since, "the hover was rebuilt and asked again");
