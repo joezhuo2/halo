@@ -115,6 +115,10 @@ impl Theme {
         theme
     }
 
+    pub fn danger(&self) -> Color32 {
+        rgb(if self.contrast { 0x9e1b10 } else { 0xc42b1c })
+    }
+
     pub fn colors(&mut self) -> Vec<(&'static str, &mut Color32)> {
         let [one, two, three, four, five] = &mut self.mark_styles;
         let s = &mut self.syntax;
@@ -152,9 +156,9 @@ impl Theme {
             hover: rgb(0x383c43),
             border: rgb(0x3d4149),
             text: rgb(0xd3d7de),
-            text_dim: rgb(0x999ea8),
+            text_dim: rgb(0xa6abb5),
             accent: rgb(0x9fdcf7),
-            selection: rgb(0x34515f),
+            selection: rgb(0x1f4259),
             mark_styles: [rgb(0x70cc93), rgb(0x78baf0), rgb(0xf3c962), rgb(0xcd95eb), rgb(0xf79085)],
             added: rgb(0x7fd38a),
             modified: rgb(0xe6c35c),
@@ -162,7 +166,7 @@ impl Theme {
             error: rgb(0xf0736b),
             warning: rgb(0xe6c35c),
             syntax: Syntax {
-                comment: rgb(0x838995),
+                comment: rgb(0xa5aab4),
                 string: rgb(0xb5d99c),
                 keyword: rgb(0x9fdcf7),
                 number: rgb(0xf0b98a),
@@ -193,7 +197,7 @@ impl Theme {
             hover: rgb(0xd6dae0),
             border: rgb(0xc9cdd4),
             text: rgb(0x2a2d33),
-            text_dim: rgb(0x5e636c),
+            text_dim: rgb(0x5a5f68),
             accent: rgb(0x187098),
             selection: rgb(0xc4e6f6),
             mark_styles: [rgb(0x228044), rgb(0x2079bd), rgb(0x9f7300), rgb(0x8844aa), rgb(0xc14439)],
@@ -203,13 +207,13 @@ impl Theme {
             error: rgb(0xc0362e),
             warning: rgb(0x826300),
             syntax: Syntax {
-                comment: rgb(0x6a707c),
-                string: rgb(0x397d35),
-                keyword: rgb(0x1d77a3),
-                number: rgb(0xa85b1c),
+                comment: rgb(0x5d636f),
+                string: rgb(0x31702e),
+                keyword: rgb(0x196a91),
+                number: rgb(0x975018),
                 function: rgb(0x6b4fc4),
-                type_name: rgb(0x1c7b70),
-                constant: rgb(0xa85b1c),
+                type_name: rgb(0x186e64),
+                constant: rgb(0x975018),
                 punctuation: rgb(0x555b65),
             },
             ansi: [
@@ -235,7 +239,7 @@ impl Theme {
             text: rgb(0xffffff),
             text_dim: rgb(0xd6d6d6),
             accent: rgb(0xf38518),
-            selection: rgb(0x0f4a85),
+            selection: rgb(0x0a2f5a),
             added: rgb(0x81b88b),
             modified: rgb(0xe2c08d),
             deleted: rgb(0xf48771),
@@ -405,7 +409,7 @@ mod tests {
             let t = Theme::named(name);
             let s = &t.syntax;
             let surfaces = [t.bg, t.panel, t.bar, t.raised];
-            let mut pairs = vec![(t.text, t.hover), (t.text, t.selection)];
+            let mut pairs = [t.text, t.text_dim].iter().flat_map(|fg| [(*fg, t.hover), (*fg, t.selection)]).collect::<Vec<_>>();
             for fg in [t.text, t.text_dim] {
                 pairs.extend(surfaces.map(|bg| (fg, bg)));
             }
@@ -414,7 +418,9 @@ mod tests {
             }
             for fg in [s.comment, s.string, s.keyword, s.number, s.function, s.type_name, s.constant, s.punctuation] {
                 pairs.push((fg, t.bg));
+                assert!(ratio(fg, t.selection) >= 4.5, "{name}: {fg:?} on the selection is {:.2}:1", ratio(fg, t.selection));
             }
+            pairs.push((Color32::WHITE, t.danger()));
             for (fg, bg) in pairs {
                 assert!(ratio(fg, bg) >= least, "{name}: {fg:?} on {bg:?} is {:.2}:1", ratio(fg, bg));
             }

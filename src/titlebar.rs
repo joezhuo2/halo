@@ -214,7 +214,7 @@ fn window_button(ui: &mut Ui, theme: &Theme, icon: &str, danger: bool, tip: &str
     let h = ui::anim(ui, resp.id.with("hover"), resp.hovered());
     ui::access(ui, resp.id, ui::Role::Button, tip, |_| {});
     ui::focus_ring(ui, theme, rect, resp.id);
-    let (bg, fg) = if danger { (theme.deleted, Color32::WHITE) } else { (theme.hover, theme.text) };
+    let (bg, fg) = if danger { (theme.danger(), Color32::WHITE) } else { (theme.hover, theme.text) };
     ui.painter().rect_filled(rect, CornerRadius::ZERO, ui::mix(Color32::TRANSPARENT, bg, h));
     ui.painter().text(
         rect.center(),
