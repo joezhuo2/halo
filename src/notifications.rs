@@ -291,7 +291,9 @@ fn pill(ui: &mut Ui, theme: &Theme, id: Id, text: &str) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(16.0, 8.0), Sense::hover());
     let resp = ui.interact(rect, id, Sense::click());
     let hover = ui::anim(ui, id.with("hover"), resp.hovered());
+    ui::access(ui, id, ui::Role::Button, text, |_| {});
     ui.painter().rect_filled(rect, CornerRadius::same(4), ui::mix(theme.hover, theme.selection, hover));
+    ui::focus_ring(ui, theme, rect, id);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, theme.text);
     resp
 }
@@ -606,6 +608,30 @@ mod tests {
         assert_eq!(cmds, [Command::OpenFolder]);
         assert!(lock(&store).shown().is_empty());
         assert_eq!(lock(&store).items.len(), 1);
+    }
+
+    #[test]
+    fn a_toast_action_is_a_named_button_with_a_focus_ring_that_enter_presses() {
+        let store = Mutex::new(Store::new());
+        let id = lock(&store).add(Severity::Error, "Saved the file".into(), vec![("Open Folder".into(), Command::OpenFolder)], None, 0);
+        let (ctx, mut cmds, theme) = (egui::Context::default(), vec![], Theme::dark());
+        ctx.enable_accesskit();
+        let pill = Id::new(("notification_action", id, 0usize));
+        let mut draw = |events: Vec<Event>| {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| show_in(ui.ctx(), &theme, &mut cmds, &store));
+            let at = ctx.read_response(pill).map(|r| r.rect.shrink(0.5));
+            let ring = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if Some(r.rect) == at && r.stroke.width == 1.0));
+            (crate::a11y::tree(&mut out), ring)
+        };
+        draw(vec![]);
+        let (nodes, ring) = draw(vec![]);
+        crate::a11y::node(&nodes, ui::Role::Button, "Open Folder");
+        assert!(!ring);
+        ctx.memory_mut(|m| m.request_focus(pill));
+        assert!(draw(vec![]).1);
+        draw(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert_eq!(cmds, [Command::OpenFolder]);
     }
 
     #[test]
