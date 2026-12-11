@@ -8,6 +8,7 @@ pub struct OpenTab {
     pub title: String,
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    pub markdown_preview: bool,
     pub active: bool,
     pub severity: Option<u8>,
 }
@@ -32,7 +33,7 @@ impl Editors {
                         let doc = self.docs.get(&tab.doc)?;
                         let active = g == focused && t == group.active;
                         let severity = doc.buf.path.as_deref().and_then(|p| crate::lsp::worst(&severities, p));
-                        Some(OpenTab { group: g, index: t, title: doc.buf.title.clone(), path: doc.buf.path.clone(), dirty: doc.buf.is_dirty(), active, severity })
+                        Some(OpenTab { group: g, index: t, title: doc.buf.title.clone(), path: doc.buf.path.clone(), dirty: doc.buf.is_dirty(), markdown_preview: tab.md.is_some(), active, severity })
                     })
                     .collect()
             })

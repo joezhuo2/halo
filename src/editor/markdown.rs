@@ -1506,6 +1506,7 @@ more
         editors.exec(&Command::MarkdownPreview, &settings, &ctx);
         assert_eq!((editors.groups.len(), editors.groups[0].tabs.len()), (1, 2));
         assert!(editors.groups[0].tabs[0].md.is_none() && editors.groups[0].tabs[1].md.is_some());
+        assert_eq!(editors.open_tabs()[0].iter().map(|t| t.markdown_preview).collect::<Vec<_>>(), [false, true]);
         editors.groups[0].active = 0;
         editors.exec(&Command::MarkdownPreviewSide, &settings, &ctx);
         assert_eq!(editors.groups.len(), 2);

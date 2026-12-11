@@ -113,8 +113,9 @@ impl Explorer {
                         let close = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(18.0, 18.0));
                         let x = ui.interact(close, resp.id.with("close"), Sense::click());
                         let painter = ui.painter().with_clip_rect(r.with_max_x(close.left() - 2.0));
-                        if !crate::icon_theme::paint(&painter, pos2(r.left() + 19.5 + indent, r.center().y), 15.0, &tab.title, crate::icon_theme::Kind::File, 1.0) {
+                        if tab.markdown_preview || !crate::icon_theme::paint(&painter, pos2(r.left() + 19.5 + indent, r.center().y), 15.0, &tab.title, crate::icon_theme::Kind::File, 1.0) {
                             let (icon, color) = file_icon(&tab.title, theme);
+                            let icon = if tab.markdown_preview { icons::EYE } else { icon };
                             painter.text(pos2(r.left() + 12.0 + indent, r.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(15.0), color);
                         }
                         let tint = name_color(theme, tab.severity, None);

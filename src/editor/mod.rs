@@ -243,7 +243,7 @@ impl TabFace {
 
     fn paint(&self, p: &egui::Painter, r: Rect, theme: &Theme, active: f32, hover: f32, close_hover: Option<f32>) {
         let shift = if self.close == 1 { 22.0 } else { 0.0 };
-        if self.icon == icons::TERMINAL_WINDOW || !crate::icon_theme::paint(p, pos2(r.left() + 21.0 + shift, r.center().y), 14.0, self.name.text(), crate::icon_theme::Kind::File, 1.0) {
+        if [icons::TERMINAL_WINDOW, icons::EYE].contains(&self.icon) || !crate::icon_theme::paint(p, pos2(r.left() + 21.0 + shift, r.center().y), 14.0, self.name.text(), crate::icon_theme::Kind::File, 1.0) {
             p.text(pos2(r.left() + 14.0 + shift, r.center().y), Align2::LEFT_CENTER, self.icon, FontId::proportional(14.0),
                 self.tint.unwrap_or(ui::mix(theme.text_dim, theme.accent, active * 0.8)));
         }
@@ -2195,7 +2195,7 @@ impl Editors {
                 Some(terminal) => (icons::TERMINAL_WINDOW, Some(terminal.tint(theme)).filter(|c| *c != theme.text_dim)),
                 None => {
                     let (icon, color) = crate::explorer::file_icon(self.docs.get(&tab.doc).map_or("", |d| d.buf.title.as_str()), theme);
-                    (icon, Some(color).filter(|c| *c != theme.text_dim))
+                    (if tab.md.is_some() { icons::EYE } else { icon }, Some(color).filter(|c| *c != theme.text_dim))
                 }
             };
             let close = match self.config.tab_close_button.as_str() {
