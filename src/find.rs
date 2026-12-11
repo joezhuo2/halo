@@ -3,7 +3,7 @@ use crate::editor::{Editors, Pattern};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Key, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, pos2, vec2};
 use fancy_regex::Regex;
 use crate::workspace::resolve;
 use std::path::PathBuf;
@@ -297,36 +297,63 @@ impl FindPanel {
                 cmds.push(if open { Command::OpenSearchEditor } else { Command::NewSearchEditor });
             }
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            ScrollArea::vertical().id_salt("find_results").auto_shrink(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("find_results").auto_shrink(false).show_viewport(ui, |ui, viewport| {
                 if self.rx.is_some() && self.results.is_empty() {
                     let rows = ui.scope(|ui| ui::skeleton(ui, theme, 5)).response;
                     rows.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), "Searching"));
                 }
+                let width = ui.available_width();
+                let total: usize = self.results.iter().map(|file| 1 + if file.open { file.hits.len() } else { 0 }).sum();
+                let origin = ui.cursor().min;
+                ui.allocate_space(vec2(width, total as f32 * ROW));
+                let first = (viewport.min.y / ROW).floor().max(0.0) as usize;
+                let last = (viewport.max.y / ROW).ceil().max(0.0) as usize + 1;
+                let at = |row: usize| Rect::from_min_size(origin + vec2(0.0, row as f32 * ROW), vec2(width, ROW));
+                let mut next = 0;
                 for (index, file) in self.results.iter_mut().enumerate() {
-                    let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-                    ui::row_bg(ui, theme, r, row.id, row.hovered(), false);
-                    let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
-                    ui::tree_item(ui, &row, &format!("{name} {dir}, {} matches", file.hits.len()), false, 0, Some(file.open));
-                    let max = r.right() - 52.0;
-                    let caret = if file.open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
-                    ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::CENTER_CENTER, caret, FontId::proportional(10.0), theme.text_dim);
-                    let end = ui::fit(ui, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(12.5), theme.text, max - r.left() - 22.0);
-                    ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, dir, FontId::proportional(11.5), theme.text_dim, max - end.right() - 8.0);
-                    let side = r.with_min_x(r.right() - 50.0);
-                    if self.replace && ui.rect_contains_pointer(r) {
-                        ui.scope_builder(UiBuilder::new().max_rect(side).layout(Layout::right_to_left(Align::Center)), |ui| {
-                            if ui::icon_button(ui, theme, icons::SWAP, 20.0, false, "Replace All in This File").clicked() {
-                                self.confirm = Some(Some(index));
-                            }
-                        });
-                    } else {
-                        ui.painter().text(side.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, file.hits.len(), FontId::proportional(11.5), theme.text_dim);
+                    if next >= last {
+                        break;
                     }
-                    if row.clicked() {
-                        file.open ^= true;
+                    let top = next;
+                    next += 1 + if file.open { file.hits.len() } else { 0 };
+                    if next <= first {
+                        continue;
                     }
-                    for hit in file.hits.iter().filter(|_| file.open) {
-                        let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                    if top >= first {
+                        let r = at(top);
+                        let id = Id::new(("find_file", &file.path));
+                        let row = ui.interact(r, id, Sense::click());
+                        ui::row_bg(ui, theme, r, row.id, row.hovered(), false);
+                        let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
+                        ui::tree_item(ui, &row, &format!("{name} {dir}, {} matches", file.hits.len()), false, 0, Some(file.open));
+                        let max = r.right() - 52.0;
+                        let caret = if file.open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
+                        ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::CENTER_CENTER, caret, FontId::proportional(10.0), theme.text_dim);
+                        let end = ui::fit(ui, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(12.5), theme.text, max - r.left() - 22.0);
+                        ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, dir, FontId::proportional(11.5), theme.text_dim, max - end.right() - 8.0);
+                        let side = r.with_min_x(r.right() - 50.0);
+                        if self.replace && ui.rect_contains_pointer(r) {
+                            ui.scope_builder(UiBuilder::new().max_rect(side).layout(Layout::right_to_left(Align::Center)), |ui| {
+                                if ui::icon_button(ui, theme, icons::SWAP, 20.0, false, "Replace All in This File").clicked() {
+                                    self.confirm = Some(Some(index));
+                                }
+                            });
+                        } else {
+                            ui.painter().text(side.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, file.hits.len(), FontId::proportional(11.5), theme.text_dim);
+                        }
+                        if row.clicked() {
+                            file.open ^= true;
+                        }
+                    }
+                    if !file.open {
+                        continue;
+                    }
+                    let skip = first.saturating_sub(top + 1);
+                    let take = last.saturating_sub(top + 1).min(file.hits.len());
+                    for (n, hit) in file.hits.iter().enumerate().take(take).skip(skip) {
+                        let r = at(top + 1 + n);
+                        let id = Id::new(("find_hit", &file.path, n));
+                        let row = ui.interact(r, id, Sense::click());
                         ui::row_bg(ui, theme, r, row.id, row.hovered(), false);
                         let text = hit.masked.as_deref().filter(|_| editors.config.hide_secrets).unwrap_or(&hit.text);
                         let byte = |col: usize| text.char_indices().nth(col).map_or(text.len(), |c| c.0);
@@ -441,5 +468,37 @@ mod tests {
         assert_eq!(editors.replace_in(&dir.join("sub/a.txt"), &any, "bar", true), Ok(2));
         assert_eq!(std::fs::read_to_string(dir.join("sub/a.txt")).unwrap(), "one bar\r\nBar two\r\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lays_out_only_visible_result_rows_and_clicks_resolve_after_scrolling() {
+        use eframe::egui::{Event, MouseWheelUnit, PointerButton, RawInput, Shape, TouchPhase};
+        let hit = |n: usize| Hit { masked: None, line: n + 1, col: 1, text: format!("let value_{n} = {n};"), mark: (4, 11) };
+        let mut panel = FindPanel::default();
+        panel.query.text = "value".into();
+        panel.results = (0..50).map(|i| FileHits { path: format!("src/f{i}.rs"), hits: (0..100).map(hit).collect(), open: true }).collect();
+        let roots = [(PathBuf::from("root"), String::new())];
+        let mut editors = Editors::new();
+        let ctx = egui::Context::default();
+        let mut cmds = vec![];
+        let mut frame = |panel: &mut FindPanel, events: Vec<Event>, cmds: &mut Vec<Command>| {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 600.0))), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| panel.ui(ui, &Theme::dark(), &roots, &mut editors, cmds));
+            out.textures_delta.clear();
+            out.shapes.iter().filter(|shape| matches!(shape.shape, Shape::Text(_))).count()
+        };
+        let painted = frame(&mut panel, vec![Event::PointerMoved(pos2(100.0, 300.0))], &mut cmds);
+        assert!(painted > 0 && painted < 80, "{painted} text shapes");
+        let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, -1.0e6), modifiers: Default::default(), phase: TouchPhase::Move };
+        frame(&mut panel, vec![wheel], &mut cmds);
+        for _ in 0..5 {
+            let painted = frame(&mut panel, vec![], &mut cmds);
+            assert!(painted < 80, "{painted} text shapes");
+        }
+        let click = |pressed| Event::PointerButton { pos: pos2(100.0, 583.0), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut panel, vec![Event::PointerMoved(pos2(100.0, 583.0))], &mut cmds);
+        frame(&mut panel, vec![click(true)], &mut cmds);
+        frame(&mut panel, vec![click(false)], &mut cmds);
+        assert!(matches!(&cmds[..], [Command::OpenPath(path), Command::GoTo(100, 1)] if *path == PathBuf::from("root").join("src/f49.rs")), "{} commands", cmds.len());
     }
 }
