@@ -115,7 +115,7 @@ impl Halo {
         }
 
         let arg = args.paths.iter().position(|t| t.path.is_dir()).map(|i| args.paths.remove(i).path);
-        let restore = app.settings.restore_session && !crate::windows::secondary();
+        let restore = app.settings.restore_session && !args.new_window;
         let fresh = arg.is_none() && args.paths.is_empty() && args.add.is_empty() && args.diff.is_none() && args.stdin.is_none();
         let startup = std::env::var("HALO_COMMANDS").unwrap_or_default();
         let mut cmds: Vec<Command> = command::all().into_iter().filter(|c| startup.split(',').any(|id| id == c.id())).collect();
