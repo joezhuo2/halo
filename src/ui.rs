@@ -8,6 +8,11 @@ pub use eframe::egui::accesskit::Role;
 
 pub const ANIM: f32 = 0.14;
 pub const FIELD: egui::Margin = egui::Margin::symmetric(8, 5);
+pub const SMALL: f32 = 11.0;
+pub const NOTE: f32 = 12.0;
+pub const BODY: f32 = 13.0;
+pub const LARGE: f32 = 15.0;
+pub const HEADING: f32 = 18.0;
 
 pub fn open_url(url: &str) {
     if !url.starts_with("http://") && !url.starts_with("https://") {
@@ -439,7 +444,7 @@ pub fn tab_row(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut
     let (mut underline, mut dragged, mut closed) = (None, None, None);
     let extra = if closable { 16.0 } else { 0.0 };
     for (index, label) in labels.iter().enumerate() {
-        let galley = ui.painter().layout_no_wrap((*label).to_owned(), FontId::proportional(11.5), Color32::PLACEHOLDER);
+        let galley = ui.painter().layout_no_wrap((*label).to_owned(), FontId::proportional(NOTE), Color32::PLACEHOLDER);
         let (r, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 20.0 + extra, 32.0), Sense::click_and_drag());
         let x = Rect::from_center_size(egui::pos2(r.right() - 16.0, r.center().y), egui::vec2(14.0, 14.0));
         let on_x = |pos: Option<egui::Pos2>| closable && pos.is_some_and(|p| x.contains(p));
@@ -458,7 +463,7 @@ pub fn tab_row(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut
         ui.painter().galley(r.center() - egui::vec2(extra / 2.0, 0.0) - galley.size() / 2.0, galley, mix(theme.text_dim, theme.text, a.max(h)));
         if closable && (resp.hovered() || *active == index) {
             let color = if on_x(resp.hover_pos()) { theme.text } else { theme.text_dim };
-            ui.painter().text(x.center(), Align2::CENTER_CENTER, icons::X, FontId::proportional(11.0), color);
+            ui.painter().text(x.center(), Align2::CENTER_CENTER, icons::X, FontId::proportional(SMALL), color);
         }
         if *active == index {
             underline = Some(r);
@@ -544,7 +549,7 @@ pub fn section_header(ui: &mut Ui, theme: &Theme, text: &str) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        ui.label(egui::RichText::new(text.to_uppercase()).size(11.0).color(theme.text_dim));
+        ui.label(egui::RichText::new(text.to_uppercase()).size(SMALL).color(theme.text_dim));
     });
     ui.add_space(4.0);
 }
@@ -679,7 +684,7 @@ pub fn checkbox(ui: &mut Ui, theme: &Theme, value: &mut bool, text: impl Into<eg
 }
 
 pub fn caret(painter: &egui::Painter, center: egui::Pos2, open: f32, color: Color32) {
-    let galley = painter.layout_no_wrap(icons::CARET_RIGHT.to_owned(), FontId::proportional(11.0), color);
+    let galley = painter.layout_no_wrap(icons::CARET_RIGHT.to_owned(), FontId::proportional(SMALL), color);
     let pos = center - galley.size() / 2.0;
     painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle_and_anchor(open * std::f32::consts::FRAC_PI_2, Align2::CENTER_CENTER));
 }
@@ -697,7 +702,7 @@ pub fn section(ui: &mut Ui, theme: &Theme, title: &str, open: &mut bool) -> Resp
     painter.rect_filled(rect, CornerRadius::ZERO, mix(theme.panel, theme.bar, 0.5 + 0.5 * h));
     painter.hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0, theme.border));
     caret(&painter, egui::pos2(rect.left() + 12.0, rect.center().y), t, theme.text);
-    fit(ui, egui::pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, title, FontId::proportional(11.5), theme.text, rect.width() - 36.0);
+    fit(ui, egui::pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, title, FontId::proportional(NOTE), theme.text, rect.width() - 36.0);
     focus_ring(ui, theme, rect, resp.id);
     resp
 }

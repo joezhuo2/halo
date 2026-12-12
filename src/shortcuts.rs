@@ -201,7 +201,7 @@ pub fn page(ui: &mut Ui, theme: &Theme, page: &mut KeysPage, cmds: &mut Vec<Comm
             ui.set_width(ui.available_width());
             ui.label(RichText::new(format!("Press the keys for {name}")).color(theme.text));
             let keys = if recorder.keys.is_empty() { "...".to_owned() } else { recorder.text() };
-            ui.label(RichText::new(keys).size(18.0).color(theme.accent));
+            ui.label(RichText::new(keys).size(crate::ui::HEADING).color(theme.accent));
             let same = conflicts(&bindings, &recorder.keys);
             if !same.is_empty() {
                 ui.label(RichText::new(format!("{} existing binding(s) use these keys:", same.len())).color(theme.warning));
@@ -218,7 +218,7 @@ pub fn page(ui: &mut Ui, theme: &Theme, page: &mut KeysPage, cmds: &mut Vec<Comm
     let mut start = None;
     egui::Grid::new("settings_keys").num_columns(5).spacing(vec2(10.0, 6.0)).striped(true).show(ui, |ui| {
         for label in ["Command", "Keybinding", "When", "Source", ""] {
-            ui.label(RichText::new(label).size(12.0).color(theme.text_dim));
+            ui.label(RichText::new(label).size(crate::ui::NOTE).color(theme.text_dim));
         }
         ui.end_row();
         let mut category = "";

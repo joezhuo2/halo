@@ -106,7 +106,7 @@ impl ImageView {
         }
         let Some(tex) = &self.tex else {
             let text = self.error.clone().unwrap_or_default();
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(14.0), theme.text_dim);
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(ui::LARGE), theme.text_dim);
             return;
         };
         let natural = vec2(self.size[0] as f32, self.size[1] as f32);

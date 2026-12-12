@@ -1416,7 +1416,7 @@ impl Explorer {
         let name = folder.to_uppercase();
         let x = rect.left() + if icon { 44.0 } else { 24.0 };
         let max = rect.right() - if h > 0.0 { 98.0 } else { 12.0 };
-        ui::fit(ui, pos2(x, rect.center().y), Align2::LEFT_CENTER, &name, FontId::proportional(11.5), theme.text, max - x);
+        ui::fit(ui, pos2(x, rect.center().y), Align2::LEFT_CENTER, &name, FontId::proportional(ui::NOTE), theme.text, max - x);
         if resp.clicked() {
             self.collapsed ^= true;
         }
@@ -1594,7 +1594,7 @@ impl Explorer {
                             _ => crate::icon_theme::Kind::File,
                         };
                         if !crate::icon_theme::paint(&painter, pos2(x + 17.0, y), 16.0, &row.name, kind, fade * dimmed) {
-                            painter.text(pos2(x + 10.0, y), Align2::LEFT_CENTER, icon, FontId::proportional(15.0), icon_color);
+                            painter.text(pos2(x + 10.0, y), Align2::LEFT_CENTER, icon, FontId::proportional(ui::LARGE), icon_color);
                         }
 
                         if row.editing && interactive {
@@ -1603,7 +1603,7 @@ impl Explorer {
                                 let out = ui.put(
                                     field,
                                     egui::TextEdit::singleline(&mut edit.text)
-                                        .font(FontId::proportional(13.0))
+                                        .font(FontId::proportional(ui::BODY))
                                         .margin(egui::Margin::symmetric(4, 1)),
                                 );
                                 if edit.focus {
@@ -1618,7 +1618,7 @@ impl Explorer {
 
                         let badge = state_badge(state);
                         let left = x + 31.0;
-                        let galley = ui::elide(ui, &row.name, FontId::proportional(13.0), tint, rect.right() - if badge.is_empty() { 12.0 } else { 26.0 } - left);
+                        let galley = ui::elide(ui, &row.name, FontId::proportional(ui::BODY), tint, rect.right() - if badge.is_empty() { 12.0 } else { 26.0 } - left);
                         let at = |index: usize| left + galley.pos_from_cursor(CCursor::new(index)).min.x;
                         let mut spans_x: Vec<(f32, f32)> = vec![];
                         let mut start = 0;
@@ -1644,7 +1644,7 @@ impl Explorer {
                         if row.is_dir && !badge.is_empty() {
                             painter.circle_filled(pos2(rect.right() - 14.0, y), 3.0, ui::with_alpha(color, 0.8));
                         } else if !badge.is_empty() {
-                            painter.text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(11.5), color);
+                            painter.text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(ui::NOTE), color);
                         }
 
                         if !interactive { continue; }

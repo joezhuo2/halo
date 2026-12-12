@@ -337,7 +337,7 @@ impl Editors {
         if self.searches.iter().any(|search| search.0 == doc) {
             let center = pos2(area.right() - 190.0, area.top() + 14.0);
             ui::spinner(ui, center, 6.0, theme.accent);
-            ui.painter().text(center + vec2(12.0, 0.0), Align2::LEFT_CENTER, "Searching...", FontId::proportional(12.0), theme.text_dim);
+            ui.painter().text(center + vec2(12.0, 0.0), Align2::LEFT_CENTER, "Searching...", FontId::proportional(ui::NOTE), theme.text_dim);
         }
     }
 }

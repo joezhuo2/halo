@@ -1198,7 +1198,7 @@ impl Halo {
             }
             if !self.session.recent.is_empty() {
                 ui.add_space(18.0);
-                ui.label(RichText::new("RECENT").size(11.0).color(theme.text_dim));
+                ui.label(RichText::new("RECENT").size(ui::SMALL).color(theme.text_dim));
                 ui.add_space(4.0);
                 for folder in self.session.recent.iter().take(6) {
                     let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
@@ -1524,7 +1524,7 @@ pub(crate) fn strip_unc(path: PathBuf) -> PathBuf {
 
 pub fn note(ui: &mut Ui, theme: &Theme, text: &str) {
     Frame::new().inner_margin(egui::Margin::symmetric(14, 5)).show(ui, |ui| {
-        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(theme.text_dim)).truncate());
+        ui.add(egui::Label::new(RichText::new(text).size(ui::NOTE).color(theme.text_dim)).truncate());
     });
 }
 
@@ -1567,7 +1567,7 @@ pub(crate) fn outline(
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), vec2(20.0, 20.0))));
         child.spacing_mut().button_padding = vec2(3.0, 2.0);
         child
-            .menu_button(RichText::new(ui::icons::SORT_ASCENDING).size(13.0).color(theme.text_dim), |ui| {
+            .menu_button(RichText::new(ui::icons::SORT_ASCENDING).size(ui::BODY).color(theme.text_dim), |ui| {
                 ui.set_min_width(160.0);
                 ui::menu_pad(ui);
                 for (value, label) in [(0, "Sort By: Position"), (1, "Sort By: Name"), (2, "Sort By: Kind")] {
@@ -1609,8 +1609,8 @@ pub(crate) fn outline(
             ui::row_bg(ui, theme, r, row.id, row.hovered(), current == Some(index));
             ui::tree_item(ui, &row, &symbol.name, current == Some(index), symbol.depth, None);
             let x = r.left() + 12.0 + symbol.depth as f32 * 12.0;
-            ui.painter().with_clip_rect(r).text(pos2(x, r.center().y), Align2::LEFT_CENTER, lsp::symbol_icon(symbol.kind), FontId::proportional(13.0), theme.accent);
-            ui::fit(ui, pos2(x + 20.0, r.center().y), Align2::LEFT_CENTER, &symbol.name, FontId::proportional(12.5), theme.text, r.right() - 12.0 - x - 20.0);
+            ui.painter().with_clip_rect(r).text(pos2(x, r.center().y), Align2::LEFT_CENTER, lsp::symbol_icon(symbol.kind), FontId::proportional(ui::BODY), theme.accent);
+            ui::fit(ui, pos2(x + 20.0, r.center().y), Align2::LEFT_CENTER, &symbol.name, FontId::proportional(ui::BODY), theme.text, r.right() - 12.0 - x - 20.0);
             if row.clicked() {
                 cmds.push(Command::GoTo(symbol.line + 1, symbol.col + 1));
             }

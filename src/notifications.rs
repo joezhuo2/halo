@@ -287,7 +287,7 @@ fn mark(note: &Notification, theme: &Theme) -> (&'static str, Color32) {
 }
 
 fn pill(ui: &mut Ui, theme: &Theme, id: Id, text: &str) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(12.0), theme.text);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(ui::NOTE), theme.text);
     let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(16.0, 8.0), Sense::hover());
     let resp = ui.interact(rect, id, Sense::click());
     let hover = ui::anim(ui, id.with("hover"), resp.hovered());
@@ -306,7 +306,7 @@ fn body(ui: &mut Ui, theme: &Theme, note: &Notification, width: f32) -> Option<u
         if matches!(note.progress, Some((None, State::Running))) {
             ui::spinner(ui, rect.center(), 7.0, theme.accent);
         } else {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(16.0), color);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(ui::LARGE), color);
         }
         ui.vertical(|ui| {
             ui.set_width(width);
@@ -350,7 +350,7 @@ fn toasts_ui(ctx: &egui::Context, theme: &Theme, cmds: &mut Vec<Command>, store:
     let (mut close, mut action, mut hovered) = (None, None, None);
     egui::Area::new(Id::new("notification_toasts")).order(egui::Order::Foreground).anchor(Align2::RIGHT_BOTTOM, vec2(-12.0, -34.0)).show(ctx, |ui| {
         if hidden > 0 {
-            ui.label(RichText::new(format!("+{hidden} more")).size(11.0).color(theme.text_dim));
+            ui.label(RichText::new(format!("+{hidden} more")).size(ui::SMALL).color(theme.text_dim));
         }
         for (position, note) in notes.iter().enumerate() {
             let fade = ui::fade_in(ui, Id::new(("notification_fade", note.id))) * note.timeout().map_or(1.0, |_| (note.left / FADE).clamp(0.0, 1.0));
@@ -415,7 +415,7 @@ fn center_ui(ctx: &egui::Context, theme: &Theme, cmds: &mut Vec<Command>, store:
         Frame::new().fill(theme.raised).stroke(Stroke::new(1.0, theme.border)).corner_radius(CornerRadius::same(6)).inner_margin(12.0).show(ui, |ui| {
             ui.set_width(420.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("NOTIFICATIONS").size(11.0).color(theme.text_dim));
+                ui.label(RichText::new("NOTIFICATIONS").size(ui::SMALL).color(theme.text_dim));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     close = ui::icon_button(ui, theme, icons::X, 22.0, false, "Close").clicked();
                     clear = ui::icon_button(ui, theme, icons::TRASH, 22.0, false, "Clear All Notifications").clicked();
@@ -433,7 +433,7 @@ fn center_ui(ctx: &egui::Context, theme: &Theme, cmds: &mut Vec<Command>, store:
                     ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
                             ui.set_width(360.0);
-                            ui.label(RichText::new(format!("{}  {}", crate::output::clock(note.time), note.severity.label())).size(11.0).color(theme.text_dim));
+                            ui.label(RichText::new(format!("{}  {}", crate::output::clock(note.time), note.severity.label())).size(ui::SMALL).color(theme.text_dim));
                             if let Some(index) = body(ui, theme, note, 330.0) {
                                 action = Some((note.id, index));
                             }

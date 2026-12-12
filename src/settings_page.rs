@@ -446,7 +446,7 @@ impl Halo {
             ui.set_width(size.x);
             ui.set_height(size.y);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}  Settings", icons::SLIDERS_HORIZONTAL)).size(15.0).color(theme.text));
+                ui.label(RichText::new(format!("{}  Settings", icons::SLIDERS_HORIZONTAL)).size(ui::LARGE).color(theme.text));
                 ui.add_space(16.0);
                 if self.page.tab != 6 {
                     let search = TextEdit::singleline(&mut self.page.query)
@@ -514,8 +514,8 @@ impl Halo {
                     ui.painter().rect_filled(r, CornerRadius::same(5), fill);
                     ui::focus_ring(ui, &theme, r, resp.id);
                     let color = ui::mix(theme.text_dim, theme.text, on.max(h));
-                    ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, *icon, FontId::proportional(15.0), color);
-                    ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, *name, FontId::proportional(13.0), color);
+                    ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, *icon, FontId::proportional(ui::LARGE), color);
+                    ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, *name, FontId::proportional(ui::BODY), color);
                 }
             });
             let content = Rect::from_min_max(pos2(nav.right() + 34.0, body.top() + 1.0), body.max);
@@ -548,7 +548,7 @@ impl Halo {
                             (None, Some(id)) => format!("{found} in [{id}] of the {layer:?} settings"),
                             (None, None) => found,
                         };
-                        ui.label(RichText::new(scope).size(13.0).color(theme.text_dim));
+                        ui.label(RichText::new(scope).size(ui::BODY).color(theme.text_dim));
                     } else {
                         ui.label(RichText::new(TABS[self.page.tab].1).size(22.0).color(theme.text));
                     }
@@ -594,10 +594,10 @@ fn row(ui: &mut Ui, theme: &Theme, meta: &Meta, view: &View, query: &[String], v
         ui.label(highlight(&format!("{}:", meta.group), query, theme.text_dim, theme.accent, 13.5));
         ui.label(highlight(meta.title, query, theme.text, theme.accent, 13.5));
         if modified {
-            ui.label(RichText::new("Modified").size(11.5).color(theme.accent));
+            ui.label(RichText::new("Modified").size(ui::NOTE).color(theme.accent));
         }
         for note in view.notes(meta.key) {
-            ui.label(RichText::new(note).size(11.5).color(theme.text_dim));
+            ui.label(RichText::new(note).size(ui::NOTE).color(theme.text_dim));
         }
         let gear = ui::icon_button(ui, theme, icons::GEAR, 20.0, false, "More actions");
         egui::Popup::menu(&gear).show(|ui| {
@@ -1000,14 +1000,14 @@ fn grammars(ui: &mut Ui, s: &mut Settings) {
 fn installed(ui: &mut Ui, theme: &Theme) {
     let languages = crate::editor::languages();
     ui.add_space(20.0);
-    ui.label(RichText::new("Languages: Installed").size(13.5).color(theme.text));
+    ui.label(RichText::new("Languages: Installed").size(ui::BODY).color(theme.text));
     ui.label(RichText::new(format!("{} languages are installed.", languages.len())).color(theme.text_dim));
     ui.add_space(5.0);
     for (name, extensions) in languages {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-        ui::fit(ui, rect.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(13.0), theme.text, 218.0);
+        ui::fit(ui, rect.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), theme.text, 218.0);
         let at = rect.left_center() + vec2(230.0, 0.0);
-        ui::fit(ui, at, Align2::LEFT_CENTER, extensions, FontId::proportional(12.5), theme.text_dim, rect.width() - 230.0);
+        ui::fit(ui, at, Align2::LEFT_CENTER, extensions, FontId::proportional(ui::BODY), theme.text_dim, rect.width() - 230.0);
     }
 }
 

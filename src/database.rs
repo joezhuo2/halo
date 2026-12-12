@@ -628,10 +628,10 @@ fn row(ui: &mut Ui, theme: &Theme, depth: usize, open: Option<bool>, icon: &str,
     if let Some(open) = open {
         ui::caret(&painter, pos2(x + 4.0, r.center().y), if open { 1.0 } else { 0.0 }, theme.text_dim);
     }
-    painter.text(pos2(x + 14.0, r.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(13.0), if strong { theme.accent } else { theme.text_dim });
+    painter.text(pos2(x + 14.0, r.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(ui::BODY), if strong { theme.accent } else { theme.text_dim });
     let max = r.right() - 12.0;
-    let end = ui::fit(ui, pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), if strong { theme.accent } else { theme.text }, max - x - 32.0).right();
-    ui::fit(ui, pos2(end + 8.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(11.5), theme.text_dim, max - end - 8.0);
+    let end = ui::fit(ui, pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(ui::BODY), if strong { theme.accent } else { theme.text }, max - x - 32.0).right();
+    ui::fit(ui, pos2(end + 8.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(ui::NOTE), theme.text_dim, max - end - 8.0);
     resp
 }
 
@@ -641,13 +641,13 @@ fn note(ui: &mut Ui, theme: &Theme, text: &str) {
 
 fn note_at(ui: &mut Ui, theme: &Theme, depth: usize, text: &str) {
     egui::Frame::new().inner_margin(egui::Margin { left: 12 + depth as i8 * 14, right: 8, top: 4, bottom: 4 }).show(ui, |ui| {
-        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(theme.text_dim)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).size(ui::NOTE).color(theme.text_dim)).wrap());
     });
 }
 
 fn error(ui: &mut Ui, theme: &Theme, text: &str) {
     egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
-        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(theme.error)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).size(ui::NOTE).color(theme.error)).wrap());
     });
 }
 

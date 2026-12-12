@@ -70,7 +70,7 @@ impl Fonts for FontsView<'_> {
     }
 
     fn has(&mut self, c: char) -> bool {
-        self.has_glyph(&FontId::proportional(14.0), c)
+        self.has_glyph(&FontId::proportional(crate::ui::LARGE), c)
     }
 }
 

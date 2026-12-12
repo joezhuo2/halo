@@ -122,7 +122,7 @@ impl Halo {
             StrokeKind::Inside,
         );
         let label = format!("{}  {}", icons::MAGNIFYING_GLASS, self.folder_name().unwrap_or_else(|| "Halo".into()));
-        ui::fit(ui, rect.center(), Align2::CENTER_CENTER, &label, FontId::proportional(12.5), ui::mix(theme.text_dim, theme.text, h), rect.width() - 24.0);
+        ui::fit(ui, rect.center(), Align2::CENTER_CENTER, &label, FontId::proportional(ui::BODY), ui::mix(theme.text_dim, theme.text, h), rect.width() - 24.0);
     }
 
     fn menus(&mut self, ui: &mut Ui) {
@@ -220,7 +220,7 @@ fn window_button(ui: &mut Ui, theme: &Theme, icon: &str, danger: bool, tip: &str
         rect.center(),
         Align2::CENTER_CENTER,
         icon,
-        FontId::proportional(15.0),
+        FontId::proportional(ui::LARGE),
         ui::mix(theme.text_dim, fg, h),
     );
     resp.on_hover_text(tip)

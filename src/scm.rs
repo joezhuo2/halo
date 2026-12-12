@@ -405,7 +405,7 @@ pub(crate) fn prompt(ui: &Ui, heading: &str, note: &str, fields: &mut [(&str, &m
 fn pull_requests(ui: &mut Ui, theme: &Theme, git: &Git, busy: bool, action: &mut Option<Action>, cmds: &mut Vec<Command>) {
     let note = |ui: &mut Ui, text: &str| {
         Frame::new().inner_margin(Margin::symmetric(14, 5)).show(ui, |ui| {
-            ui.label(RichText::new(text).size(12.0).color(theme.text_dim));
+            ui.label(RichText::new(text).size(ui::NOTE).color(theme.text_dim));
         });
     };
     let prs = match git.prs() {
@@ -424,11 +424,11 @@ fn pull_requests(ui: &mut Ui, theme: &Theme, git: &Git, busy: bool, action: &mut
         let checks = pr.status_check_rollup.as_deref().and_then(crate::github::rollup);
         let max = rect.right() - if checks.is_some() { 46.0 } else { 28.0 };
         let (x, y) = (rect.left() + 14.0, rect.center().y);
-        let font = FontId::proportional(13.0);
+        let font = FontId::proportional(ui::BODY);
         let number = ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, format!("#{}", pr.number), font.clone(), theme.accent);
         let color = if pr.is_draft { theme.text_dim } else { theme.text };
         let title = ui::fit(ui, pos2(number.right() + 6.0, y), Align2::LEFT_CENTER, &pr.title, font.clone(), color, max - number.right() - 6.0);
-        ui::fit(ui, pos2(title.right() + 8.0, y), Align2::LEFT_CENTER, &pr.head_ref_name, FontId::proportional(11.5), theme.text_dim, max - title.right() - 8.0);
+        ui::fit(ui, pos2(title.right() + 8.0, y), Align2::LEFT_CENTER, &pr.head_ref_name, FontId::proportional(ui::NOTE), theme.text_dim, max - title.right() - 8.0);
         let (badge, color, merge) = match pr.mergeable.as_str() {
             "CONFLICTING" => (icons::WARNING, theme.deleted, "conflicts with the base branch"),
             "MERGEABLE" => (icons::CHECK, theme.added, "can be merged"),
@@ -577,8 +577,8 @@ fn repositories(ui: &mut Ui, theme: &Theme, git: &Git, action: &mut Option<Actio
         let (x, y) = (rect.left() + 14.0, rect.center().y);
         let name = repo.file_name().unwrap_or(repo.as_os_str()).to_string_lossy();
         let color = if selected { theme.text } else { theme.text_dim };
-        ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, icons::FOLDER, FontId::proportional(15.0), ui::with_alpha(theme.accent, 0.85));
-        ui::fit(ui, pos2(x + 21.0, y), Align2::LEFT_CENTER, &name, FontId::proportional(13.0), color, rect.right() - 12.0 - x - 21.0);
+        ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, icons::FOLDER, FontId::proportional(ui::LARGE), ui::with_alpha(theme.accent, 0.85));
+        ui::fit(ui, pos2(x + 21.0, y), Align2::LEFT_CENTER, &name, FontId::proportional(ui::BODY), color, rect.right() - 12.0 - x - 21.0);
         if resp.clicked() && !selected {
             *action = Some(Action::SelectRepo(repo.clone()));
         }
@@ -613,9 +613,9 @@ fn graph(
         ui::item(ui, &resp, ui::Role::Button, &format!("{label}, {count}"), false);
         let (x, y) = (rect.left() + 14.0, rect.center().y);
         let color = if op == GitCommand::Pull { theme.modified } else { theme.added };
-        ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(13.0), color);
-        ui.painter().text(pos2(rect.left() + text_x, y), Align2::LEFT_CENTER, label, FontId::proportional(13.0), theme.text);
-        ui.painter().text(pos2(rect.right() - 14.0, y), Align2::RIGHT_CENTER, count.to_string(), FontId::proportional(11.5), color);
+        ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(ui::BODY), color);
+        ui.painter().text(pos2(rect.left() + text_x, y), Align2::LEFT_CENTER, label, FontId::proportional(ui::BODY), theme.text);
+        ui.painter().text(pos2(rect.right() - 14.0, y), Align2::RIGHT_CENTER, count.to_string(), FontId::proportional(ui::NOTE), color);
         let plural = if count == 1 { "commit" } else { "commits" };
         if resp.on_hover_text(format!("{count} {plural} {tip}")).clicked() && !git.busy() {
             cmds.push(Command::Git(op));
@@ -636,7 +636,7 @@ fn graph(
             let marked = side.map_or_else(String::new, |s| format!(", {}", s.2));
             ui::tree_item(ui, &resp, &format!("{}, {}{marked}", commit.subject, commit.author), is_open, 0, Some(is_open));
             if let Some((icon, color, _)) = side {
-                ui.painter().text(pos2(rect.right() - 14.0, rect.center().y), Align2::CENTER_CENTER, icon, FontId::proportional(12.0), color);
+                ui.painter().text(pos2(rect.right() - 14.0, rect.center().y), Align2::CENTER_CENTER, icon, FontId::proportional(ui::NOTE), color);
             }
             let max = rect.right() - if side.is_some() { 26.0 } else { 12.0 };
             let painter = ui.painter().with_clip_rect(rect.with_max_x(max));
@@ -654,9 +654,9 @@ fn graph(
             let mut x = rect.left() + text_x;
             if !commit.refs.is_empty() {
                 let refs = commit.refs.replace("HEAD -> ", "");
-                x = ui::fit(ui, pos2(x, dot.y), Align2::LEFT_CENTER, &refs, FontId::proportional(11.5), theme.accent, max - x).right() + 6.0;
+                x = ui::fit(ui, pos2(x, dot.y), Align2::LEFT_CENTER, &refs, FontId::proportional(ui::NOTE), theme.accent, max - x).right() + 6.0;
             }
-            ui::fit(ui, pos2(x, dot.y), Align2::LEFT_CENTER, &commit.subject, FontId::proportional(13.0), theme.text, max - x);
+            ui::fit(ui, pos2(x, dot.y), Align2::LEFT_CENTER, &commit.subject, FontId::proportional(ui::BODY), theme.text, max - x);
         }
         resp.context_menu(|ui| {
             ui::menu_pad(ui);
@@ -699,10 +699,10 @@ fn graph(
             let color = state_color(theme, Some(change.state));
             let (x, y) = (rect.left() + text_x, rect.center().y);
             let max = rect.right() - 28.0;
-            let drawn = ui::fit(ui, pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color, max - x);
-            ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(11.5), theme.text_dim, max - drawn.right() - 8.0);
+            let drawn = ui::fit(ui, pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, max - x);
+            ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(ui::NOTE), theme.text_dim, max - drawn.right() - 8.0);
             let badge = if change.state == FileState::Added { "A" } else { state_badge(Some(change.state)) };
-            ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(11.5), color);
+            ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(ui::NOTE), color);
             if resp.clicked() {
                 let args = ["show", "--format=", "--diff-merges=first-parent", &commit.hash, "--", &change.path];
                 cmds.push(Command::OpenDiff(format!("{name} ({short})"), args.map(str::to_owned).to_vec()));
@@ -790,13 +790,13 @@ fn group(
         let x = rect.left() + 14.0;
         if !crate::icon_theme::paint(&painter, pos2(x + 7.5, y), 15.0, name, crate::icon_theme::Kind::File, 1.0) {
             let (icon, color) = file_icon(name, theme);
-            painter.text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(15.0), color);
+            painter.text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(ui::LARGE), color);
         }
         let max = rect.right() - reserved;
-        let drawn = ui::fit(ui, pos2(x + 21.0, y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color, max - x - 21.0);
-        ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(11.5), theme.text_dim, max - drawn.right() - 8.0);
+        let drawn = ui::fit(ui, pos2(x + 21.0, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, max - x - 21.0);
+        ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(ui::NOTE), theme.text_dim, max - drawn.right() - 8.0);
         let badge = if staged && change.state == FileState::Added { "A" } else { state_badge(Some(change.state)) };
-        ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(11.5), color);
+        ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(ui::NOTE), color);
 
         let full = top.join(&change.path);
         let hit = if hovered { buttons(ui, theme, rect.with_max_x(rect.right() - 22.0), !busy, row_items) } else { None };

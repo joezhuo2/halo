@@ -92,7 +92,7 @@ impl Explorer {
                     if groups > 1 {
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
                         let text = format!("GROUP {}", g + 1);
-                        ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(10.5), theme.text_dim);
+                        ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(crate::ui::SMALL), theme.text_dim);
                     }
                     let mut folder = String::new();
                     for &tab in group {
@@ -100,8 +100,8 @@ impl Explorer {
                         if tree && dir != folder && !dir.is_empty() {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
                             let painter = ui.painter().with_clip_rect(r);
-                            painter.text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, icons::FOLDER_OPEN, FontId::proportional(14.0), theme.text_dim);
-                            ui::fit(ui, pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, &dir, FontId::proportional(12.5), theme.text_dim, r.width() - 44.0);
+                            painter.text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, icons::FOLDER_OPEN, FontId::proportional(crate::ui::LARGE), theme.text_dim);
+                            ui::fit(ui, pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, &dir, FontId::proportional(crate::ui::BODY), theme.text_dim, r.width() - 44.0);
                         }
                         folder.clone_from(&dir);
                         let indent = if tree && !dir.is_empty() { 14.0 } else { 0.0 };
@@ -116,18 +116,18 @@ impl Explorer {
                         if tab.markdown_preview || !crate::icon_theme::paint(&painter, pos2(r.left() + 19.5 + indent, r.center().y), 15.0, &tab.title, crate::icon_theme::Kind::File, 1.0) {
                             let (icon, color) = file_icon(&tab.title, theme);
                             let icon = if tab.markdown_preview { icons::EYE } else { icon };
-                            painter.text(pos2(r.left() + 12.0 + indent, r.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(15.0), color);
+                            painter.text(pos2(r.left() + 12.0 + indent, r.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(crate::ui::LARGE), color);
                         }
                         let tint = name_color(theme, tab.severity, None);
                         let max = close.left() - 4.0;
-                        let title = ui::fit(ui, pos2(r.left() + 34.0 + indent, r.center().y), Align2::LEFT_CENTER, &tab.title, FontId::proportional(13.0), tint, max - r.left() - 34.0 - indent);
+                        let title = ui::fit(ui, pos2(r.left() + 34.0 + indent, r.center().y), Align2::LEFT_CENTER, &tab.title, FontId::proportional(crate::ui::BODY), tint, max - r.left() - 34.0 - indent);
                         if !tree && !dir.is_empty() {
-                            ui::fit(ui, pos2(title.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &dir, FontId::proportional(11.5), theme.text_dim, max - title.right() - 8.0);
+                            ui::fit(ui, pos2(title.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &dir, FontId::proportional(crate::ui::NOTE), theme.text_dim, max - title.right() - 8.0);
                         }
                         if resp.hovered() || x.hovered() {
                             let hover = ui::anim(ui, x.id.with("hover"), x.hovered());
                             ui.painter().rect_filled(close, 4, ui::mix(Color32::TRANSPARENT, theme.hover, hover));
-                            ui.painter().text(close.center(), Align2::CENTER_CENTER, icons::X, FontId::proportional(12.0), theme.text);
+                            ui.painter().text(close.center(), Align2::CENTER_CENTER, icons::X, FontId::proportional(crate::ui::NOTE), theme.text);
                         } else if tab.dirty {
                             ui.painter().circle_filled(close.center(), 4.0, theme.text_dim);
                         }
@@ -167,12 +167,12 @@ impl Explorer {
                 (_, 0) => "None".to_owned(),
                 (_, n) => n.to_string(),
             };
-            ui.label(RichText::new(count).size(11.5).color(theme.text_dim));
+            ui.label(RichText::new(count).size(crate::ui::NOTE).color(theme.text_dim));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let edit = egui::TextEdit::singleline(&mut self.filter.text)
                     .hint_text("Type to filter")
                     .frame(egui::Frame::NONE)
-                    .font(FontId::proportional(13.0))
+                    .font(FontId::proportional(crate::ui::BODY))
                     .desired_width(ui.available_width());
                 let out = ui.add(edit);
                 if std::mem::take(&mut self.filter.focus) {
@@ -235,7 +235,7 @@ impl Explorer {
         if let Some(pos) = ctx.pointer_latest_pos() {
             let label = if paths.len() == 1 { name_of(&paths[0]) } else { format!("{} items", paths.len()) };
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("explorer_drag")));
-            let galley = painter.layout_no_wrap(label, FontId::proportional(12.5), theme.text);
+            let galley = painter.layout_no_wrap(label, FontId::proportional(crate::ui::BODY), theme.text);
             let rect = Rect::from_min_size(pos + vec2(14.0, 8.0), galley.size() + vec2(16.0, 8.0));
             painter.rect(rect, 4, theme.raised, Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
             painter.galley(rect.min + vec2(8.0, 4.0), galley, theme.text);
@@ -261,7 +261,7 @@ impl Explorer {
                     self.error = None;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(&error).color(theme.error).size(12.0)).truncate()).on_hover_text(&error);
+                    ui.add(egui::Label::new(RichText::new(&error).color(theme.error).size(crate::ui::NOTE)).truncate()).on_hover_text(&error);
                 });
             });
         }

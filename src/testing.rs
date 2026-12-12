@@ -720,13 +720,13 @@ impl Testing {
             State::Running => ui::spinner(ui, icon_at, 5.0, theme.accent),
             other => {
                 let (icon, color) = state_icon(theme, other);
-                painter.text(icon_at, Align2::CENTER_CENTER, icon, FontId::proportional(13.0), color);
+                painter.text(icon_at, Align2::CENTER_CENTER, icon, FontId::proportional(ui::BODY), color);
             }
         }
         let max = r.right() - 12.0;
-        let end = ui::fit(ui, pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), theme.text, max - x - 32.0);
+        let end = ui::fit(ui, pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(ui::BODY), theme.text, max - x - 32.0);
         if !resp.hovered() && !detail.is_empty() {
-            ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(11.5), theme.text_dim, max - end.right() - 8.0);
+            ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(ui::NOTE), theme.text_dim, max - end.right() - 8.0);
         }
         (r, resp)
     }
@@ -831,7 +831,7 @@ impl Testing {
         }
         egui::Frame::new().inner_margin(egui::Margin { left: 60, right: 8, top: 2, bottom: 4 }).show(ui, |ui| {
             let message = if test.message.is_empty() { "Test failed." } else { &test.message };
-            ui.add(egui::Label::new(RichText::new(message).size(12.0).color(theme.error)).wrap());
+            ui.add(egui::Label::new(RichText::new(message).size(ui::NOTE).color(theme.error)).wrap());
             if selected && !test.output.is_empty() {
                 let shown: Vec<&str> = test.output.lines().take(40).collect();
                 ui.add(egui::Label::new(RichText::new(shown.join("\n")).font(FontId::monospace(11.5)).color(theme.text_dim)).wrap());
@@ -878,11 +878,11 @@ impl Testing {
                 s if s >= 0.5 => theme.warning,
                 _ => theme.error,
             };
-            let percent = painter.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, format!("{:.0}%", share * 100.0), FontId::proportional(12.0), color);
+            let percent = painter.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, format!("{:.0}%", share * 100.0), FontId::proportional(ui::NOTE), color);
             let bar = Rect::from_min_size(pos2(percent.left() - 56.0, r.center().y - 2.0), vec2(48.0, 4.0));
             painter.rect_filled(bar, 2.0, ui::with_alpha(theme.text_dim, 0.25));
             painter.rect_filled(Rect::from_min_size(bar.min, vec2(48.0 * share, 4.0)), 2.0, color);
-            ui::fit(ui, pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, &tp::rel(&root, path), FontId::proportional(12.5), theme.text, bar.left() - 8.0 - r.left() - 24.0);
+            ui::fit(ui, pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, &tp::rel(&root, path), FontId::proportional(ui::BODY), theme.text, bar.left() - 8.0 - r.left() - 24.0);
             if resp.on_hover_text(format!("{covered} of {total} lines covered")).clicked() {
                 cmds.push(Command::OpenPath(path.clone()));
             }
@@ -908,14 +908,14 @@ impl Testing {
         if let Some(text) = status {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
             ui::spinner(ui, pos2(r.left() + 18.0, r.center().y), 5.0, theme.accent);
-            ui.painter().text(pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.0), theme.text_dim);
+            ui.painter().text(pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(ui::NOTE), theme.text_dim);
         } else if self.ran {
             let count = |state| self.tests.iter().filter(|t| t.state == state).count();
             note(ui, theme, &format!("{} passed, {} failed, {} skipped", count(State::Passed), count(State::Failed), count(State::Skipped)));
         }
         for error in &self.errors {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(error).size(12.0).color(theme.error)).wrap());
+                ui.add(egui::Label::new(RichText::new(error).size(ui::NOTE).color(theme.error)).wrap());
             });
         }
         ScrollArea::vertical().id_salt("testing").auto_shrink(false).show(ui, |ui| {

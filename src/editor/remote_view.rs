@@ -175,7 +175,7 @@ impl RemoteView {
         });
         let body = rect.with_min_y(bar.bottom());
         let message = |text: &str| {
-            ui.painter().text(body.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), theme.text_dim);
+            ui.painter().text(body.center(), Align2::CENTER_CENTER, text, FontId::proportional(ui::BODY), theme.text_dim);
         };
         if self.loading {
             return ui::spinner(ui, body.center(), 10.0, theme.text_dim);
@@ -192,12 +192,12 @@ impl RemoteView {
             false => self.entries.iter().filter(|e| !e.dir && e.path.to_lowercase().contains(&needle)).collect(),
         };
         let row_h = 22.0;
-        let font = FontId::proportional(font_size.min(13.0));
+        let font = FontId::proportional(font_size.min(ui::BODY));
         let status = Rect::from_min_size(body.min, vec2(body.width(), 24.0));
         let count = self.entries.iter().filter(|e| !e.dir).count();
         let note = if self.truncated { "  ·  GitHub cut the listing short; some files are missing" } else { "" };
         let repo = self.repo.as_ref().map_or(String::new(), |r| format!("{}/{}", r.owner, r.name));
-        ui.painter().text(status.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, format!("{repo} @ {}  ·  {count} files  ·  read-only{note}", self.reference), FontId::proportional(12.0), theme.text_dim);
+        ui.painter().text(status.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, format!("{repo} @ {}  ·  {count} files  ·  read-only{note}", self.reference), FontId::proportional(ui::NOTE), theme.text_dim);
         let mut clicked = None;
         ui.scope_builder(UiBuilder::new().max_rect(body.with_min_y(status.bottom())), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;

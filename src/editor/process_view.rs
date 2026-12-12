@@ -170,7 +170,7 @@ impl ProcessView {
             ui::spinner(ui, rect.center(), 10.0, theme.text_dim);
             return;
         }
-        let font = FontId::proportional(font_size.min(13.0));
+        let font = FontId::proportional(font_size.min(ui::BODY));
         let row_h = 24.0;
         let header = Rect::from_min_size(rect.min, vec2(rect.width(), row_h + 4.0));
         let columns = [("CPU %", 90.0), ("Memory", 110.0), ("PID", 80.0)];

@@ -361,11 +361,11 @@ impl Theme {
             s.spacing.menu_margin = egui::Margin::same(8);
             s.spacing.scroll.bar_width = 6.0;
             s.text_styles = [
-                (TextStyle::Small, FontId::proportional(11.0)),
-                (TextStyle::Body, FontId::proportional(13.0)),
-                (TextStyle::Button, FontId::proportional(13.0)),
-                (TextStyle::Heading, FontId::proportional(18.0)),
-                (TextStyle::Monospace, FontId::monospace(13.0)),
+                (TextStyle::Small, FontId::proportional(crate::ui::SMALL)),
+                (TextStyle::Body, FontId::proportional(crate::ui::BODY)),
+                (TextStyle::Button, FontId::proportional(crate::ui::BODY)),
+                (TextStyle::Heading, FontId::proportional(crate::ui::HEADING)),
+                (TextStyle::Monospace, FontId::monospace(crate::ui::BODY)),
             ]
             .into();
         });
@@ -400,6 +400,28 @@ mod tests {
         };
         let (x, y) = (luminance(a), luminance(b));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn interface_text_uses_the_type_scale() {
+        let literal = fancy_regex::Regex::new(r"(FontId::proportional|\.size)\(([0-9]+(\.[0-9]+)?)\)").unwrap();
+        let (mut stray, mut dirs) = (vec![], vec![std::path::PathBuf::from("src")]);
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+                for found in literal.captures_iter(code).flatten() {
+                    if found[2].parse::<f32>().is_ok_and(|size| size < 20.0) && !code[..found.get(0).unwrap().start()].ends_with("Spinner::new()") {
+                        stray.push(format!("{}: {}", path.display(), &found[0]));
+                    }
+                }
+            }
+        }
+        assert!(stray.is_empty(), "use ui::SMALL, NOTE, BODY, LARGE or HEADING: {stray:?}");
     }
 
     #[test]

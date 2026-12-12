@@ -116,7 +116,7 @@ impl HexView {
         ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
             let value = self.bytes.get(self.cursor).map_or(String::new(), |b| format!("  ·  value 0x{b:02X} ({b})"));
             let text = format!("{}  ·  offset 0x{:08X} ({}){value}{}", super::image_view::size_label(self.bytes.len() as u64), self.cursor, self.cursor, if self.dirty { "  ·  modified" } else { "" });
-            ui.label(RichText::new(text).size(12.0).color(theme.text_dim));
+            ui.label(RichText::new(text).size(ui::NOTE).color(theme.text_dim));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add_enabled(!self.dirty, egui::Button::new("Open as Text").small()).on_hover_text("Reopen the file in the text editor").clicked() {
                     as_text = true;
@@ -124,7 +124,7 @@ impl HexView {
             });
         });
         if let Some(error) = &self.error {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, error, FontId::proportional(13.0), theme.text_dim);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, error, FontId::proportional(ui::BODY), theme.text_dim);
             return as_text;
         }
         let body = Rect::from_min_max(pos2(rect.left(), bar.bottom()), rect.max);

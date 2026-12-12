@@ -468,7 +468,7 @@ impl Console {
         ui.painter().hline(line.x_range(), line.top(), Stroke::new(1.0, theme.border));
         let id = Id::new("debug_console_input");
         ui::recall(ui, id, &self.history, &mut self.at, &mut self.input);
-        ui.painter().text(pos2(line.left() + 14.0, line.center().y), Align2::LEFT_CENTER, icons::CARET_RIGHT, FontId::proportional(13.0), theme.accent);
+        ui.painter().text(pos2(line.left() + 14.0, line.center().y), Align2::LEFT_CENTER, icons::CARET_RIGHT, FontId::proportional(ui::BODY), theme.accent);
         let edit = TextEdit::singleline(&mut self.input).id(id).font(font).hint_text("Evaluate an expression").frame(egui::Frame::NONE).desired_width(f32::INFINITY);
         let resp = ui.put(line.shrink2(vec2(14.0, 6.0)).with_min_x(line.left() + 30.0), edit);
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -1440,7 +1440,7 @@ fn row(ui: &mut Ui, theme: &Theme, selected: bool) -> (Rect, Response) {
 }
 
 fn pair(ui: &Ui, r: Rect, x: f32, theme: &Theme, name: &str, value: &str, value_color: Color32) {
-    let font = FontId::proportional(12.5);
+    let font = FontId::proportional(ui::BODY);
     let max = r.right() - 12.0;
     let shown = ui::fit(ui, pos2(x, r.center().y), Align2::LEFT_CENTER, name, font.clone(), theme.text, max - x);
     if !value.is_empty() {
@@ -1572,14 +1572,14 @@ impl Debug {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
             if !self.present {
-                ui.label(RichText::new("No launch.json in this folder. F5 runs the active file.").size(12.0).color(theme.text_dim));
+                ui.label(RichText::new("No launch.json in this folder. F5 runs the active file.").size(ui::NOTE).color(theme.text_dim));
                 if ui.button(RichText::new("Create a launch.json File").color(theme.accent)).clicked() {
                     env.cmds.push(Command::AddConfiguration);
                 }
                 return;
             }
             if let Some(error) = &self.error {
-                ui.add(egui::Label::new(RichText::new(error).size(12.0).color(theme.error)).wrap());
+                ui.add(egui::Label::new(RichText::new(error).size(ui::NOTE).color(theme.error)).wrap());
             }
             ui.horizontal(|ui| {
                 if ui::icon_button(ui, theme, icons::PLAY, 24.0, false, "Start Debugging (F5)").clicked() {
@@ -1730,7 +1730,7 @@ impl Debug {
             });
         } else {
             let (r, resp) = row(ui, theme, false);
-            ui.painter().with_clip_rect(r).text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, format!("{}  Add Expression", icons::PLUS), FontId::proportional(12.5), theme.text_dim);
+            ui.painter().with_clip_rect(r).text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, format!("{}  Add Expression", icons::PLUS), FontId::proportional(ui::BODY), theme.text_dim);
             ui::item(ui, &resp, ui::Role::Button, "Add Expression", false);
             if resp.clicked() && !adding {
                 self.editing = Some(Editing::Watch(None, String::new()));

@@ -690,9 +690,9 @@ impl Docker {
             painter.circle_filled(icon_at, 4.0, color);
         }
         let max = r.right() - 12.0;
-        let end = ui::fit(ui, pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, &row.label, FontId::proportional(12.5), theme.text, max - x - 32.0);
+        let end = ui::fit(ui, pos2(x + 32.0, r.center().y), Align2::LEFT_CENTER, &row.label, FontId::proportional(ui::BODY), theme.text, max - x - 32.0);
         if !resp.hovered() {
-            ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &row.detail, FontId::proportional(11.5), theme.text_dim, max - end.right() - 8.0);
+            ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &row.detail, FontId::proportional(ui::NOTE), theme.text_dim, max - end.right() - 8.0);
         }
         let ops = self.ops(&row.target);
         let mut used = false;
@@ -765,8 +765,8 @@ impl Docker {
         if let Some((text, error)) = problem {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 6)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(theme.text)).wrap());
-                ui.add(egui::Label::new(RichText::new(error).size(11.5).color(theme.error)).wrap());
+                ui.add(egui::Label::new(RichText::new(text).size(ui::BODY).color(theme.text)).wrap());
+                ui.add(egui::Label::new(RichText::new(error).size(ui::NOTE).color(theme.error)).wrap());
                 if ui.button("Retry").clicked() {
                     cmds.push(Command::Docker(Refresh));
                 }

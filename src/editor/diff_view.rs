@@ -774,7 +774,7 @@ impl Editors {
         painter.rect_filled(bar, CornerRadius::ZERO, theme.panel);
         painter.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
         let (left_label, right_label) = (Spec::label(Some(&d.spec.left)), Spec::label(d.spec.right.as_deref()));
-        let font = FontId::proportional(12.0);
+        let font = FontId::proportional(ui::NOTE);
         // the status text and the buttons take about 280 px at the right end of the bar
         let end = bar.right() - 280.0;
         if d.inline {
@@ -810,7 +810,7 @@ impl Editors {
                     pending.push(cmd);
                 }
             }
-            ui.label(RichText::new(&status).size(12.0).color(theme.text_dim));
+            ui.label(RichText::new(&status).size(ui::NOTE).color(theme.text_dim));
             if selected {
                 ui.add_space(8.0);
                 for (icon, cmd) in ranges {
@@ -964,7 +964,7 @@ impl Editors {
         let title = change_header(hunks, v.change);
         ui.scope_builder(UiBuilder::new().max_rect(header.shrink2(vec2(8.0, 0.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
             close |= ui::icon_button(ui, theme, icons::X, 22.0, false, "Close (Escape)").clicked();
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(&title).size(12.0).color(theme.text)).truncate()));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(&title).size(ui::NOTE).color(theme.text)).truncate()));
         });
         let size = self.config.font_size;
         let (font, number_font) = (FontId::monospace(size), FontId::monospace(size - 1.0));
@@ -1110,7 +1110,7 @@ impl Editors {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.label(RichText::new(&buf.title).color(theme.text));
                 let detail = format!("Change {} of {count} since HEAD", index + 1);
-                ui.add(egui::Label::new(RichText::new(detail).size(12.0).color(theme.text_dim)).truncate());
+                ui.add(egui::Label::new(RichText::new(detail).size(ui::NOTE).color(theme.text_dim)).truncate());
             });
         });
         let left = diff::split(&base.text);

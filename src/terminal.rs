@@ -1213,7 +1213,7 @@ impl Terminal {
             if record.row() == self.fixes.0 && !self.fixes.1.is_empty() {
                 let bulb = Rect::from_center_size(pos2(rect.right() - 8.0, y + cell.y / 2.0), vec2(16.0, cell.y.max(16.0)));
                 let hit = ui.interact(bulb, id.with("bulb"), Sense::click()).on_hover_text("Quick fixes (Ctrl+.)");
-                ui.painter().text(bulb.center(), Align2::CENTER_CENTER, icons::LIGHTBULB, FontId::proportional(13.0), theme.warning);
+                ui.painter().text(bulb.center(), Align2::CENTER_CENTER, icons::LIGHTBULB, FontId::proportional(ui::BODY), theme.warning);
                 if hit.clicked() {
                     self.open_fixes(Some(pos2((bulb.right() - 462.0).max(rect.left()), bulb.bottom())));
                 }
@@ -1805,7 +1805,7 @@ impl BottomPanel {
                             self.split(settings, cwd, &ctx);
                         }
                         ui.spacing_mut().button_padding = vec2(5.0, 5.0);
-                        ui.menu_button(RichText::new(icons::CARET_DOWN).size(12.0).color(theme.text_dim), |ui| {
+                        ui.menu_button(RichText::new(icons::CARET_DOWN).size(ui::NOTE).color(theme.text_dim), |ui| {
                             ui.set_min_width(200.0);
                             ui::menu_pad(ui);
                             for profile in &settings.terminals {
@@ -1911,7 +1911,7 @@ impl BottomPanel {
                             ui::row_bg(ui, theme, r, resp.id, resp.hovered(), index == self.active && at == group.active);
                             ui::item(ui, &resp, ui::Role::ListItem, &group.panes[at].title(), index == self.active && at == group.active);
                             let (icon, font) = match at {
-                                _ if count == 1 => (icons::TERMINAL_WINDOW, FontId::proportional(14.0)),
+                                _ if count == 1 => (icons::TERMINAL_WINDOW, FontId::proportional(ui::LARGE)),
                                 0 => ("┌", FontId::monospace(13.0)),
                                 _ if at + 1 == count => ("└", FontId::monospace(13.0)),
                                 _ => ("├", FontId::monospace(13.0)),
@@ -1934,7 +1934,7 @@ impl BottomPanel {
                                     }
                                 }
                                 None => {
-                                    ui::fit(ui, pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, &pane.title(), FontId::proportional(12.5), theme.text, r.width() - 74.0);
+                                    ui::fit(ui, pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, &pane.title(), FontId::proportional(ui::BODY), theme.text, r.width() - 74.0);
                                 }
                             }
                             let mut to_editor = false;
@@ -1964,7 +1964,7 @@ impl BottomPanel {
                             let trash = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(20.0, 20.0));
                             if resp.hovered() {
                                 let over = ui.rect_contains_pointer(trash);
-                                ui.painter().text(trash.center(), Align2::CENTER_CENTER, icons::TRASH, FontId::proportional(13.0), if over { theme.text } else { theme.text_dim });
+                                ui.painter().text(trash.center(), Align2::CENTER_CENTER, icons::TRASH, FontId::proportional(ui::BODY), if over { theme.text } else { theme.text_dim });
                                 if resp.clicked() && over {
                                     kill = Some((index, at));
                                 }
@@ -2039,7 +2039,7 @@ impl BottomPanel {
         ui.scope_builder(UiBuilder::new().max_rect(body.shrink2(vec2(14.0, 2.0))), |ui| {
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
             for (x, title) in columns {
-                ui.painter().text(pos2(head.left() + x, head.center().y), Align2::LEFT_CENTER, title, FontId::proportional(11.0), theme.text_dim);
+                ui.painter().text(pos2(head.left() + x, head.center().y), Align2::LEFT_CENTER, title, FontId::proportional(ui::SMALL), theme.text_dim);
             }
             ScrollArea::vertical().auto_shrink(false).show_rows(ui, 22.0, self.ports.len(), |ui, range| {
                 for row in &self.ports[range] {
@@ -2049,7 +2049,7 @@ impl BottomPanel {
                     ui::item(ui, &resp, ui::Role::ListItem, &format!("Port {} {}", row.port, row.process), false);
                     for ((x, _), value) in columns.iter().zip(values) {
                         let color = if *x == 0.0 { theme.accent } else { theme.text };
-                        ui.painter().text(pos2(r.left() + x, r.center().y), Align2::LEFT_CENTER, value, FontId::proportional(12.5), color);
+                        ui.painter().text(pos2(r.left() + x, r.center().y), Align2::LEFT_CENTER, value, FontId::proportional(ui::BODY), color);
                     }
                 }
             });
@@ -2105,8 +2105,8 @@ fn problems_ui(
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
             let max = r.right() - 12.0;
             let title = format!("{}  {name}", icons::FILE_CODE);
-            let end = ui::fit(ui, r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, &title, FontId::proportional(12.5), theme.text, max - r.left() - 12.0);
-            ui::fit(ui, pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, &folder, FontId::proportional(11.5), theme.text_dim, max - end.right() - 10.0);
+            let end = ui::fit(ui, r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, &title, FontId::proportional(ui::BODY), theme.text, max - r.left() - 12.0);
+            ui::fit(ui, pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, &folder, FontId::proportional(ui::NOTE), theme.text_dim, max - end.right() - 10.0);
             for problem in items {
                 let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                 ui::row_bg(ui, theme, r, row.id, row.hovered(), false);
@@ -2117,15 +2117,15 @@ fn problems_ui(
                     _ => (icons::INFO, theme.accent),
                 };
                 let painter = ui.painter().with_clip_rect(r);
-                painter.text(r.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(13.0), color);
+                painter.text(r.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(ui::BODY), color);
                 let message = problem.message.lines().next().unwrap_or_default();
                 // the row's own tooltip already shows the whole message
                 let max = r.right() - 12.0;
-                let galley = ui::elide(ui, message, FontId::proportional(12.5), theme.text, max - r.left() - 50.0);
+                let galley = ui::elide(ui, message, FontId::proportional(ui::BODY), theme.text, max - r.left() - 50.0);
                 let end = r.left() + 50.0 + galley.size().x;
                 painter.galley(pos2(r.left() + 50.0, r.center().y - galley.size().y / 2.0), galley, theme.text);
                 let place = format!("{}  [Ln {}, Col {}]", problem.source, problem.start.0 + 1, problem.start.1 + 1);
-                ui::fit(ui, pos2(end + 10.0, r.center().y), Align2::LEFT_CENTER, &place, FontId::proportional(11.5), theme.text_dim, max - end - 10.0);
+                ui::fit(ui, pos2(end + 10.0, r.center().y), Align2::LEFT_CENTER, &place, FontId::proportional(ui::NOTE), theme.text_dim, max - end - 10.0);
                 if row.clicked() {
                     cmds.push(Command::OpenPath(path.clone()));
                     cmds.push(Command::GoTo(problem.start.0 + 1, problem.start.1 + 1));

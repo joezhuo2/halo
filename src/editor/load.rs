@@ -240,7 +240,7 @@ impl Editors {
                     ui.painter().rect_filled(bar, CornerRadius::ZERO, theme.panel);
                     ui.scope_builder(UiBuilder::new().max_rect(bar).layout(Layout::left_to_right(Align::Center)), |ui| {
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Large file: highlighting, language features, minimap, git changes, blame, word wrap and local history are off.").size(12.0).color(theme.text_dim));
+                        ui.label(RichText::new("Large file: highlighting, language features, minimap, git changes, blame, word wrap and local history are off.").size(ui::NOTE).color(theme.text_dim));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(6.0);
                             if ui.small_button("Enable Anyway").clicked() {

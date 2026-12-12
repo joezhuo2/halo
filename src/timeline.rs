@@ -164,7 +164,7 @@ impl Timeline {
         if let Some((_, first, last)) = self.range.clone().filter(|_| *open) {
             let label = if first == last { format!("Line {first}") } else { format!("Lines {first}-{last}") };
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-            ui.painter().text(pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, format!("{label} of the file"), FontId::proportional(11.5), theme.text_dim);
+            ui.painter().text(pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, format!("{label} of the file"), FontId::proportional(ui::NOTE), theme.text_dim);
             let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), Vec2::splat(20.0))));
             if ui::icon_button(&mut child, theme, icons::X, 18.0, false, "Show the whole file").clicked() {
                 (self.range, self.loaded) = (None, false);
@@ -203,9 +203,9 @@ impl Timeline {
                     Item::Saved(time, _) => (icons::FLOPPY_DISK, "File Saved".to_owned(), history::age(*time), "A version saved in Halo".to_owned()),
                 };
                 ui::item(ui, &row, ui::Role::ListItem, &format!("{title}, {meta}"), false);
-                painter.text(pos2(r.left() + 20.0, r.center().y), egui::Align2::CENTER_CENTER, icon, FontId::proportional(13.0), theme.text_dim);
-                let meta = painter.layout_no_wrap(meta, FontId::proportional(11.5), theme.text_dim);
-                let mut job = egui::text::LayoutJob::simple_singleline(title, FontId::proportional(12.5), theme.text);
+                painter.text(pos2(r.left() + 20.0, r.center().y), egui::Align2::CENTER_CENTER, icon, FontId::proportional(ui::BODY), theme.text_dim);
+                let meta = painter.layout_no_wrap(meta, FontId::proportional(ui::NOTE), theme.text_dim);
+                let mut job = egui::text::LayoutJob::simple_singleline(title, FontId::proportional(ui::BODY), theme.text);
                 job.wrap = egui::text::TextWrapping::truncate_at_width((r.width() - 50.0 - meta.size().x).max(60.0));
                 let subject = painter.layout_job(job);
                 let after = r.left() + 38.0 + subject.size().x;

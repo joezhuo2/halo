@@ -277,7 +277,7 @@ impl Editors {
                     match waiting {
                         true => ui::spinner(ui, r.center(), 6.0, theme.accent),
                         false => {
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, icons::SPARKLE, FontId::proportional(14.0), theme.accent);
+                            ui.painter().text(r.center(), Align2::CENTER_CENTER, icons::SPARKLE, FontId::proportional(ui::LARGE), theme.accent);
                         }
                     }
                     accept = shown && !waiting && ui.memory(|m| m.has_focus(field_id)) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
@@ -306,7 +306,7 @@ impl Editors {
                         (false, true) => "Ctrl+Enter to accept, Escape to discard, Enter to refine",
                         (false, false) => "Enter to send, Escape to close",
                     };
-                    ui.label(RichText::new(status).size(11.0).color(theme.text_dim));
+                    ui.label(RichText::new(status).size(ui::SMALL).color(theme.text_dim));
                 });
             });
         });

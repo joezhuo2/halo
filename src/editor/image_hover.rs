@@ -116,7 +116,7 @@ impl Previews {
                 Err(TryRecvError::Disconnected) => *state = State::Failed("The image could not be read.".into()),
             }
         }
-        let dim = |text: String| RichText::new(text).size(11.5).color(theme.text_dim);
+        let dim = |text: String| RichText::new(text).size(ui::NOTE).color(theme.text_dim);
         match state {
             State::Loading(_) => {
                 let (r, _) = ui.allocate_exact_size(vec2(120.0, 90.0), Sense::hover());

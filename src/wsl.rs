@@ -119,7 +119,7 @@ impl Wsl {
             self.rx = Some(rx);
         }
         ui.set_min_width(260.0);
-        ui.label(RichText::new("WSL").size(11.0).weak());
+        ui.label(RichText::new("WSL").size(crate::ui::SMALL).weak());
         let mut pick = None;
         if let Some(windows) = folder.and_then(unmount)
             && ui.button("Reopen Folder in Windows").clicked()

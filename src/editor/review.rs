@@ -358,7 +358,7 @@ impl Editors {
                             ui.horizontal(|ui| {
                                 let outdated = if thread.is_outdated { ", outdated" } else { "" };
                                 let resolved = if thread.is_resolved { ", resolved" } else { "" };
-                                ui.label(RichText::new(format!("Line {line}{outdated}{resolved}")).size(11.5).color(theme.text_dim));
+                                ui.label(RichText::new(format!("Line {line}{outdated}{resolved}")).size(ui::NOTE).color(theme.text_dim));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui::icon_button(ui, theme, icons::X, 20.0, false, "Hide").clicked() {
                                         review.open.insert(thread.id.clone(), false);
@@ -377,7 +377,7 @@ impl Editors {
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(comment.author.as_ref().map_or("ghost", |a| a.login.as_str())).strong().color(theme.text));
-                                    ui.label(RichText::new(comment.created_at.get(..10).unwrap_or(&comment.created_at)).size(11.0).color(theme.text_dim));
+                                    ui.label(RichText::new(comment.created_at.get(..10).unwrap_or(&comment.created_at)).size(ui::SMALL).color(theme.text_dim));
                                 });
                                 ui.label(RichText::new(&comment.body).color(theme.text));
                             }
@@ -391,7 +391,7 @@ impl Editors {
                         None => {
                             let Some(draft) = review.draft.as_mut() else { return };
                             let side = if draft.left { " (original)" } else { "" };
-                            ui.label(RichText::new(format!("New comment on line {}{side}", draft.line + 1)).size(11.5).color(theme.text_dim));
+                            ui.label(RichText::new(format!("New comment on line {}{side}", draft.line + 1)).size(ui::NOTE).color(theme.text_dim));
                             let edit = ui.add(TextEdit::multiline(&mut draft.text).margin(crate::ui::FIELD).hint_text("Comment...").desired_rows(3).desired_width(f32::INFINITY));
                             if std::mem::take(&mut review.focus) {
                                 edit.request_focus();

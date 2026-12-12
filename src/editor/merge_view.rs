@@ -341,7 +341,7 @@ impl Editors {
         let border = Stroke::new(1.0, theme.border);
         painter.rect_filled(a.bar, CornerRadius::ZERO, theme.panel);
         painter.hline(a.bar.x_range(), a.bar.bottom() - 0.5, border);
-        let small = FontId::proportional(12.0);
+        let small = FontId::proportional(ui::NOTE);
         let titles = [("Incoming", m.names[0].as_str()), ("Current", m.names[1].as_str()), ("Base", "")];
         for (pane, head, _) in &a.panes {
             painter.rect_filled(*head, CornerRadius::ZERO, ui::mix(theme.panel, side_color(theme, *pane), 0.12));
@@ -368,7 +368,7 @@ impl Editors {
                 pending.push(Command::MergeComplete);
             }
             ui.add_space(6.0);
-            ui.label(RichText::new(status).size(12.0).color(theme.text_dim));
+            ui.label(RichText::new(status).size(ui::NOTE).color(theme.text_dim));
             for (icon, cmd) in [(icons::ARROW_DOWN, Command::MergeNextConflict), (icons::ARROW_UP, Command::MergePrevConflict), (base_icon, Command::MergeToggleBase)] {
                 if ui::icon_button(ui, theme, icon, 22.0, false, &tip(&cmd, &ctx)).clicked() {
                     pending.push(cmd);
@@ -376,7 +376,7 @@ impl Editors {
             }
             ui.add_space(6.0);
             for (label, cmd) in [("Accept All Current", Command::MergeAcceptAllCurrent), ("Accept All Incoming", Command::MergeAcceptAllIncoming)] {
-                if ui.button(RichText::new(label).size(12.0)).clicked() {
+                if ui.button(RichText::new(label).size(ui::NOTE)).clicked() {
                     pending.push(cmd);
                 }
             }
@@ -453,11 +453,11 @@ impl Editors {
                 ui.painter().rect_filled(r, CornerRadius::same(4), theme.raised);
                 ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(6.0, 0.0))).layout(Layout::right_to_left(Align::Center)).id_salt(("merge_pick", k, *pane)), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if ui.small_button(RichText::new("Accept Both").size(12.0)).clicked() {
+                    if ui.small_button(RichText::new("Accept Both").size(ui::NOTE)).clicked() {
                         chosen = Some((k, State::Both(current)));
                     }
                     let mut on = checked;
-                    if ui.checkbox(&mut on, RichText::new(if current { "Accept Current" } else { "Accept Incoming" }).size(12.0)).clicked() {
+                    if ui.checkbox(&mut on, RichText::new(if current { "Accept Current" } else { "Accept Incoming" }).size(ui::NOTE)).clicked() {
                         chosen = Some((k, merge::toggle(state, current)));
                     }
                 });
@@ -465,7 +465,7 @@ impl Editors {
             let y = m.text_top + r0 as f32 * line_h - scroll;
             if state != State::Base && y >= a.result.top() - 1.0 && y + line_h <= a.result.bottom() {
                 let r = Rect::from_min_size(pos2(a.result.right() - 124.0, y + 1.0), vec2(104.0, line_h - 2.0));
-                if ui.put(r, egui::Button::new(RichText::new("Reset to Base").size(12.0)).small()).clicked() {
+                if ui.put(r, egui::Button::new(RichText::new("Reset to Base").size(ui::NOTE)).small()).clicked() {
                     chosen = Some((k, State::Base));
                 }
             }

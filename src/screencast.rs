@@ -70,7 +70,7 @@ impl Screencast {
         let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("screencast")));
         let text = self.keys.iter().map(|k| ctx.format_shortcut(k)).collect::<Vec<_>>().join("   ");
         let keys = painter.layout_no_wrap(text, FontId::proportional(26.0), ui::with_alpha(theme.text, alpha));
-        let command = self.command.map(|c| painter.layout_no_wrap(c.to_owned(), FontId::proportional(15.0), ui::with_alpha(theme.accent, alpha)));
+        let command = self.command.map(|c| painter.layout_no_wrap(c.to_owned(), FontId::proportional(ui::LARGE), ui::with_alpha(theme.accent, alpha)));
         let (below, wide) = command.as_ref().map_or((0.0, 0.0), |c| (c.size().y + 6.0, c.size().x));
         let size = vec2(keys.size().x.max(wide) + 48.0, keys.size().y + below + 28.0);
         let screen = ctx.content_rect();

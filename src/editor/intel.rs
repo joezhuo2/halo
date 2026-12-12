@@ -244,10 +244,10 @@ pub(crate) fn list_popup(
                         crate::a11y::watch("completion", label);
                     }
                     let painter = ui.painter().with_clip_rect(r.shrink2(vec2(6.0, 0.0)));
-                    painter.text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, *icon, FontId::proportional(13.0), theme.accent);
+                    painter.text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, *icon, FontId::proportional(ui::BODY), theme.accent);
                     let max = r.right() - 8.0;
                     let end = ui::fit(ui, r.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, label, font.clone(), theme.text, max - r.left() - 28.0);
-                    ui::fit(ui, pos2(end.right() + 12.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(11.5), theme.text_dim, max - end.right() - 12.0);
+                    ui::fit(ui, pos2(end.right() + 12.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(ui::NOTE), theme.text_dim, max - end.right() - 12.0);
                     if index == selected && reveal {
                         ui.scroll_to_rect(r, None);
                     }
@@ -1721,7 +1721,7 @@ impl Editors {
         if let (Some(popup), Some(at)) = (self.intel.actions.as_mut(), below) {
             let reveal = std::mem::take(&mut popup.reveal);
             let rows: Vec<(&str, &str, &str)> = popup.items.iter().map(|item| (icons::LIGHTBULB, item.0.as_str(), "")).collect();
-            let (clicked, rect) = list_popup(&ctx, theme, "code_actions", (at, line_h), &rows, (popup.selected, 10), reveal, &FontId::proportional(12.5));
+            let (clicked, rect) = list_popup(&ctx, theme, "code_actions", (at, line_h), &rows, (popup.selected, 10), reveal, &FontId::proportional(ui::BODY));
             let chosen = clicked.and_then(|index| popup.items.get(index)).map(|item| item.1.clone());
             self.intel.rects.push(rect);
             if let Some(action) = chosen {
@@ -1768,7 +1768,7 @@ impl Editors {
                     if field.lost_focus() {
                         done = Some(ui.input(|i| i.key_pressed(Key::Enter)));
                     }
-                    ui.label(RichText::new("Enter to rename, Escape to cancel").size(11.0).color(theme.text_dim));
+                    ui.label(RichText::new("Enter to rename, Escape to cancel").size(ui::SMALL).color(theme.text_dim));
                 });
             });
             self.focused |= focused;
@@ -1812,7 +1812,7 @@ impl Editors {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.label(RichText::new(name).color(theme.text));
                 let detail = format!("{folder}  -  {} ({})", peek.title, peek.items.len());
-                ui.add(egui::Label::new(RichText::new(detail).size(12.0).color(theme.text_dim)).truncate());
+                ui.add(egui::Label::new(RichText::new(detail).size(ui::NOTE).color(theme.text_dim)).truncate());
             });
         });
         let body = Rect::from_min_max(pos2(rect.left() + 1.0, header.bottom()), rect.max - vec2(1.0, 1.0));
@@ -1866,9 +1866,9 @@ impl Editors {
                     let label = if item.label.is_empty() || matches!(source, std::borrow::Cow::Owned(_)) { source.trim().to_owned() } else { format!("{}   {}", item.label, source.trim()) };
                     ui::list_item(ui, &row, &label, index == peek.selected, (index, peek.items.len()));
                     let max = r.right() - 8.0;
-                    let end = ui::fit(ui, r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, &label, FontId::proportional(12.5), theme.text, max - r.left() - 8.0);
+                    let end = ui::fit(ui, r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, &label, FontId::proportional(ui::BODY), theme.text, max - r.left() - 8.0);
                     let place = format!("{}:{}", file_name(&item.path), item.start.0 + 1);
-                    ui::fit(ui, pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, &place, FontId::proportional(11.5), theme.text_dim, max - end.right() - 10.0);
+                    ui::fit(ui, pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, &place, FontId::proportional(ui::NOTE), theme.text_dim, max - end.right() - 10.0);
                     if index == peek.selected && reveal {
                         ui.scroll_to_rect(r, None);
                     }
@@ -1929,7 +1929,7 @@ impl Editors {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (index, (icon, name, target)) in parts.iter().enumerate() {
                 if index > 0 {
-                    ui.label(RichText::new(icons::CARET_RIGHT).size(10.0).color(theme.text_dim));
+                    ui.label(RichText::new(icons::CARET_RIGHT).size(ui::SMALL).color(theme.text_dim));
                 }
                 if index < path_parts && crate::icon_theme::active() {
                     let kind = if index + 1 == path_parts { crate::icon_theme::Kind::File } else { crate::icon_theme::Kind::Folder };
@@ -1937,10 +1937,10 @@ impl Editors {
                     crate::icon_theme::paint(ui.painter(), slot.center(), 13.0, name, kind, 1.0);
                 } else if index + 1 == path_parts {
                     let (glyph, color) = crate::explorer::file_icon(name, theme);
-                    ui.label(RichText::new(glyph).size(13.0).color(color));
+                    ui.label(RichText::new(glyph).size(ui::BODY).color(color));
                 }
                 let text = if icon.is_empty() { name.clone() } else { format!("{icon} {name}") };
-                let label = egui::Label::new(RichText::new(text).size(12.0).color(theme.text_dim));
+                let label = egui::Label::new(RichText::new(text).size(ui::NOTE).color(theme.text_dim));
                 let Some(at) = target else {
                     ui.add(label);
                     continue;

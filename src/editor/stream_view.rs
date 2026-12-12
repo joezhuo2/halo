@@ -229,7 +229,7 @@ impl StreamView {
         let mut search_now = false;
         ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
             let status = format!("{}  ·  {} lines{}", super::image_view::size_label(scanned), lines, if done { "" } else { "  ·  indexing…" });
-            ui.label(egui::RichText::new(status).size(12.0).color(theme.text_dim));
+            ui.label(egui::RichText::new(status).size(ui::NOTE).color(theme.text_dim));
             ui.add_space(12.0);
             let edit = ui.add(TextEdit::singleline(&mut self.query).margin(crate::ui::FIELD).hint_text("Search").desired_width(220.0));
             if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -245,7 +245,7 @@ impl StreamView {
                     (None, true) => format!("{hit_count}+ found"),
                     (None, false) => format!("{hit_count} found"),
                 };
-                ui.label(egui::RichText::new(label).size(12.0).color(theme.text_dim));
+                ui.label(egui::RichText::new(label).size(ui::NOTE).color(theme.text_dim));
             }
             if ui::icon_button(ui, theme, icons::ARROW_UP, 22.0, false, "Previous match (Shift+Enter)").clicked() {
                 self.step(false, rows);
@@ -265,7 +265,7 @@ impl StreamView {
             self.start_search(ui.ctx());
         }
         if let Some(error) = error {
-            ui.painter().text(body.center(), Align2::CENTER_CENTER, format!("Cannot read the file: {error}"), FontId::proportional(13.0), theme.text_dim);
+            ui.painter().text(body.center(), Align2::CENTER_CENTER, format!("Cannot read the file: {error}"), FontId::proportional(ui::BODY), theme.text_dim);
             return open_editor;
         }
         if !body.is_positive() { return open_editor; }

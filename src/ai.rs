@@ -450,7 +450,7 @@ impl AiPanel {
             let bar = Rect::from_min_max(pos2(body.left(), body.bottom() - 28.0), body.max);
             body.max.y = bar.top();
             ui.painter().rect_filled(bar, CornerRadius::ZERO, ui::mix(theme.panel, color, 0.18));
-            ui::fit(ui, pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, &text, FontId::proportional(12.5), color, bar.width() - 24.0);
+            ui::fit(ui, pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, &text, FontId::proportional(ui::BODY), color, bar.width() - 24.0);
         }
 
         self.focused = false;
@@ -503,7 +503,7 @@ fn starting(ui: &Ui, theme: &Theme, body: Rect, name: &str) {
     let time = if reduced { 0.3 } else { ui.input(|i| i.time) };
     crate::orb::paint(ui.painter(), center, 1.5, time, theme.dark);
     let below = center + vec2(0.0, crate::orb::SIZE * 0.75 + 14.0);
-    ui.painter().text(below, Align2::CENTER_TOP, format!("Starting {name}…"), FontId::proportional(12.5), theme.text_dim);
+    ui.painter().text(below, Align2::CENTER_TOP, format!("Starting {name}…"), FontId::proportional(ui::BODY), theme.text_dim);
     if !reduced {
         ui.ctx().request_repaint();
     }

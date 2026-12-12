@@ -244,7 +244,7 @@ impl TabFace {
     fn paint(&self, p: &egui::Painter, r: Rect, theme: &Theme, active: f32, hover: f32, close_hover: Option<f32>) {
         let shift = if self.close == 1 { 22.0 } else { 0.0 };
         if [icons::TERMINAL_WINDOW, icons::EYE].contains(&self.icon) || !crate::icon_theme::paint(p, pos2(r.left() + 21.0 + shift, r.center().y), 14.0, self.name.text(), crate::icon_theme::Kind::File, 1.0) {
-            p.text(pos2(r.left() + 14.0 + shift, r.center().y), Align2::LEFT_CENTER, self.icon, FontId::proportional(14.0),
+            p.text(pos2(r.left() + 14.0 + shift, r.center().y), Align2::LEFT_CENTER, self.icon, FontId::proportional(ui::LARGE),
                 self.tint.unwrap_or(ui::mix(theme.text_dim, theme.accent, active * 0.8)));
         }
         let text_pos = pos2(r.left() + 34.0 + shift, r.center().y - self.name.size().y / 2.0);
@@ -265,7 +265,7 @@ impl TabFace {
             p.rect_filled(close, CornerRadius::same(4), ui::mix(Color32::TRANSPARENT, theme.hover, ch));
             let shown = if self.pinned { 1.0 } else { hover.max(active) };
             let icon = if self.pinned { icons::PUSH_PIN } else { icons::X };
-            p.text(close.center(), Align2::CENTER_CENTER, icon, FontId::proportional(12.0),
+            p.text(close.center(), Align2::CENTER_CENTER, icon, FontId::proportional(ui::NOTE),
                 ui::with_alpha(ui::mix(theme.text_dim, theme.text, ch), shown));
         }
     }
@@ -2189,7 +2189,7 @@ impl Editors {
                 }
                 _ => (String::new(), false),
             };
-            let mut name = LayoutJob::simple_singleline(title, FontId::proportional(13.0), Color32::PLACEHOLDER);
+            let mut name = LayoutJob::simple_singleline(title, FontId::proportional(ui::BODY), Color32::PLACEHOLDER);
             name.sections[0].format.italics = tab.preview && !dirty;
             let (icon, tint) = match terminal {
                 Some(terminal) => (icons::TERMINAL_WINDOW, Some(terminal.tint(theme)).filter(|c| *c != theme.text_dim)),
@@ -4118,7 +4118,7 @@ impl Editors {
                     (_, n, None) => (format!("{n} found"), theme.text_dim),
                 };
                 crate::a11y::watch("find", &label);
-                ui.label(RichText::new(label).size(12.0).color(color)).on_hover_text(self.find.error.clone().unwrap_or_default());
+                ui.label(RichText::new(label).size(ui::NOTE).color(color)).on_hover_text(self.find.error.clone().unwrap_or_default());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui::icon_button(ui, theme, icons::X, 22.0, false, "Close (Escape)").clicked() {
                         close = true;

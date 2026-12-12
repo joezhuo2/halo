@@ -110,7 +110,7 @@ impl TableView {
         self.sync(buf);
         ui.painter().rect_filled(rect, CornerRadius::ZERO, theme.bg);
         if self.rows.is_empty() {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "The file has no rows.", FontId::proportional(13.0), theme.text_dim);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "The file has no rows.", FontId::proportional(ui::BODY), theme.text_dim);
             return;
         }
         let font = FontId::monospace(font_size);

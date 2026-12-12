@@ -132,7 +132,7 @@ impl FindBar {
                     (_, n, Some(i)) => (format!("{} of {n}", i + 1), theme.text_dim),
                     (_, n, None) => (format!("{n} found"), theme.text_dim),
                 };
-                ui.label(RichText::new(label).size(12.0).color(color)).on_hover_text(self.error.clone().unwrap_or_default());
+                ui.label(RichText::new(label).size(ui::NOTE).color(color)).on_hover_text(self.error.clone().unwrap_or_default());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui::icon_button(ui, theme, icons::X, 22.0, false, "Close (Escape)").clicked() {
                         close = true;

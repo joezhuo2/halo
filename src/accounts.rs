@@ -70,7 +70,7 @@ impl Accounts {
         }
         ui.set_min_width(220.0);
         crate::ui::menu_pad(ui);
-        ui.label(RichText::new("GITHUB ACCOUNTS").size(11.0).weak());
+        ui.label(RichText::new("GITHUB ACCOUNTS").size(crate::ui::SMALL).weak());
         let mut switch = None;
         match &self.list {
             None => {

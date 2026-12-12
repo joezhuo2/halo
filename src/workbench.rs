@@ -872,7 +872,7 @@ impl Halo {
             painter.rect(rect, CornerRadius::ZERO, ui::with_alpha(theme.accent, 0.12), Stroke::new(1.0, theme.accent), StrokeKind::Inside);
         }
         if let Some(p) = pos {
-            let galley = painter.layout_no_wrap(view.name().to_owned(), FontId::proportional(12.5), theme.text);
+            let galley = painter.layout_no_wrap(view.name().to_owned(), FontId::proportional(ui::BODY), theme.text);
             let label = Rect::from_min_size(p + vec2(14.0, 10.0), galley.size() + vec2(14.0, 8.0));
             painter.rect(label, CornerRadius::same(4), theme.raised, Stroke::new(1.0, theme.border), StrokeKind::Inside);
             painter.galley(label.min + vec2(7.0, 4.0), galley, theme.text);

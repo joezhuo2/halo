@@ -226,7 +226,7 @@ impl FindPanel {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
         ui.painter().rect_filled(rect, 0, ui::mix(theme.panel, theme.bar, 0.5));
-        ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, "SEARCH", FontId::proportional(11.5), theme.text);
+        ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, "SEARCH", FontId::proportional(ui::NOTE), theme.text);
         if roots.is_empty() {
             ui.add_space(12.0);
             ui.label(RichText::new("   Open a folder to search in files.").color(theme.text_dim));
@@ -284,7 +284,7 @@ impl FindPanel {
             go |= field(ui, &mut self.query.exclude, "Files to exclude", false);
             self.focused = focused;
             if self.rx.is_none() {
-                ui.label(RichText::new(&self.note).size(12.0).color(theme.text_dim));
+                ui.label(RichText::new(&self.note).size(ui::NOTE).color(theme.text_dim));
             }
             if clear {
                 self.results.clear();
@@ -328,9 +328,9 @@ impl FindPanel {
                         ui::tree_item(ui, &row, &format!("{name} {dir}, {} matches", file.hits.len()), false, 0, Some(file.open));
                         let max = r.right() - 52.0;
                         let caret = if file.open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
-                        ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::CENTER_CENTER, caret, FontId::proportional(10.0), theme.text_dim);
-                        let end = ui::fit(ui, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(12.5), theme.text, max - r.left() - 22.0);
-                        ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, dir, FontId::proportional(11.5), theme.text_dim, max - end.right() - 8.0);
+                        ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::CENTER_CENTER, caret, FontId::proportional(ui::SMALL), theme.text_dim);
+                        let end = ui::fit(ui, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), theme.text, max - r.left() - 22.0);
+                        ui::fit(ui, pos2(end.right() + 8.0, r.center().y), Align2::LEFT_CENTER, dir, FontId::proportional(ui::NOTE), theme.text_dim, max - end.right() - 8.0);
                         let side = r.with_min_x(r.right() - 50.0);
                         if self.replace && ui.rect_contains_pointer(r) {
                             ui.scope_builder(UiBuilder::new().max_rect(side).layout(Layout::right_to_left(Align::Center)), |ui| {
@@ -339,7 +339,7 @@ impl FindPanel {
                                 }
                             });
                         } else {
-                            ui.painter().text(side.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, file.hits.len(), FontId::proportional(11.5), theme.text_dim);
+                            ui.painter().text(side.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, file.hits.len(), FontId::proportional(ui::NOTE), theme.text_dim);
                         }
                         if row.clicked() {
                             file.open ^= true;

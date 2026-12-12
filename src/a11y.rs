@@ -129,7 +129,7 @@ pub fn help_ui(ctx: &Context, theme: &crate::theme::Theme) {
     let modal = crate::ui::modal(ctx, "accessibility_help", crate::ui::Enter::Primary, |ui, keys| {
         crate::ui::access(ui, ui.unique_id(), crate::ui::Role::Dialog, "Accessibility Help", |_| {});
         ui.set_width(460.0);
-        ui.label(eframe::egui::RichText::new(format!("Accessibility Help: {title}")).size(15.0).color(theme.text));
+        ui.label(eframe::egui::RichText::new(format!("Accessibility Help: {title}")).size(crate::ui::LARGE).color(theme.text));
         ui.add_space(6.0);
         let lines = ["Tab and Shift+Tab move between controls, arrow keys move inside lists and trees.", "Enter or Space activates the focused control, Escape closes dialogs."];
         for line in lines {

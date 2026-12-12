@@ -272,7 +272,7 @@ impl Review {
             let (_, bar) = ui.allocate_space(vec2(rect.width(), NOTE));
             let color = if error == NOT_GIT { theme.text_dim } else { theme.error };
             ui.painter().rect_filled(bar, CornerRadius::ZERO, ui::mix(theme.panel, color, 0.12));
-            ui::fit(ui, pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, error, FontId::proportional(12.5), color, bar.width() - 24.0);
+            ui::fit(ui, pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, error, FontId::proportional(ui::BODY), color, bar.width() - 24.0);
         }
         let Some(snapshot) = self.snapshot.as_ref().filter(|s| !s.entries.is_empty()) else { return };
         let busy = self.job.is_some();
@@ -307,7 +307,7 @@ impl Review {
                     _ => "M",
                 };
                 let y = rect.center().y;
-                let small = FontId::proportional(11.5);
+                let small = FontId::proportional(ui::NOTE);
                 ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, small.clone(), color);
                 let mut right = rect.right() - 30.0;
                 if hovered {
@@ -326,9 +326,9 @@ impl Review {
                 let x = rect.left() + 14.0;
                 if !crate::icon_theme::paint(&painter, pos2(x + 7.5, y), 15.0, name, crate::icon_theme::Kind::File, 1.0) {
                     let (icon, color) = file_icon(name, theme);
-                    painter.text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(15.0), color);
+                    painter.text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(ui::LARGE), color);
                 }
-                let drawn = ui::fit(ui, pos2(x + 21.0, y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color, right - x - 21.0);
+                let drawn = ui::fit(ui, pos2(x + 21.0, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, right - x - 21.0);
                 ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, small, theme.text_dim, right - drawn.right() - 8.0);
                 if resp.clicked() {
                     let args = ["diff", &snapshot.tree, "--", &change.path].map(str::to_owned).to_vec();
