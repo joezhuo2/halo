@@ -497,6 +497,19 @@ pub fn press_count(ui: &Ui, id: Id, pos: egui::Pos2) -> u8 {
     if near && now - before < delay * 2.0 { 3 } else if near && now - last < delay { 2 } else { 1 }
 }
 
+pub fn drag_scroll(ui: &Ui, clip: Rect, pos: egui::Pos2) {
+    let wheel = ui.input(|i| i.smooth_scroll_delta);
+    if wheel != Vec2::ZERO {
+        ui.scroll_with_delta_animation(wheel, egui::style::ScrollAnimation::none());
+        ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+        ui.ctx().request_repaint();
+    }
+    if !clip.contains(pos) {
+        ui.scroll_to_rect(Rect::from_center_size(pos, Vec2::splat(2.0)), None);
+        ui.ctx().request_repaint();
+    }
+}
+
 pub fn elide(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));

@@ -7,8 +7,8 @@ use super::markdown_html::{self, Tok};
 use super::math::{self, MathBox};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::text_selection::LabelSelectionState;
+use eframe::egui::text::{CCursor, LayoutJob, TextFormat};
+use eframe::egui::text_selection::{CCursorRange, visuals::paint_text_selection};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ropey::Rope;
@@ -407,7 +407,18 @@ pub struct MdTab {
     code_key: Option<[Color32; 4]>,
     math: HashMap<(String, bool, u32), Result<Arc<MathBox>, String>>,
     details: HashMap<usize, bool>,
+    pick: Option<Pick>,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+struct Pick {
+    anchor: (usize, usize),
+    head: (usize, usize),
+    unit: Option<(u8, (usize, usize), (usize, usize))>,
+    held: bool,
+}
+
+type Shown = (Rect, Pos2, Arc<egui::Galley>);
 
 fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Vec<(usize, Color32)>> {
     let rope = Rope::from_str(code);
@@ -434,6 +445,9 @@ struct Paint<'a> {
     spaces: HashMap<u32, f32>,
     details: &'a mut HashMap<usize, bool>,
     compact: Option<FontId>,
+    pick: Option<Pick>,
+    texts: Vec<Shown>,
+    down: Option<usize>,
 }
 
 impl Paint<'_> {
@@ -763,7 +777,7 @@ impl Paint<'_> {
                 }
             }
         }
-        LabelSelectionState::label_text_selection(ui, &resp, origin, galley.clone(), color, Stroke::NONE);
+        let galley = self.selectable(ui, &resp, origin, galley, color);
         for (start, mark) in &marks {
             if let Mark::Math(b) = mark
                 && let Some((base, _)) = glyph_at(&galley, *start)
@@ -788,9 +802,31 @@ impl Paint<'_> {
                 self.follow(&url);
             }
         }
-        if resp.double_clicked() {
+        if resp.double_clicked() && ui.input(|i| i.modifiers.command) {
             self.out.push(Out::Reveal(line));
         }
+    }
+
+    fn selectable(&mut self, ui: &Ui, resp: &egui::Response, origin: Pos2, mut galley: Arc<egui::Galley>, color: Color32) -> Arc<egui::Galley> {
+        let n = self.texts.len();
+        if let Some(p) = self.pick {
+            let (from, to) = if p.anchor <= p.head { (p.anchor, p.head) } else { (p.head, p.anchor) };
+            if from.0 <= n && n <= to.0 {
+                let a = if from.0 == n { from.1 } else { 0 };
+                let b = if to.0 == n { to.1 } else { usize::MAX };
+                let range = CCursorRange::two(galley.clamp_cursor(&CCursor::new(a)), galley.clamp_cursor(&CCursor::new(b)));
+                paint_text_selection(&mut galley, ui.visuals(), &range, None);
+            }
+        }
+        ui.painter().galley(origin, galley.clone(), color);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+        if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+            self.down = Some(n);
+        }
+        self.texts.push((resp.rect, origin, galley.clone()));
+        galley
     }
 
     fn follow(&mut self, url: &str) {
@@ -826,7 +862,7 @@ impl Paint<'_> {
             job.wrap.max_width = ui.available_width();
             let galley = ui.painter().layout_job(job);
             let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click_and_drag());
-            LabelSelectionState::label_text_selection(ui, &resp, rect.min, galley, theme.text, Stroke::NONE);
+            self.selectable(ui, &resp, rect.min, galley, theme.text);
             return;
         }
         job.wrap.max_width = (ui.available_width() - 20.0).max(40.0);
@@ -834,8 +870,8 @@ impl Paint<'_> {
         let width = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(vec2(width, galley.size().y + 20.0), Sense::click_and_drag());
         ui.painter().rect_filled(rect, CornerRadius::same(4), theme.panel);
-        LabelSelectionState::label_text_selection(ui, &resp, rect.min + vec2(10.0, 10.0), galley, theme.text, Stroke::NONE);
-        if resp.double_clicked() {
+        self.selectable(ui, &resp, rect.min + vec2(10.0, 10.0), galley, theme.text);
+        if resp.double_clicked() && ui.input(|i| i.modifiers.command) {
             self.out.push(Out::Reveal(line));
         }
         let key = ui.id().with(("md_copy", line));
@@ -845,7 +881,7 @@ impl Paint<'_> {
             ui.ctx().request_repaint_after(Duration::from_secs_f64(1.5 - since));
         }
         let button = Rect::from_min_size(pos2(rect.right() - 30.0, rect.top() + 4.0), vec2(26.0, 26.0));
-        ui.scope_builder(UiBuilder::new().max_rect(button).id_salt(key), |ui| {
+        ui.new_child(UiBuilder::new().max_rect(button).id_salt(key)).scope(|ui| {
             let focused = ui.memory(|m| m.has_focus(ui.next_auto_id()));
             ui.set_opacity(ui::anim(ui, key.with("shown"), focused || since.is_some() || ui.rect_contains_pointer(rect)));
             let icon = if since.is_some() { icons::CHECK } else { icons::COPY };
@@ -1037,6 +1073,110 @@ fn cells(galley: &egui::Galley, start: usize, end: usize) -> Vec<Rect> {
     out
 }
 
+fn select(ui: &Ui, texts: &[Shown], down: Option<usize>, pick: &mut Option<Pick>) {
+    let (pressed, held, pos, shift) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos(), i.modifiers.shift));
+    let old = *pick;
+    let at = |n: usize, pos: Pos2| (n, usize::from(texts[n].2.cursor_from_pos(pos - texts[n].1).index));
+    if pressed {
+        *pick = match (down, pos) {
+            (Some(n), Some(pos)) => Some(match *pick {
+                Some(p) if shift => Pick { head: at(n, pos), unit: None, held: true, ..p },
+                _ => {
+                    let (n, c) = at(n, pos);
+                    match ui::press_count(ui, ui.id().with("md_select"), pos) {
+                        1 => Pick { anchor: (n, c), head: (n, c), unit: None, held: true },
+                        count => {
+                            let (a, b) = span(texts[n].2.text(), c, count);
+                            Pick { anchor: (n, a), head: (n, b), unit: Some((count, (n, a), (n, b))), held: true }
+                        }
+                    }
+                }
+            }),
+            _ => None,
+        };
+    } else if let (Some(p), Some(pos)) = (pick.as_mut().filter(|p| p.held && !texts.is_empty()), pos) {
+        let (n, c) = hit(texts, pos);
+        match p.unit {
+            Some((count, a, b)) => {
+                let (c, d) = span(texts[n].2.text(), c, count);
+                (p.anchor, p.head) = if (n, c) < a { (b, (n, c)) } else { (a, (n, d).max(b)) };
+            }
+            None => p.head = (n, c),
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        ui::drag_scroll(ui, ui.clip_rect().expand2(vec2(f32::INFINITY, 0.0)), pos);
+    }
+    if let Some(p) = pick.as_mut().filter(|_| !held) {
+        p.held = false;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *pick = None;
+    }
+    if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut)))
+        && let Some(text) = pick.and_then(|p| copied(texts, p))
+    {
+        ui.ctx().copy_text(text);
+    }
+    if *pick != old {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn hit(texts: &[Shown], pos: Pos2) -> (usize, usize) {
+    let gap = |r: &Rect| (r.left() - pos.x).max(pos.x - r.right()).max(0.0);
+    let row = texts.iter().enumerate().filter(|t| t.1.0.y_range().contains(pos.y)).min_by(|a, b| gap(&a.1.0).total_cmp(&gap(&b.1.0)));
+    if let Some((n, (_, origin, galley))) = row {
+        return (n, usize::from(galley.cursor_from_pos(pos - *origin).index));
+    }
+    texts.iter().rposition(|t| t.0.bottom() <= pos.y).map_or((0, 0), |n| (n, texts[n].2.text().chars().count()))
+}
+
+fn span(text: &str, at: usize, count: u8) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let at = at.min(chars.len());
+    if count > 2 {
+        let a = chars[..at].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+        return (a, chars[at..].iter().position(|c| *c == '\n').map_or(chars.len(), |i| at + i));
+    }
+    let class = |c: char| if c.is_alphanumeric() || c == '_' { 0 } else if c == '\n' { 1 } else if c.is_whitespace() { 2 } else { 3 };
+    let i = match at {
+        _ if at < chars.len() && (at == 0 || class(chars[at]) == 0 || class(chars[at - 1]) != 0) => at,
+        0 => return (0, 0),
+        _ => at - 1,
+    };
+    let kind = class(chars[i]);
+    if kind == 1 {
+        return (at, at);
+    }
+    let a = chars[..i].iter().rposition(|c| class(*c) != kind).map_or(0, |j| j + 1);
+    (a, chars[i..].iter().position(|c| class(*c) != kind).map_or(chars.len(), |j| i + j))
+}
+
+fn copied(texts: &[Shown], pick: Pick) -> Option<String> {
+    let (from, to) = if pick.anchor <= pick.head { (pick.anchor, pick.head) } else { (pick.head, pick.anchor) };
+    let (mut out, mut last) = (String::new(), None::<Rect>);
+    for (n, (rect, _, galley)) in texts.iter().enumerate().take(to.0 + 1).skip(from.0) {
+        let a = if n == from.0 { from.1 } else { 0 };
+        let b = if n == to.0 { to.1 } else { usize::MAX };
+        let part: String = galley.text().chars().skip(a).take(b.saturating_sub(a)).collect();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(last) = last {
+            if rect.top() >= last.bottom() - 0.5 {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            } else if !out.ends_with(char::is_whitespace) && !part.starts_with(char::is_whitespace) {
+                out.push(' ');
+            }
+        }
+        out.push_str(&part);
+        last = Some(*rect);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 impl MdTab {
     pub fn sync(&mut self, buf: &Document, now: f64) -> Option<f64> {
         if self.shown == Some(buf.version) {
@@ -1094,6 +1234,9 @@ impl MdTab {
             spaces: HashMap::new(),
             details: &mut self.details,
             compact: None,
+            pick: self.pick,
+            texts: vec![],
+            down: None,
         };
         let pad = ((rect.width() - 860.0) / 2.0).max(24.0);
         let column = Rect::from_min_max(pos2(rect.left() + pad, rect.top()), pos2(rect.right() - pad, rect.bottom()));
@@ -1102,6 +1245,7 @@ impl MdTab {
                 ui.add_space(20.0);
                 paint.top = ui.min_rect().top();
                 paint.blocks(ui, &blocks);
+                select(ui, &paint.texts, paint.down, &mut self.pick);
                 ui.add_space(40.0);
             });
         });
@@ -1145,6 +1289,9 @@ impl MdTab {
             spaces: HashMap::new(),
             details: &mut self.details,
             compact: Some(code.clone()),
+            pick: self.pick,
+            texts: vec![],
+            down: None,
         };
         for (n, block) in self.blocks.iter().enumerate() {
             if n > 0 {
@@ -1152,6 +1299,7 @@ impl MdTab {
             }
             paint.block(ui, block);
         }
+        select(ui, &paint.texts, paint.down, &mut self.pick);
     }
 }
 
@@ -1414,6 +1562,126 @@ Last words
         let (_, copied) = frame(&mut tab, vec![egui::Event::Copy]);
         let copied = copied.expect("the selection is copied");
         assert!(copied.starts_with("First words") && copied.contains("code") && copied.ends_with("Last words"), "{copied:?}");
+    }
+
+    fn preview(ctx: &egui::Context, tab: &mut MdTab, buf: &Document, rect: Rect, events: Vec<egui::Event>) -> (Vec<egui::Shape>, Option<String>, bool, bool) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))), events, ..Default::default() };
+        let mut reveal = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            reveal = tab.ui(ui, &Theme::dark(), rect, buf, 0, 14.0).iter().any(|o| matches!(o, Out::Reveal(_)));
+        });
+        out.textures_delta.clear();
+        let copied = out.platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        });
+        let repaint = out.viewport_output.values().any(|v| v.repaint_delay.is_zero());
+        (out.shapes.into_iter().map(|c| c.shape).collect(), copied, reveal, repaint)
+    }
+
+    fn spot(shapes: &[egui::Shape], text: &str, index: usize) -> Option<Pos2> {
+        shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Text(t) if t.galley.job.text == text => Some(t.pos + t.galley.pos_from_cursor(CCursor::new(index)).center().to_vec2()),
+            egui::Shape::Vec(inner) => spot(inner, text, index),
+            _ => None,
+        })
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+
+    #[test]
+    fn multi_presses_select_words_and_lines_and_drags_extend_them_across_blocks() {
+        let ctx = egui::Context::default();
+        let (buf, mut tab) = (Document::from_text("alpha beta gamma\n\n```\nlet value = 1\nnext line\n```\n\ndelta epsilon\n", "a.md".into()), MdTab::default());
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+        preview(&ctx, &mut tab, &buf, rect, vec![]);
+        let shapes = preview(&ctx, &mut tab, &buf, rect, vec![]).0;
+        let at = |text: &str, index: usize| spot(&shapes, text, index).unwrap();
+        let code = "let value = 1\nnext line\n";
+        let mut presses = |from: Pos2, count: usize, to: Option<Pos2>| {
+            let mut reveal = preview(&ctx, &mut tab, &buf, rect, vec![egui::Event::PointerMoved(from)]).2;
+            for i in 0..count {
+                reveal |= preview(&ctx, &mut tab, &buf, rect, vec![press(from, true)]).2;
+                if i + 1 < count {
+                    reveal |= preview(&ctx, &mut tab, &buf, rect, vec![press(from, false)]).2;
+                }
+            }
+            if let Some(to) = to {
+                for step in [0.5, 1.0] {
+                    reveal |= preview(&ctx, &mut tab, &buf, rect, vec![egui::Event::PointerMoved(from + (to - from) * step)]).2;
+                }
+            }
+            reveal |= preview(&ctx, &mut tab, &buf, rect, vec![press(to.unwrap_or(from), false)]).2;
+            for _ in 0..30 {
+                preview(&ctx, &mut tab, &buf, rect, vec![]);
+            }
+            assert!(!reveal, "a plain multi-press does not jump to the source");
+            preview(&ctx, &mut tab, &buf, rect, vec![egui::Event::Copy]).1.unwrap_or_default()
+        };
+        assert_eq!(presses(at("alpha beta gamma", 8), 2, None), "beta");
+        assert_eq!(presses(at("alpha beta gamma", 8), 2, Some(at("delta epsilon", 2))), "beta gamma\nlet value = 1\nnext line\ndelta");
+        assert_eq!(presses(at("alpha beta gamma", 13), 2, Some(at("alpha beta gamma", 1))), "alpha beta gamma");
+        assert_eq!(presses(at(code, 6), 2, None), "value");
+        assert_eq!(presses(at(code, 6), 3, None), "let value = 1");
+        assert_eq!(presses(at(code, 16), 3, Some(at(code, 2))), "let value = 1\nnext line");
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let from = at("delta epsilon", 2);
+        let mut reveal = false;
+        for pressed in [true, false, true, false] {
+            let event = egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed, modifiers: ctrl };
+            reveal |= preview(&ctx, &mut tab, &buf, rect, vec![egui::Event::ModifiersChanged(ctrl), event]).2;
+        }
+        assert!(reveal, "ctrl+double-click jumps to the source");
+    }
+
+    #[test]
+    fn the_wheel_and_the_edges_scroll_a_selection_drag_and_extend_it() {
+        let source: String = (0..120).map(|n| format!("line {n}\n\n")).collect();
+        let buf = Document::from_text(&source, "a.md".into());
+        let last = |copied: Option<String>| -> usize {
+            let copied = copied.expect("the selection is copied");
+            assert!(copied.starts_with("line 0"), "{copied:?}");
+            copied.lines().last().and_then(|l| l.strip_prefix("line ")).and_then(|n| n.parse().ok()).unwrap()
+        };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 400.0));
+        let start = |ctx: &egui::Context, tab: &mut MdTab| {
+            preview(ctx, tab, &buf, rect, vec![]);
+            let from = spot(&preview(ctx, tab, &buf, rect, vec![]).0, "line 0", 0).unwrap() + vec2(1.0, 0.0);
+            preview(ctx, tab, &buf, rect, vec![egui::Event::PointerMoved(from), press(from, true)]);
+            from
+        };
+
+        let (ctx, mut tab) = (egui::Context::default(), MdTab::default());
+        let from = start(&ctx, &mut tab);
+        let to = from + vec2(300.0, 60.0);
+        preview(&ctx, &mut tab, &buf, rect, vec![egui::Event::PointerMoved(to)]);
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -150.0), phase: egui::TouchPhase::Move, modifiers: Default::default() };
+        for _ in 0..8 {
+            preview(&ctx, &mut tab, &buf, rect, vec![wheel.clone()]);
+        }
+        for _ in 0..30 {
+            preview(&ctx, &mut tab, &buf, rect, vec![]);
+        }
+        preview(&ctx, &mut tab, &buf, rect, vec![press(to, false)]);
+        let wheeled = last(preview(&ctx, &mut tab, &buf, rect, vec![egui::Event::Copy]).1);
+        assert!(wheeled > 30, "{wheeled}");
+
+        let (ctx, mut tab) = (egui::Context::default(), MdTab::default());
+        let from = start(&ctx, &mut tab);
+        let below = pos2(from.x + 300.0, rect.bottom() + 30.0);
+        preview(&ctx, &mut tab, &buf, rect, vec![egui::Event::PointerMoved(below)]);
+        let mut shown = vec![];
+        for _ in 0..60 {
+            let (shapes, _, _, repaint) = preview(&ctx, &mut tab, &buf, rect, vec![]);
+            assert!(repaint, "a drag held still below the preview keeps repainting");
+            shown.push(spot(&shapes, "line 0", 0).unwrap().y);
+        }
+        assert!(shown.windows(2).all(|w| w[1] <= w[0]) && shown[59] < from.y - 150.0, "{shown:?}");
+        preview(&ctx, &mut tab, &buf, rect, vec![press(below, false)]);
+        let edged = last(preview(&ctx, &mut tab, &buf, rect, vec![egui::Event::Copy]).1);
+        assert!(edged > 20, "{edged}");
     }
 
     #[test]

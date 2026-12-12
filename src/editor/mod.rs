@@ -3165,10 +3165,7 @@ impl Editors {
                                 s.virt = v;
                             }
                             touched = true;
-                            if !clip.contains(pos) {
-                                ui.scroll_to_rect(Rect::from_center_size(pos, vec2(2.0, 2.0)), None);
-                                ui.ctx().request_repaint();
-                            }
+                            ui::drag_scroll(ui, clip, pos);
                         }
                         if resp.double_clicked() && !on_lens {
                             let (a, b) = buf_ref.word_at(hit(&painter, pos));
@@ -5252,6 +5249,40 @@ fn xb() {}
         assert_eq!(sel(&editors), (1, 34, 0));
         presses(&mut editors, at(3.5, 1.0), 3, None);
         assert_eq!(sel(&editors), (1, 17, 34));
+    }
+
+    #[test]
+    fn the_wheel_scrolls_during_a_selection_drag_and_extends_it() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let mut editors = Editors::new();
+        editors.exec(&Command::NewFile, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![Event::Paste((0..200).map(|n| format!("line {n}\n")).collect())]);
+        editors.exec(&Command::GoTo(1, 1), &settings, &ctx);
+        for _ in 0..4 {
+            frame(&ctx, &mut editors, vec![]);
+        }
+        let font = FontId::monospace(settings.font_size);
+        let (char_w, row_h) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'm'), f.row_height(&font)));
+        let line_h = (row_h * 1.25).round();
+        let at = |col: f32, line: f32| pos2(8.0 * char_w + 6.0 + col * char_w, TAB_H + 22.0 + (line + 0.5) * line_h);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let (from, to) = (at(0.0, 1.0), at(3.0, 4.0));
+        frame(&ctx, &mut editors, vec![Event::PointerMoved(from), button(from, true)]);
+        let start = editors.groups[0].tabs[0].sels[0].anchor;
+        frame(&ctx, &mut editors, vec![Event::PointerMoved(to)]);
+        let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -150.0), phase: egui::TouchPhase::Move, modifiers: Default::default() };
+        for _ in 0..8 {
+            frame(&ctx, &mut editors, vec![wheel.clone()]);
+        }
+        for _ in 0..30 {
+            frame(&ctx, &mut editors, vec![]);
+        }
+        frame(&ctx, &mut editors, vec![button(to, false)]);
+        let (anchor, head) = editors.with_active(|buf, tab| (tab.sels[0].anchor, buf.line_of(tab.sels[0].head) - buf.line_of(start))).unwrap();
+        assert_eq!(anchor, start);
+        assert!(head > 10, "{head}");
     }
 
     #[test]
