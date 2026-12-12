@@ -414,11 +414,12 @@ pub struct MdTab {
 struct Pick {
     anchor: (usize, usize),
     head: (usize, usize),
-    unit: Option<(u8, (usize, usize), (usize, usize))>,
+    unit: Option<(u8, Spot, Spot)>,
     held: bool,
 }
 
 type Shown = (Rect, Pos2, Arc<egui::Galley>);
+type Spot = (usize, usize);
 
 fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Vec<(usize, Color32)>> {
     let rope = Rope::from_str(code);
