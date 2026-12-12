@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "halo"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "alacritty_terminal",
  "dirs",

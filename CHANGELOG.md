@@ -6,6 +6,38 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-11
+
+### Changed
+
+- Hover popups show the language server's answer as formatted Markdown:
+  signatures in the editor font with syntax colours, documentation with
+  real bold, code, lists and links, and problems first, without raw `---`
+  lines or stray markup (#67).
+- Markdown preview tabs have an eye icon in the tab strip and in Open
+  Editors, so they no longer look like the Markdown file itself (#79).
+- Interface text uses one type scale of 11, 12, 13, 15 and 18 px instead of
+  half-pixel steps in between (#76).
+
+### Fixed
+
+- New Window from the taskbar menu opens an empty window when no Halo
+  window is open, instead of the last folder (#72).
+- In the Markdown preview a double click selects a word and dragging with
+  the button still held extends the selection by words; Ctrl+double-click
+  still jumps to the source. The mouse wheel scrolls during a selection drag
+  in files and previews, and dragging past the top or bottom edge of a
+  preview scrolls it (#78).
+- Notification action buttons have an accessible name and a focus ring
+  (#73).
+- Find in Files lays out only the result rows in view, so thousands of
+  results no longer slow every frame (#74).
+- The window close button's hover red has enough contrast with its white
+  icon in every theme (#75).
+- Dim text and syntax colours are readable on hovered and selected rows in
+  the built-in themes: the Dark selection is a deeper blue and dim text and
+  comments are a little lighter (#77).
+
 ## [0.2.12] - 2026-12-09
 
 ### Added
