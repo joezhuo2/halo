@@ -25,6 +25,8 @@ pub struct Highlighter {
     pub language: String,
     checkpoints: Vec<(ParseState, HighlightState)>,
     cache: HashMap<usize, Spans>,
+    prose: HashMap<usize, Arc<Vec<Range<usize>>>>,
+    spell: bool,
     key: Option<Key>,
 }
 
@@ -74,6 +76,38 @@ fn comment_spans(text: &str, mut stack: ScopeStack, ops: &[(usize, ScopeStackOp)
                 last.2 = to;
             }
             _ => out.push((from, if mark { to } else { from }, to)),
+        }
+    };
+    let mut at = 0;
+    for (pos, op) in ops {
+        add(at, *pos, &stack);
+        let _ = stack.apply(op);
+        at = *pos;
+    }
+    add(at, text.len(), &stack);
+    out
+}
+
+fn prose_spans(text: &str, mut stack: ScopeStack, ops: &[(usize, ScopeStackOp)], markdown: bool) -> Vec<Range<usize>> {
+    static SELECTORS: OnceLock<[ScopeSelectors; 4]> = OnceLock::new();
+    let [code, code_skip, md, md_skip] = SELECTORS.get_or_init(|| {
+        let parse = |s: &str| ScopeSelectors::from_str(s).unwrap_or_default();
+        [
+            parse("comment, string"),
+            parse("constant.character.escape, constant.other.placeholder, string.regexp, meta.interpolation, meta.template.expression, source.embedded"),
+            parse("text.html.markdown"),
+            parse("markup.raw, markup.underline, meta.tag, text.html.basic, source, comment.block.html, constant.character.escape, meta.link.reference.def, meta.link.inet, punctuation"),
+        ]
+    });
+    let (keep, skip) = if markdown { (md, md_skip) } else { (code, code_skip) };
+    let mut out: Vec<Range<usize>> = vec![];
+    let mut add = |from: usize, to: usize, stack: &ScopeStack| {
+        if from >= to || keep.does_match(stack.as_slice()).is_none() || skip.does_match(stack.as_slice()).is_some() {
+            return;
+        }
+        match out.last_mut() {
+            Some(last) if last.end == from => last.end = to,
+            _ => out.push(from..to),
         }
     };
     let mut at = 0;
@@ -309,6 +343,8 @@ impl Highlighter {
             language: syntax.map_or("Plain Text", |s| s.name.as_str()).to_owned(),
             checkpoints: vec![],
             cache: HashMap::new(),
+            prose: HashMap::new(),
+            spell: false,
             key: None,
         }
     }
@@ -332,6 +368,18 @@ impl Highlighter {
     pub fn invalidate(&mut self, line: usize) {
         self.checkpoints.truncate(line / STEP + 1);
         self.cache.retain(|l, _| *l < line);
+        self.prose.retain(|l, _| *l < line);
+    }
+
+    pub fn set_spell(&mut self, on: bool) {
+        if std::mem::replace(&mut self.spell, on) != on {
+            self.cache.clear();
+            self.prose.clear();
+        }
+    }
+
+    pub fn prose(&self, line: usize) -> Option<&Arc<Vec<Range<usize>>>> {
+        self.prose.get(&line)
     }
 
     pub fn get(&self, line: usize) -> Option<&Spans> {
@@ -343,6 +391,7 @@ impl Highlighter {
         if self.key != Some(key(theme)) {
             self.checkpoints.clear();
             self.cache.clear();
+            self.prose.clear();
             self.key = Some(key(theme));
         }
         let end = lines.end.min(rope.len_lines());
@@ -366,9 +415,13 @@ impl Highlighter {
             }
             let slice = rope.line(line);
             let mut spans: Vec<(usize, Color32)> = vec![];
+            let mut prose = vec![];
             if slice.len_bytes() <= MAX_LINE {
                 let text: std::borrow::Cow<str> = slice.into();
                 let ops = parse.parse_line(&text, set).unwrap_or_default();
+                if self.spell {
+                    prose = prose_spans(&text, state.path.clone(), &ops, syntax.name == "Markdown");
+                }
                 let flags = self.key.map_or(0, |k| k.2);
                 let comments = if flags != 0 { comment_spans(&text, state.path.clone(), &ops) } else { vec![] };
                 for (style, _, range) in RangedHighlightIterator::new(&mut state, &ops, &text, &highlighter) {
@@ -385,12 +438,16 @@ impl Highlighter {
             }
             if line >= lines.start {
                 self.cache.insert(line, Arc::new(spans));
+                if self.spell {
+                    self.prose.insert(line, Arc::new(prose));
+                }
             }
             line += 1;
         }
         if self.cache.len() > 3000 {
             let (low, high) = (lines.start.saturating_sub(300), end + 300);
             self.cache.retain(|l, _| *l >= low && *l < high);
+            self.prose.retain(|l, _| *l >= low && *l < high);
         }
         true
     }
