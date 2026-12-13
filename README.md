@@ -733,6 +733,24 @@ files, keeping the old ones in `sync-backup`. A secret gist is unlisted, not
 private: anyone with its link can read it, so keep tokens out of your
 settings.
 
+**Edit Sessions** carry uncommitted work to another machine through the same
+gist. Edit Sessions: Store Working Changes (also in the Source Control "..."
+menu) saves the tracked changes against `HEAD`, staged and unstaged together
+as a binary-safe patch, plus the untracked files that are not ignored, as one
+file named after the repository's `origin` (https and ssh URLs of the same
+repository match; a folder without a remote uses its name). Each repository
+keeps one session, with its branch, commit, machine name and time. A session
+over 900 KB is refused, not split. Untracked files that are binary, over
+200 KB or flagged by the secrets check are skipped and listed in the result.
+If Settings Sync was never set up, storing creates its gist first. Edit
+Sessions: Resume Latest Changes on the other machine shows who stored the
+session and when, warns when the commit differs or the working tree is not
+clean, and names any untracked file it would overwrite. The patch is checked
+with `git apply --check` first and applied with `git apply --3way`; if it
+does not apply, nothing is changed and git's message is shown. Stored paths
+must stay inside the repository or the whole session is rejected. Nothing
+runs until you use one of the two commands.
+
 **Workspace Trust:** a folder you have not trusted opens in **Restricted
 Mode** (shown in the status bar). Halo then ignores its
 `.vscode/settings.json`, does not list or run its tasks (detected build

@@ -67,6 +67,7 @@ mod theme;
 mod theme_import;
 mod timeline;
 mod profiles;
+mod edit_session;
 mod sync;
 mod trust;
 mod titlebar;

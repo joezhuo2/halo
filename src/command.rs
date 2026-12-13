@@ -67,6 +67,8 @@ pub enum Command {
     RemoveProfile(String),
     SyncUpload,
     SyncDownload,
+    StoreEditSession,
+    ResumeEditSession,
     ManageWorkspaceTrust,
     SetFolderTrust(PathBuf, bool),
     ImportTheme,
@@ -880,7 +882,7 @@ pub fn all() -> Vec<Command> {
     let mut commands = vec![
         NewFile, NewWindow, OpenFile, OpenFolder, OpenRecent, OpenFolderInNewWindow, DuplicateWorkspace, Save, SaveAs, SaveAll, CloseEditor, CloseFolder,
         AddFolderToWorkspace, RemoveFolderFromWorkspace, SaveWorkspaceAs, OpenWorkspaceFromFile, CloseWorkspace, OpenSettings, OpenSettingsJson,
-        OpenKeybindings, CustomizeMenus, OpenSnippets, SwitchProfile, NewProfile, DeleteProfile, SyncUpload, SyncDownload, ManageWorkspaceTrust, CompareFile, CompareClipboard, CompareSaved, SelectForCompare, CompareWithSelected, CompareFolders, CompareFoldersAgain,
+        OpenKeybindings, CustomizeMenus, OpenSnippets, SwitchProfile, NewProfile, DeleteProfile, SyncUpload, SyncDownload, StoreEditSession, ResumeEditSession, ManageWorkspaceTrust, CompareFile, CompareClipboard, CompareSaved, SelectForCompare, CompareWithSelected, CompareFolders, CompareFoldersAgain,
         NewScratch, OpenScratch,
         SelectTheme, ImportTheme, BrowseThemes, SelectIconTheme, ImportIconTheme, BrowseIconThemes, CutFiles, CopyFiles, PasteFiles, CloseAllEditors, CopyActivePath, CopyActiveRelativePath, RevealActiveFile, Exit,
         Undo, Redo, UndoTree, Cut, Copy, Paste, Find, Replace, ToggleComment, RewrapComment, ToggleBlockComment, EmmetExpand, MoveLineUp, MoveLineDown,
@@ -1155,7 +1157,7 @@ impl Command {
             | CloseFolder | AddFolderToWorkspace | RemoveFolderFromWorkspace | RemoveWorkspaceFolder(_) | AddWorkspaceFolder(_) | MoveWorkspaceFolder(..)
             | SaveWorkspaceAs | OpenWorkspaceFromFile | OpenWorkspace(_) | CloseWorkspace | OpenSettings | OpenSettingsJson | OpenKeybindings | CustomizeMenus | OpenSnippets | PathChanged(..) | Exit | ImportTheme
             | SwitchProfile | SwitchProfileTo(_) | NewProfile | CreateProfile(..) | DeleteProfile | DeleteProfileNamed(_) | RemoveProfile(_)
-            | SyncUpload | SyncDownload | ManageWorkspaceTrust | SetFolderTrust(..)
+            | SyncUpload | SyncDownload | StoreEditSession | ResumeEditSession | ManageWorkspaceTrust | SetFolderTrust(..)
             | BrowseThemes | SelectTheme | ImportThemeFile(_) | SetTheme(_) | ImportIconTheme | BrowseIconThemes | SelectIconTheme
             | ImportIconThemeFile(_) | SetIconTheme(_) | CutFiles | CopyFiles | PasteFiles | CloseAllEditors | ShowTab(..) | CloseTab(..)
             | NewWindow | OpenFolderInNewWindow | DuplicateWorkspace | CopyActivePath | CopyActiveRelativePath | RevealActiveFile => "File",
@@ -1304,6 +1306,8 @@ impl Command {
             DeleteProfileNamed(_) | RemoveProfile(_) => "Delete Profile",
             SyncUpload => "Settings Sync: Upload Settings",
             SyncDownload => "Settings Sync: Download Settings",
+            StoreEditSession => "Edit Sessions: Store Working Changes",
+            ResumeEditSession => "Edit Sessions: Resume Latest Changes",
             ManageWorkspaceTrust => "Workspaces: Manage Workspace Trust",
             SetFolderTrust(..) => "Trust Folder",
             MoveLineUp => "Move Line Up",
