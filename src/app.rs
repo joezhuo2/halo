@@ -58,6 +58,7 @@ pub struct Halo {
     confirm_exit: bool,
     pub(crate) profiles: crate::profiles::Dialog,
     sync: crate::sync::Sync,
+    edit_sessions: crate::edit_session::EditSessions,
     pub(crate) trust: crate::trust::Prompt,
     pub(crate) exiting: bool,
     focused: bool,
@@ -227,6 +228,7 @@ impl Halo {
             confirm_exit: false,
             profiles: Default::default(),
             sync: Default::default(),
+            edit_sessions: Default::default(),
             trust: Default::default(),
             exiting: false,
             focused: true,
@@ -713,6 +715,10 @@ impl Halo {
                 Err(e) => ui::notify(format!("Could not delete the profile: {e}")),
             },
             SyncUpload | SyncDownload => self.sync.start(cmd == SyncDownload, ctx),
+            StoreEditSession | ResumeEditSession => match self.git.top().map(std::path::Path::to_path_buf).or_else(|| self.active_root()) {
+                Some(top) => self.edit_sessions.start(if cmd == StoreEditSession { crate::edit_session::Job::Store } else { crate::edit_session::Job::Resume }, top, ctx),
+                None => ui::notify_warning("Open a Git repository to store or resume working changes."),
+            },
             ManageWorkspaceTrust => match self.session.workspace.first() {
                 Some(folder) if crate::trust::trusted(&folder) => self.search.pick(
                     "This folder is trusted",
@@ -1232,6 +1238,7 @@ impl Halo {
         if let Some(cmd) = self.trust.ui(ctx, &self.theme) {
             self.cmds.push(cmd);
         }
+        self.edit_sessions.ui(ctx, &self.theme);
         if self.sync.poll() == Some(true) {
             self.profile_changed(ctx);
         }

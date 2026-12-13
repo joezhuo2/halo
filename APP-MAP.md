@@ -198,6 +198,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Interactive rebase dialog | Pick/squash list | `scm_rebase.rs` | `Scm::rebase_dialog` |
 | Compare picker / compare view | Branch/commit compare | `scm_compare.rs` | `Scm::compare_picker`, `Scm::compare_view` |
 | Git data/operations | Status, log, commands | `git.rs`, `git_ops.rs`, `scm_ops.rs` | `Git`, `git::command` |
+| Edit Sessions confirmation dialog | Resume prompt (machine, time, warnings) | `edit_session.rs` | `EditSessions::ui` |
 | AI commit message | Generate button logic | `commit_ai.rs` | module `commit_ai` |
 | GitHub PRs/checks | Status bar + panels | `github.rs` | `GitHub` |
 | Agent changes strip (AI side bar) | Review of agent edits | `agent_changes.rs` | `Strip`, `Review::ui`, `Review::dialog` |

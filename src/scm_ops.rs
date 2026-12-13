@@ -37,6 +37,13 @@ pub(super) fn menu(ui: &mut Ui, git: &Git, cmds: &mut Vec<Command>) {
     for op in [AmendMessage, Merge, Rebase, InteractiveRebase, CherryPick, Compare, Stash, PopStash, Tags, Remotes, Worktrees, Clone] {
         entry(ui, op, cmds);
     }
+    ui.separator();
+    for cmd in [Command::StoreEditSession, Command::ResumeEditSession] {
+        if ui.button(cmd.label().trim_start_matches("Edit Sessions: ")).clicked() {
+            cmds.push(cmd);
+            ui.close();
+        }
+    }
     if git.details().and_then(|d| d.as_ref().ok()).is_some_and(|d| d.has_parent && d.operation.is_none()) {
         entry(ui, UndoCommit, cmds);
     }

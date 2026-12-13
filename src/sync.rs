@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 const DESCRIPTION: &str = "Halo Settings Sync";
 const ACTIVE: &str = "active-profile";
+pub const SESSION_PREFIX: &str = "edit-session-";
 
 pub fn gather(base: &Path) -> BTreeMap<String, String> {
     let read = |path: &Path| std::fs::read_to_string(path).ok().filter(|t| !t.trim().is_empty());
@@ -53,7 +54,7 @@ pub fn scatter(base: &Path, files: &BTreeMap<String, String>) -> Result<usize, S
 }
 
 fn gh(base: &Path, args: &[&str], body: Option<&Value>) -> Result<String, String> {
-    let input = std::env::temp_dir().join(format!("halo-sync-{}.json", std::process::id()));
+    let input = std::env::temp_dir().join(format!("halo-sync-{}-{:?}.json", std::process::id(), std::thread::current().id()));
     let input_text = input.to_string_lossy().into_owned();
     let mut all: Vec<&str> = args.to_vec();
     if let Some(body) = body {
@@ -87,7 +88,7 @@ pub fn upload(base: &Path) -> Result<String, String> {
     match gist_id(base)? {
         Some(id) => {
             let remote = gh(base, &["api", &format!("gists/{id}"), "--jq", ".files | keys[]"], None)?;
-            for name in remote.lines().map(str::trim).filter(|n| !n.is_empty() && !local.contains_key(*n)) {
+            for name in remote.lines().map(str::trim).filter(|n| !n.is_empty() && !n.starts_with(SESSION_PREFIX) && !local.contains_key(*n)) {
                 files.insert(name.to_owned(), Value::Null);
             }
             gh(base, &["api", "--method", "PATCH", &format!("gists/{id}"), "--jq", ".id"], Some(&json!({ "files": files })))?;
@@ -106,7 +107,7 @@ pub fn download(base: &Path) -> Result<String, String> {
     let text = gh(base, &["api", &format!("gists/{id}")], None)?;
     let gist: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let mut files = BTreeMap::new();
-    for (name, file) in gist["files"].as_object().into_iter().flatten() {
+    for (name, file) in gist["files"].as_object().into_iter().flatten().filter(|(name, _)| !name.starts_with(SESSION_PREFIX)) {
         if file["truncated"].as_bool() == Some(true) {
             return Err(format!("{name} is too large to sync."));
         }
@@ -115,6 +116,29 @@ pub fn download(base: &Path) -> Result<String, String> {
     remember(base, &id);
     let written = scatter(base, &files)?;
     Ok(format!("Downloaded {written} settings files. The previous ones are in sync-backup in the settings folder."))
+}
+
+pub fn read_file(base: &Path, name: &str) -> Result<Option<String>, String> {
+    let Some(id) = gist_id(base)? else { return Ok(None) };
+    let gist: Value = serde_json::from_str(&gh(base, &["api", &format!("gists/{id}")], None)?).map_err(|e| e.to_string())?;
+    let Some(file) = gist["files"].get(name) else { return Ok(None) };
+    if file["truncated"].as_bool() == Some(true) {
+        return Err(format!("{name} is too large to read back from the gist."));
+    }
+    Ok(file["content"].as_str().map(str::to_owned))
+}
+
+pub fn write_file(base: &Path, name: &str, text: &str) -> Result<(), String> {
+    let id = match gist_id(base)? {
+        Some(id) => id,
+        None => {
+            upload(base)?;
+            gist_id(base)?.ok_or("Could not set up the Settings Sync gist.")?
+        }
+    };
+    gh(base, &["api", "--method", "PATCH", &format!("gists/{id}"), "--jq", ".id"], Some(&json!({ "files": { name: { "content": text } } })))?;
+    remember(base, &id);
+    Ok(())
 }
 
 #[derive(Default)]
