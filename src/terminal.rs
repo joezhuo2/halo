@@ -1554,12 +1554,16 @@ impl BottomPanel {
             Some((g, p)) => {
                 self.groups[g].panes[p] = terminal;
                 self.groups[g].active = p;
-                self.active = g;
+                if reveal {
+                    self.active = g;
+                }
             }
             None => {
                 let profile = ShellProfile { name: label.to_owned(), program: program.to_owned(), args: args.to_vec() };
                 self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-                self.active = self.groups.len() - 1;
+                if reveal {
+                    self.active = self.groups.len() - 1;
+                }
             }
         }
         if reveal {
