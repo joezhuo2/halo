@@ -230,6 +230,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Ports table | Listening ports | `terminal.rs` | `BottomPanel::ports_ui`, `list_ports`, `struct PortRow` |
 | Empty-state text | "Nothing here" | `terminal.rs` | `empty` |
 | Task runner | Run task into panel | `tasks.rs` | `Tasks` |
+| File watchers | Run a task when a matching file is saved (no region of its own; edited in Settings, Run and Tasks) | `watchers.rs` | `Watchers::update`; `settings_page.rs` `watchers` |
 
 ## 10. AI side bar
 

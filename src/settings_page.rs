@@ -1,7 +1,7 @@
 use crate::app::Halo;
 use crate::command::Command;
 use crate::layers::{self, Layer};
-use crate::settings::{Settings, ShellProfile, Task};
+use crate::settings::{Settings, ShellProfile, Task, Watcher};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::{
@@ -200,6 +200,7 @@ pub const SETTINGS: &[Meta] = &[
     m("terminal_images", 3, "Terminal", "Images", "Show Sixel and iTerm inline images that programs print in a terminal. Not available on Windows, whose pseudo console drops them.", Kind::Toggle),
     m("run", 4, "Run", "Commands", "The command Run File uses for each file extension. {file} is replaced by the path of the file.", Kind::Custom),
     m("tasks", 4, "Run", "Tasks", "Named commands that are listed in the Run menu.", Kind::Custom),
+    m("watchers", 4, "Run", "File Watchers", "Run a task each time a matching file is saved. The pattern is a glob matched against the path relative to the folder, and the task is the label of a task Halo lists.", Kind::Custom),
     m("database_query_timeout", 4, "Database", "Query Timeout", "Seconds a query may run before its database tool is stopped.", Kind::Int(1, 3600)),
     m("database_max_rows", 4, "Database", "Max Rows", "The most rows a query result shows. Later rows are not read.", Kind::Int(1, 1_000_000)),
     m("database_confirm_destructive", 4, "Database", "Confirm Destructive Statements", "Ask before running DROP, TRUNCATE, or DELETE and UPDATE without WHERE.", Kind::Toggle),
@@ -409,6 +410,12 @@ impl SettingsPage {
         self.open = true;
         self.tab = 2;
         self.query = "Menus and Toolbars".into();
+    }
+
+    pub fn show_watchers(&mut self) {
+        self.open = true;
+        self.tab = 4;
+        self.query = "File Watchers".into();
     }
 
     pub fn find_key(&mut self, ctx: &egui::Context) {
@@ -711,6 +718,7 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
         "terminals" => profiles(ui, theme, s),
         "run" => map_editor(ui, theme, "settings_run", &mut s.run, &mut page.new_run, "command"),
         "tasks" => tasks(ui, theme, s),
+        "watchers" => watchers(ui, theme, s),
         "grammars" => grammars(ui, s),
         "associations" => map_editor(ui, theme, "settings_associations", &mut s.associations, &mut page.new_association, "language"),
         "servers" => map_editor(ui, theme, "settings_servers", &mut s.servers, &mut page.new_server, "command"),
@@ -974,6 +982,28 @@ fn tasks(ui: &mut Ui, theme: &Theme, s: &mut Settings) {
     ui.add_space(6.0);
     if ui.button("Add Task").clicked() {
         s.tasks.push(Task { name: String::new(), command: String::new() });
+    }
+}
+
+fn watchers(ui: &mut Ui, theme: &Theme, s: &mut Settings) {
+    let mut remove = None;
+    grid(ui, "settings_watchers", 4, |ui| {
+        for (index, watcher) in s.watchers.iter_mut().enumerate() {
+            field(ui, &mut watcher.pattern, 200.0, "src/**/*.rs");
+            field(ui, &mut watcher.task, 200.0, "task label");
+            ui::checkbox(ui, theme, &mut watcher.enabled, "On");
+            if remove_button(ui, theme) {
+                remove = Some(index);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(index) = remove {
+        s.watchers.remove(index);
+    }
+    ui.add_space(6.0);
+    if ui.button("Add Watcher").clicked() {
+        s.watchers.push(Watcher { pattern: String::new(), task: String::new(), enabled: true });
     }
 }
 

@@ -749,6 +749,7 @@ struct Run {
     vars: Vars,
     execs: Vec<Exec>,
     waiters: Vec<Sender<Outcome>>,
+    quiet: bool,
     told: bool,
     error: Option<String>,
 }
@@ -765,6 +766,7 @@ pub struct Tasks {
     errors: Vec<String>,
     runs: Vec<Run>,
     last: Option<String>,
+    quiet: bool,
     problems: Vec<Problem>,
 }
 
@@ -871,6 +873,25 @@ impl Tasks {
         files.into_iter().map(|(path, mut items)| (path, { items.sort_by_key(|d| d.start); items })).collect()
     }
 
+    pub fn knows(&self, label: &str) -> bool {
+        self.def(&self.resolve_label(label, None)).is_some()
+    }
+
+    pub fn run_quiet(
+        &mut self,
+        label: &str,
+        workspace: &Workspace,
+        file: PathBuf,
+        settings: &Settings,
+        bottom: &mut BottomPanel,
+        ctx: &egui::Context,
+    ) -> Result<Receiver<Outcome>, String> {
+        self.quiet = true;
+        let rx = self.run_label(label, workspace, Some(file), settings, bottom, ctx);
+        self.quiet = false;
+        rx
+    }
+
     pub fn run_label(
         &mut self,
         label: &str,
@@ -888,9 +909,11 @@ impl Tasks {
             self.terminate(&node.label, bottom);
         }
         let (tx, rx) = channel();
-        self.last = Some(label.to_owned());
+        if !self.quiet {
+            self.last = Some(label.to_owned());
+        }
         let vars = Vars { workspace: root, file, all: workspace.clone() };
-        let mut run = Run { sched, vars, execs: vec![], waiters: vec![tx], told: false, error: None };
+        let mut run = Run { sched, vars, execs: vec![], waiters: vec![tx], quiet: self.quiet, told: false, error: None };
         self.step(&mut run, bottom, ctx);
         self.runs.push(run);
         Ok(rx)
@@ -1016,7 +1039,7 @@ impl Tasks {
         let (program, args) = launch_args(def.process, &command, &args);
         let owners: Vec<&str> = def.matchers.iter().map(|m| m.owner.as_str()).collect();
         self.problems.retain(|p| !owners.contains(&p.owner.as_str()));
-        let pane = bottom.run_task(&label, (program.as_str(), args.as_slice()), &env, Some(&cwd), def.reveal, ctx)?;
+        let pane = bottom.run_task(&label, (program.as_str(), args.as_slice()), &env, Some(&cwd), def.reveal && !run.quiet, ctx)?;
         let scans: Vec<Scan> = def.matchers.iter().map(|m| Scan::new(m.clone(), def.background)).collect();
         if def.background && !scans.iter().any(|s| s.matcher.background.is_some()) {
             run.sched.ready(node);

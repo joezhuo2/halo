@@ -16,6 +16,18 @@ pub struct Task {
     pub command: String,
 }
 
+fn enabled() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Watcher {
+    pub pattern: String,
+    pub task: String,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+
 pub const WORD_SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -55,6 +67,7 @@ pub struct Settings {
     pub menu_key_map: BTreeMap<String, String>,
     pub run: BTreeMap<String, String>,
     pub tasks: Vec<Task>,
+    pub watchers: Vec<Watcher>,
     pub lsp: bool,
     pub servers: BTreeMap<String, String>,
     pub inline_values: bool,
@@ -249,6 +262,7 @@ impl Default for Settings {
             .map(|(ext, command)| (ext.to_owned(), command.to_owned()))
             .into(),
             tasks: vec![],
+            watchers: vec![],
             lsp: true,
             servers: [
                 ("rs", "rust-analyzer"),
