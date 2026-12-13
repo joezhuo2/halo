@@ -45,6 +45,7 @@ pub struct Halo {
     pub bottom: BottomPanel,
     pub(crate) python: crate::python::Python,
     pub tasks: crate::tasks::Tasks,
+    watchers: crate::watchers::Watchers,
     pub ai: AiPanel,
     pub search: Search,
     pub find: FindPanel,
@@ -215,6 +216,7 @@ impl Halo {
             bottom: BottomPanel::new(),
             python: Default::default(),
             tasks: Default::default(),
+            watchers: Default::default(),
             ai: AiPanel::default(),
             search: Search::default(),
             find: FindPanel::default(),
@@ -546,6 +548,7 @@ impl Halo {
             NewWindow | OpenFolderInNewWindow | DuplicateWorkspace => self.window_command(&cmd),
             OpenSettings => self.page.open = true,
             CustomizeMenus => self.page.show_menus(),
+            ConfigureWatchers => self.page.show_watchers(),
             OpenSnippets => {
                 crate::editor::write_sample_snippets();
                 self.editors.open(&crate::editor::snippets_path());
@@ -1365,6 +1368,8 @@ impl Halo {
             self.git.follow(active.as_deref(), &ctx);
         }
         self.tasks.poll(&mut self.bottom, &ctx);
+        let saved = self.editors.take_saved_files();
+        self.watchers.update(&saved, &self.settings, &self.session.workspace, &mut self.tasks, &mut self.bottom, &ctx);
         if self.editors.history.changed() {
             self.timeline.reload();
         }

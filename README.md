@@ -623,6 +623,20 @@ what it searches:
 - **Tasks** from `.vscode/tasks.json`, plus npm, yarn, pnpm, bun and cargo
   tasks found in the folder. `Ctrl+Shift+B` runs the build task. Problem
   matchers send compiler errors to the Problems panel.
+- **File watchers** run a task whenever a matching file is saved in Halo
+  (Save, Save All, auto save, save after format), like JetBrains File
+  Watchers. Add them in Settings under Run and Tasks, or open them with
+  "Tasks: Configure File Watchers", or write them in `settings.json`:
+  `"watchers": [{ "pattern": "src/**/*.rs", "task": "cargo check" }]`.
+  `pattern` is a glob matched against the saved file's path relative to its
+  workspace folder, `task` is the label of a task Halo lists, and
+  `"enabled": false` pauses a watcher. The task runs in the background
+  without taking focus or opening the panel, its output goes through the
+  task's problem matcher into the Problems panel, and `${file}` is the saved
+  file. A save that arrives while the task is still running starts one more
+  run after it ends. Reloading a file from disk, hot-exit backups and files
+  the task rewrites do not trigger watchers, and watchers do nothing in a
+  folder that is not trusted. A watcher naming an unknown task says so once.
 - **Testing** view for cargo, pytest, go, Jest and Vitest: run all, run
   failed, run or debug the test at the cursor, and run with coverage.
 
@@ -702,7 +716,7 @@ halo [options] [paths...]
 | Files | Auto save |
 | Appearance | Dark or light theme, every interface and syntax color for each theme, and the commands in the menus and the editor toolbar |
 | Terminal | Default profile and the list of profiles |
-| Run and Tasks | The run command for each file extension, and named tasks |
+| Run and Tasks | The run command for each file extension, named tasks, and file watchers |
 | Languages | Grammars folder, file associations, language servers and their commands, and the installed languages |
 | Keyboard Shortcuts | Every command with its key, grouped by category |
 

@@ -73,6 +73,7 @@ mod trust;
 mod titlebar;
 mod ui;
 mod update;
+mod watchers;
 mod when;
 mod windows;
 mod workbench;

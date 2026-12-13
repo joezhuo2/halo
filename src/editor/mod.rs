@@ -1214,6 +1214,7 @@ impl Editors {
                     self.history.save(doc.buf.path.as_deref().unwrap(), bytes, doc.buf.encoding);
                 }
                 self.lsp.save(doc.buf.path.as_deref().unwrap_or(Path::new("")));
+                self.intel.saved_files.extend(doc.buf.path.clone());
                 self.groups.iter_mut().flat_map(|group| &mut group.tabs).filter(|tab| tab.doc == id).for_each(|tab| tab.preview = false);
                 true
             }

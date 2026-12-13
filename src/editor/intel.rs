@@ -551,6 +551,7 @@ pub(super) struct Intel {
     saving: Vec<Saving>,
     pub squash: Option<(u64, (usize, usize))>,
     saved: bool,
+    pub saved_files: Vec<PathBuf>,
     history: Vec<(PathBuf, usize)>,
     future: Vec<(PathBuf, usize)>,
     rects: Vec<Rect>,
@@ -586,6 +587,10 @@ impl Editors {
 
     pub fn take_saved(&mut self) -> bool {
         std::mem::take(&mut self.intel.saved)
+    }
+
+    pub fn take_saved_files(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.intel.saved_files)
     }
 
     pub fn outline(&self) -> Option<(&[Symbol], usize)> {
