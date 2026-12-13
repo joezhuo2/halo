@@ -231,6 +231,23 @@ Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If your
   file. In the editor those words and NOTE are highlighted inside comments,
   and comments that start with `!`, `?`, `*` or TODO get their own colour
   (Better Comments); `//` commented-out comments are struck through.
+- **Spell checking** (on by default, `halo.spellCheck.enabled`, also per
+  language): unknown English words get a dotted underline in Markdown and
+  plain text (not in code spans, fenced code, links, HTML tags or front
+  matter) and in the comments and strings of code files. Words are split at
+  camelCase, snake_case and kebab-case; tokens under 4 letters, ALL-CAPS
+  tokens, tokens with digits, URLs, e-mail addresses, paths and escapes such
+  as `\n` are skipped. Hover a word for suggestions, or press `Ctrl+.`
+  (Quick Fix, also in the editor context menu) to replace it, at every
+  cursor on the same word, or add it to the user dictionary. The
+  commands Toggle Spell Checking, Add Word to Dictionary and Open User
+  Dictionary are in the palette. The user dictionary is
+  `dictionary.txt` next to `settings.json`, one word per line, and is read
+  again when saved in Halo. The word list is the `en_US` Hunspell dictionary
+  from LibreOffice, expanded by `scripts/expand_hunspell.py` into
+  `assets/en_US.txt` and embedded in the binary (licence in
+  `assets/en_US-README.txt`); it works the same on every platform and needs
+  no system spell checker.
 - **Window color:** Window: Set Color... tints the title bar for the open
   folder (saved in its `.vscode/settings.json` as `peacock.color`, so
   colors set with the Peacock extension carry over).
@@ -829,6 +846,9 @@ The sun or moon at the right end of the status bar also switches the theme.
 - The tab and Explorer context menus cannot be edited yet; the title bar
   menus, the editor context menu and the editor toolbar can.
 - Elastic tabstops fall back to fixed tabs while word wrap is on.
+- Spell checking knows English (US) only, ignores capitalisation (london and
+  London both pass), and skips files over the large-file size and the Source
+  Control commit message box.
 - `.http` files have no syntax highlighting.
 - Restored terminals show their old output and start a fresh shell; the
   programs that were running in them are not kept alive.
@@ -853,6 +873,7 @@ Click an image to view it at full size.
 | Settings | `%APPDATA%\halo\settings.json` | `~/.config/halo/` | `~/Library/Application Support/halo/` |
 | Key bindings | `%APPDATA%\halo\keybindings.json` | `~/.config/halo/` | `~/Library/Application Support/halo/` |
 | Open folder, files and panels | `%APPDATA%\halo\session.json` | `~/.config/halo/` | `~/Library/Application Support/halo/` |
+| User dictionary | `%APPDATA%\halo\dictionary.txt` | `~/.config/halo/` | `~/Library/Application Support/halo/` |
 | Extra grammars | `%APPDATA%\halo\grammars\` | `~/.config/halo/grammars/` | `~/Library/Application Support/halo/grammars/` |
 
 Everything on the Settings page is stored in `settings.json`, and the button
@@ -930,7 +951,7 @@ src/
   ui.rs             shared widgets, animation helpers and the logo
 installer/          Inno Setup script, macOS Info.plist and icon
 assets/             icon, screenshots and the demo
-scripts/            the startup measurement script
+scripts/            the startup measurement script and the spell word list builder
 ```
 
 ### Performance
@@ -1057,4 +1078,6 @@ security problems through [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT.
+MIT. The spell checker's word list is derived from the `en_US` Hunspell
+dictionary (SCOWL, with its own permissive licence in
+`assets/en_US-README.txt`).

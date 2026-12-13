@@ -40,6 +40,7 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("copy_with_syntax_highlighting", "editor.copyWithSyntaxHighlighting"),
     ("hide_secrets", "halo.hideSecrets"),
     ("elastic_tabstops", "editor.elasticTabstops"),
+    ("spell_check", "halo.spellCheck.enabled"),
     ("code_lens", "editor.codeLens"),
     ("lightbulb", "editor.lightbulb.enabled"),
     ("markdown_validate", "markdown.validate.enabled"),

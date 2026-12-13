@@ -59,6 +59,7 @@ pub enum Command {
     CustomizeMenus,
     ConfigureWatchers,
     OpenSnippets,
+    OpenUserDictionary,
     SwitchProfile,
     SwitchProfileTo(String),
     NewProfile,
@@ -211,6 +212,8 @@ pub enum Command {
     ToggleMinimap,
     ToggleHideSecrets,
     ToggleElasticTabstops,
+    ToggleSpellCheck,
+    AddWordToDictionary,
     ToggleWordWrap,
     ToggleVimMode,
     ToggleTheme,
@@ -883,7 +886,7 @@ pub fn all() -> Vec<Command> {
     let mut commands = vec![
         NewFile, NewWindow, OpenFile, OpenFolder, OpenRecent, OpenFolderInNewWindow, DuplicateWorkspace, Save, SaveAs, SaveAll, CloseEditor, CloseFolder,
         AddFolderToWorkspace, RemoveFolderFromWorkspace, SaveWorkspaceAs, OpenWorkspaceFromFile, CloseWorkspace, OpenSettings, OpenSettingsJson,
-        OpenKeybindings, CustomizeMenus, ConfigureWatchers, OpenSnippets, SwitchProfile, NewProfile, DeleteProfile, SyncUpload, SyncDownload, StoreEditSession, ResumeEditSession, ManageWorkspaceTrust, CompareFile, CompareClipboard, CompareSaved, SelectForCompare, CompareWithSelected, CompareFolders, CompareFoldersAgain,
+        OpenKeybindings, CustomizeMenus, ConfigureWatchers, OpenSnippets, OpenUserDictionary, SwitchProfile, NewProfile, DeleteProfile, SyncUpload, SyncDownload, StoreEditSession, ResumeEditSession, ManageWorkspaceTrust, CompareFile, CompareClipboard, CompareSaved, SelectForCompare, CompareWithSelected, CompareFolders, CompareFoldersAgain,
         NewScratch, OpenScratch,
         SelectTheme, ImportTheme, BrowseThemes, SelectIconTheme, ImportIconTheme, BrowseIconThemes, CutFiles, CopyFiles, PasteFiles, CloseAllEditors, CopyActivePath, CopyActiveRelativePath, RevealActiveFile, Exit,
         Undo, Redo, UndoTree, Cut, Copy, Paste, Find, Replace, ToggleComment, RewrapComment, ToggleBlockComment, EmmetExpand, MoveLineUp, MoveLineDown,
@@ -899,7 +902,7 @@ pub fn all() -> Vec<Command> {
         SelectAll, AddCursorAbove, AddCursorBelow, AddCursorsToLineEnds, SelectNextOccurrence, MoveSelectionToNextFindMatch, SelectAllOccurrences, ExpandSelection, ShrinkSelection,
         CursorWordPartLeftSelect, CursorWordPartRightSelect,
         SelectToBracket, CursorUndo, ToggleColumnSelection, CursorColumnSelectLeft, CursorColumnSelectRight, CursorColumnSelectUp,
-        CursorColumnSelectDown, ShowExplorer, ShowSourceControl, ShowRunAndDebug, ShowTesting, ShowDocker, ToggleSidebar, TogglePanel, ToggleAi, SplitEditor, ToggleMinimap, ToggleHideSecrets, ToggleElasticTabstops, ToggleWordWrap, ToggleVimMode,
+        CursorColumnSelectDown, ShowExplorer, ShowSourceControl, ShowRunAndDebug, ShowTesting, ShowDocker, ToggleSidebar, TogglePanel, ToggleAi, SplitEditor, ToggleMinimap, ToggleHideSecrets, ToggleElasticTabstops, ToggleSpellCheck, AddWordToDictionary, ToggleWordWrap, ToggleVimMode,
         SplitEditorDown, SplitEditorLeft, SplitEditorUp, LayoutSingle, LayoutTwoColumns, LayoutThreeColumns, LayoutTwoRows, LayoutThreeRows,
         LayoutGrid, LayoutTwoRowsRight, LayoutTwoColumnsBottom, ToggleMaximizeGroup, ToggleEditorGroupLock, ResetGroupSizes, FocusGroupLeft, FocusGroupRight,
         FocusGroupUp, FocusGroupDown, MoveEditorLeft, MoveEditorRight, MoveEditorUp, MoveEditorDown, CloseGroup, MoveEditorToNewWindow,
@@ -1157,7 +1160,7 @@ impl Command {
         match self {
             NewFile | OpenFile | OpenFolder | OpenFolderIn(_) | OpenRecent | OpenPath(_) | Save | SaveAs | SaveAll | CloseEditor
             | CloseFolder | AddFolderToWorkspace | RemoveFolderFromWorkspace | RemoveWorkspaceFolder(_) | AddWorkspaceFolder(_) | MoveWorkspaceFolder(..)
-            | SaveWorkspaceAs | OpenWorkspaceFromFile | OpenWorkspace(_) | CloseWorkspace | OpenSettings | OpenSettingsJson | OpenKeybindings | CustomizeMenus | ConfigureWatchers | OpenSnippets | PathChanged(..) | Exit | ImportTheme
+            | SaveWorkspaceAs | OpenWorkspaceFromFile | OpenWorkspace(_) | CloseWorkspace | OpenSettings | OpenSettingsJson | OpenKeybindings | CustomizeMenus | ConfigureWatchers | OpenSnippets | OpenUserDictionary | PathChanged(..) | Exit | ImportTheme
             | SwitchProfile | SwitchProfileTo(_) | NewProfile | CreateProfile(..) | DeleteProfile | DeleteProfileNamed(_) | RemoveProfile(_)
             | SyncUpload | SyncDownload | StoreEditSession | ResumeEditSession | ManageWorkspaceTrust | SetFolderTrust(..)
             | BrowseThemes | SelectTheme | ImportThemeFile(_) | SetTheme(_) | ImportIconTheme | BrowseIconThemes | SelectIconTheme
@@ -1168,7 +1171,7 @@ impl Command {
             | Unfold | FoldAll | UnfoldAll | FoldLevel(_) | FoldRecursively | UnfoldRecursively | FoldAllBlockComments
             | PasteFromHistory | PasteText(_) | ToggleMacroRecording | PlayMacro
             | RenameSymbol | QuickFix | OrganizeImports | FixAll | FormatDocument | FormatSelection
-            | MarkStyle(_) | UnmarkStyle(_) | UnmarkAll | UnmarkAtCursor | InlineChat
+            | MarkStyle(_) | UnmarkStyle(_) | UnmarkAll | UnmarkAtCursor | AddWordToDictionary | InlineChat
             | SortLinesAscending | SortLinesDescending | RemoveDuplicateLines | ReverseLines | TransformToUppercase | TransformToLowercase
             | TransformToTitlecase | TransformToSnakecase | TransformToCamelcase | TransformToKebabcase | DeleteWordPartLeft | DeleteWordPartRight
             | MarkdownToggleBold | MarkdownToggleItalic | MarkdownToggleStrikethrough | MarkdownToggleCodeSpan | MarkdownFormatTable | MarkdownCreateToc | MarkdownUpdateToc => "Edit",
@@ -1176,7 +1179,7 @@ impl Command {
             | CursorWordPartLeftSelect | CursorWordPartRightSelect
             | ExpandSelection | ShrinkSelection | SelectToBracket | CursorUndo | ToggleColumnSelection | CursorColumnSelectLeft
             | CursorColumnSelectRight | CursorColumnSelectUp | CursorColumnSelectDown => "Selection",
-            ShowExplorer | ShowSourceControl | ShowRunAndDebug | ShowTesting | ShowDocker | Docker(_) | DockerOn(..) | ToggleSidebar | TogglePanel | ToggleAi | SplitEditor | ToggleMinimap | ToggleHideSecrets | ToggleElasticTabstops
+            ShowExplorer | ShowSourceControl | ShowRunAndDebug | ShowTesting | ShowDocker | Docker(_) | DockerOn(..) | ToggleSidebar | TogglePanel | ToggleAi | SplitEditor | ToggleMinimap | ToggleHideSecrets | ToggleElasticTabstops | ToggleSpellCheck
             | AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline
             | AiConfigureMcp | AiWriteMcpGemini | AiAddFileToChat | AiAddSelectionToChat | AiAddPathsToChat(_) | AiApplyCodeBlock | AiInsertCodeBlock | AiApplyCode(_) | AiInsertCode(_) | AiNewFile(_)
             | ToggleWordWrap | ToggleVimMode | ToggleTheme | ZoomIn | ZoomOut | ZoomReset | ShowProblems | RefreshExplorer | ToggleInlineDiff | ToggleUnchangedRegions | ToggleIgnoreTrimWhitespace | FilterExplorer | ToggleFileNesting
@@ -1301,6 +1304,7 @@ impl Command {
             ToggleBlockComment => "Toggle Block Comment",
             EmmetExpand => "Emmet: Expand Abbreviation",
             OpenSnippets => "Snippets (snippets.json)",
+            OpenUserDictionary => "Open User Dictionary",
             SwitchProfile => "Profiles: Switch Profile...",
             SwitchProfileTo(_) => "Switch Profile",
             NewProfile => "Profiles: New Profile...",
@@ -1422,6 +1426,8 @@ impl Command {
             ToggleMinimap => "Toggle Minimap",
             ToggleHideSecrets => "Toggle Hide Secrets on Screen",
             ToggleElasticTabstops => "Toggle Elastic Tabstops",
+            ToggleSpellCheck => "Toggle Spell Checking",
+            AddWordToDictionary => "Add Word to Dictionary",
             ToggleWordWrap => "Toggle Word Wrap",
             ToggleVimMode => "Toggle Vim Mode",
             ToggleTheme => "Toggle Light/Dark Theme",

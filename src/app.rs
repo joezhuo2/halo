@@ -553,6 +553,10 @@ impl Halo {
                 crate::editor::write_sample_snippets();
                 self.editors.open(&crate::editor::snippets_path());
             }
+            OpenUserDictionary => {
+                let path = crate::editor::prepare_user_dictionary();
+                self.editors.open(&path);
+            }
             OpenKeybindings => {
                 if !command::path().exists() {
                     command::write_defaults();
@@ -673,6 +677,10 @@ impl Halo {
             }
             ToggleElasticTabstops => {
                 self.settings.elastic_tabstops ^= true;
+                self.settings.save();
+            }
+            ToggleSpellCheck => {
+                self.settings.spell_check ^= true;
                 self.settings.save();
             }
             ToggleMinimap => {
@@ -1071,6 +1079,9 @@ impl Halo {
         }
         if active.as_ref().is_some_and(|p| *p == command::path()) {
             command::reload();
+        }
+        if active.as_ref().is_some_and(|p| *p == crate::editor::user_dictionary_path()) {
+            crate::editor::reload_user_dictionary();
         }
         if active.is_some_and(|p| p == crate::editor::snippets_path()) {
             crate::editor::reload_snippets();

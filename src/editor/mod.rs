@@ -45,6 +45,7 @@ mod search_editor;
 mod stream_view;
 mod table_view;
 mod snippet;
+mod spell;
 mod linked;
 mod typography;
 pub mod vim;
@@ -81,6 +82,7 @@ pub fn configure(settings: &Settings) {
 pub use buffer::{Encoding, Pattern};
 pub use snippet::{path as snippets_path, reload as reload_snippets, write_sample as write_sample_snippets};
 pub use grid::saved_active;
+pub use spell::{prepare_user_file as prepare_user_dictionary, reload as reload_user_dictionary, user_path as user_dictionary_path};
 pub use highlight::{TODO_TAGS, languages, prime, warm};
 pub(crate) use intel::list_popup;
 
@@ -118,6 +120,7 @@ struct Doc {
     depths: (u64, Vec<u32>),
     secret_lines: Option<(u64, Option<crate::secrets::Kind>, Vec<bool>)>,
     style_cache: mark_style::Cache,
+    spell: spell::Cache,
     transient_marks: Vec<mark_style::Mark>,
     virtual_secret: Option<crate::secrets::Kind>,
     search_sources: search_editor::Sources,
@@ -848,7 +851,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false) });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false) });
         id
     }
 
@@ -1303,7 +1306,7 @@ impl Editors {
                 self.bookmarks.files.clear();
                 return true;
             }
-            _ if self.grid_exec(cmd) || self.layout_exec(cmd) || self.search_exec(cmd, settings, ctx) => return true,
+            _ if self.grid_exec(cmd) || self.layout_exec(cmd) || self.search_exec(cmd, settings, ctx) || self.spell_exec(cmd, settings) => return true,
             _ if self.ai_exec(cmd, ctx) => return true,
             _ => {}
         }
@@ -2862,7 +2865,9 @@ impl Editors {
         let mut bulb_click = false;
         let (mut activated, mut touched, mut pressed_text) = (false, false, false);
         let (mut caret_at, mut hover_at, mut zone_y, mut over_word, mut lens_open) = (None, None, None, None, None);
-        let (mut over_problem, mut ctrl_span) = (None, None);
+        let (mut over_problem, mut ctrl_span, mut over_spell) = (None, None, None);
+        let spelling = settings.spell_check && !buf.large && !diffed;
+        let spell_plain = spell::plain(&hl.language, buf.path.as_deref());
         let mut toggle_fold = None;
         let folded: &[(usize, usize)] = if shown.is_some() { &diff_folds } else if diffed { &[] } else { folds };
         if has_focus {
@@ -2938,10 +2943,14 @@ impl Editors {
                         let words = shown.flat_map(|line| jump::words(&buf_ref.line_text(line)).into_iter().map(move |c| (line, c)));
                         jump_targets = words.map(|(line, c)| buf_ref.line_start(line) + c).take(jump::MAX).collect();
                     }
+                    hl.set_spell(spelling);
                     if !hl.ensure(&buf_ref.rope, first..last, theme, Duration::from_millis(8)) {
                         ui.ctx().request_repaint();
                     }
                     let hl: &Highlighter = hl;
+                    if spelling {
+                        doc.spell.ensure(buf_ref, hl, first..last, spell_plain);
+                    }
                     let elastic = (settings.elastic_tabstops && wrap_cols.is_none()).then(|| {
                         let measure = |s: &str| ui.painter().layout_job(style.apply(LayoutJob::simple_singleline(s.into(), font.clone(), theme.text))).size().x;
                         let has = |l: usize| !elastic::cells(&visible_text(buf_ref, l)).1.is_empty();
@@ -3207,6 +3216,9 @@ impl Editors {
                             let under = if inside && column > 0 && row.x(piece, column) > pos.x - text_x { p - 1 } else { p };
                             if inside && intel::problem_at(problems, intel::to_lsp(buf_ref, under)) {
                                 over_problem = Some((under, under + 1));
+                            }
+                            if inside && spelling {
+                                over_spell = doc.spell.hover(buf_ref, under);
                             }
                             if follows_link && inside {
                                 let dir = buf_ref.path.as_deref().and_then(Path::parent);
@@ -3553,6 +3565,13 @@ impl Editors {
                             let mark = Rect::from_min_size(pos2(end.x + char_w * 0.5, end.y + 3.0), vec2(char_w * 2.5, line_h - 6.0));
                             painter.rect_filled(mark, CornerRadius::same(3), ui::mix(theme.bg, theme.hover, 0.9));
                             painter.text(mark.center(), Align2::CENTER_CENTER, icons::DOTS_THREE, FontId::proportional(settings.font_size), theme.text_dim);
+                        }
+                        if spelling {
+                            for &(from, to) in doc.spell.get(line) {
+                                for (x0, x1, y) in spans(from, to) {
+                                    painter.extend(egui::Shape::dotted_line(&[pos2(x0, y + line_h - 2.0), pos2(x1, y + line_h - 2.0)], theme.spell, 3.0, 0.8));
+                                }
+                            }
                         }
                         let upto = problems.partition_point(|d| d.start.0 <= line);
                         for problem in problems[..upto].iter().filter(|d| d.end.0 >= line) {
@@ -3920,7 +3939,7 @@ impl Editors {
             let title = if impls { "Implementations" } else { "References" };
             self.intel.queued.push(Queued::Peek(doc_id, from_lsp(buf, (symbol.line, symbol.col)), title, found.clone()));
         }
-        self.track_hover(over_word.or(over_problem), g, doc_id, buf, lang, now, &ctx);
+        self.track_hover(over_spell.or(over_word).or(over_problem), over_spell, g, doc_id, buf, lang, now, &ctx);
         let debug_word = over_word.filter(|(a, _)| masked(buf, buf.line_of(*a), &tab.sels).is_none()).map(|(a, b)| buf.text_of(a, b));
         crate::debug::hover_ui(&ctx, theme, &mut self.marks, (g, doc_id), debug_word, now);
         let hover_line = self.intel.hover.as_ref().filter(|h| h.doc == doc_id).and_then(|h| masked(buf, buf.line_of(h.word.0.min(buf.len())), &tab.sels));

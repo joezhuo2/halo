@@ -142,6 +142,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Font/ligatures/letter spacing | Text shaping | `editor/typography.rs` | `FontStyle` |
 | Inlay hints, code lens rows | Extra rows/sections | `editor/intel.rs` | `lens_rows`, `row_of`, `display` |
 | Diagnostics squiggles | Wavy underline | `editor/intel.rs` | `squiggle` |
+| Spell-check dotted underline, hover and Quick Fix | Dotted underline under unknown words, "Unknown word" hover, suggestions in the code-actions list | `editor/spell.rs`, `editor/mod.rs` | `spell::Cache`, `Editors::spell_exec`, `Editors::run_spell`, `hover_block`; drawn in `Editors::view` |
 | Colour swatches + picker | Inline colour boxes, picker popup | `editor/decor.rs` | `swatches`, `paint_swatch`, `Editors::picker_ui` |
 | Bookmarks | Bookmark mark and name dialog | `editor/bookmarks.rs`, `editor/mod.rs` | `Editors::bookmark_dialog` |
 | Blame card / inline blame | Hover commit card | `blame.rs` | `Blame::card`; `Editors::blame_card` in `editor/mod.rs` |
