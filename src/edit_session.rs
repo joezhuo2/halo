@@ -54,18 +54,20 @@ impl Session {
     }
 }
 
-struct Patch(PathBuf);
+struct Patch(PathBuf, String);
 
 impl Patch {
-    fn new(text: &str) -> Result<Self, String> {
+    fn new(dir: &Path, text: &str) -> Result<Self, String> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!("halo-edit-session-{}-{}.patch", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let name = format!("halo-edit-session-{}-{}.patch", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let arg = format!("{}/{name}", crate::git::exec(dir, &["rev-parse", "--absolute-git-dir"])?.trim());
+        let path = crate::wsl::local(dir, &arg);
         std::fs::write(&path, text).map_err(|e| format!("Could not write a temporary patch: {e}"))?;
-        Ok(Self(path))
+        Ok(Self(path, arg))
     }
 
     fn arg(&self) -> String {
-        self.0.to_string_lossy().into_owned()
+        self.1.clone()
     }
 }
 
@@ -249,7 +251,7 @@ fn inspect(dir: &Path, session: &Session) -> Result<(Vec<String>, Option<bool>),
     }
     let mut mode = None;
     if !session.patch.is_empty() {
-        let patch = Patch::new(&session.patch)?;
+        let patch = Patch::new(dir, &session.patch)?;
         if let Some(path) = patch_paths(dir, session, &patch)?.iter().find(|p| !safe(p)) {
             return Err(rejected(path));
         }
@@ -311,7 +313,7 @@ pub fn apply(dir: &Path, session: &Session) -> Result<String, String> {
         }
     }
     if let Some(three_way) = mode {
-        let patch = Patch::new(&session.patch)?;
+        let patch = Patch::new(dir, &session.patch)?;
         let file = patch.arg();
         let args: &[&str] = if three_way { &["apply", "--3way", &file] } else { &["apply", &file] };
         if let Err(e) = crate::git::exec(dir, args) {
