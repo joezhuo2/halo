@@ -578,6 +578,11 @@ impl Intel {
     pub fn show_actions(&mut self, doc: u64, items: Vec<(String, Value)>) {
         self.actions = Some(Actions { doc, items, selected: 0, reveal: true });
     }
+
+    #[cfg(test)]
+    pub(super) fn action_items(&self) -> Option<&[(String, Value)]> {
+        self.actions.as_ref().map(|a| a.items.as_slice())
+    }
 }
 
 impl Editors {
@@ -1148,6 +1153,9 @@ impl Editors {
     }
 
     fn run_action(&mut self, doc: u64, action: Value) {
+        if action.get("halo.spell").is_some() {
+            return self.run_spell(doc, &action);
+        }
         let changes = lsp::workspace_edit(&action["edit"]);
         if !changes.is_empty() {
             self.apply_workspace_edit(changes);
@@ -1585,7 +1593,7 @@ impl Editors {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn track_hover(&mut self, over: Option<(usize, usize)>, g: usize, id: u64, buf: &Document, lang: &mut Lang, now: f64, ctx: &egui::Context) {
+    pub(super) fn track_hover(&mut self, over: Option<(usize, usize)>, spell: Option<(usize, usize)>, g: usize, id: u64, buf: &Document, lang: &mut Lang, now: f64, ctx: &egui::Context) {
         let on_popup = self.intel.hover_rect.is_some_and(|r| ctx.pointer_latest_pos().is_some_and(|p| r.expand(4.0).contains(p)));
         if !on_popup && ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::MouseWheel { .. }))) {
             self.intel.hover = None;
@@ -1607,9 +1615,14 @@ impl Editors {
             let dir = buf.path.as_deref().and_then(Path::parent);
             hover.image = image_hover::target(&buf.line_text(line), hover.word.0 - buf.line_start(line), dir, self.root.as_deref());
         }
-        let Some(path) = buf.path.clone() else { return };
+        let spelled = spell.filter(|range| *range == hover.word).map(|range| super::spell::hover_block(buf, range));
+        let Some(path) = buf.path.clone() else {
+            hover.blocks.extend(spelled);
+            return;
+        };
         let (start, end) = (to_lsp(buf, hover.word.0), to_lsp(buf, hover.word.1));
         hover.blocks = problem_blocks(&self.lsp, &path, start, end);
+        hover.blocks.extend(spelled);
         if !lang.attached {
             return;
         }

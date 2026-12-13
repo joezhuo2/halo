@@ -33,6 +33,7 @@ pub struct Theme {
     pub deleted: Color32,
     pub error: Color32,
     pub warning: Color32,
+    pub spell: Color32,
     pub syntax: Syntax,
     pub ansi: [Color32; 16],
     pub tokens: Tokens,
@@ -165,6 +166,7 @@ impl Theme {
             deleted: rgb(0xf0736b),
             error: rgb(0xf0736b),
             warning: rgb(0xe6c35c),
+            spell: rgb(0xc79bd6),
             syntax: Syntax {
                 comment: rgb(0xa5aab4),
                 string: rgb(0xb5d99c),
@@ -206,6 +208,7 @@ impl Theme {
             deleted: rgb(0xc0362e),
             error: rgb(0xc0362e),
             warning: rgb(0x826300),
+            spell: rgb(0x8a4fa0),
             syntax: Syntax {
                 comment: rgb(0x5d636f),
                 string: rgb(0x31702e),
@@ -245,6 +248,7 @@ impl Theme {
             deleted: rgb(0xf48771),
             error: rgb(0xf48771),
             warning: rgb(0xcca700),
+            spell: rgb(0xd7a8f0),
             syntax: Syntax {
                 comment: rgb(0x7ca668),
                 string: rgb(0xce9178),
@@ -277,6 +281,7 @@ impl Theme {
             deleted: rgb(0xad0707),
             error: rgb(0xab1e0c),
             warning: rgb(0x7d4d03),
+            spell: rgb(0x6b2a85),
             syntax: Syntax {
                 comment: rgb(0x515151),
                 string: rgb(0x0f4a85),
@@ -435,7 +440,7 @@ mod tests {
             for fg in [t.text, t.text_dim] {
                 pairs.extend(surfaces.map(|bg| (fg, bg)));
             }
-            for fg in [t.accent, t.added, t.modified, t.deleted, t.error, t.warning] {
+            for fg in [t.accent, t.added, t.modified, t.deleted, t.error, t.warning, t.spell] {
                 pairs.extend([(fg, t.bg), (fg, t.panel)]);
             }
             for fg in [s.comment, s.string, s.keyword, s.number, s.function, s.type_name, s.constant, s.punctuation] {
