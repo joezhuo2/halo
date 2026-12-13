@@ -87,6 +87,7 @@ pub struct Halo {
     jump: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
     pub(crate) startup: Option<Startup>,
     pub(crate) live: Option<crate::live_server::Server>,
+    replay: Option<crate::replay::Replay>,
 }
 
 pub(crate) struct Startup {
@@ -255,6 +256,7 @@ impl Halo {
             jump: None,
             startup: None,
             live: None,
+            replay: crate::replay::Replay::load(),
         };
         app.editors.style_marks.clone_from(&app.session.style_marks);
         app.search.recent.clone_from(&app.session.recent_commands);
@@ -1302,6 +1304,10 @@ impl eframe::App for Halo {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let line = ctx.options(|o| o.input_options.line_scroll_speed);
+        if self.startup.is_none() && let Some(replay) = &mut self.replay {
+            let run = replay.feed(ctx, raw_input);
+            self.cmds.extend(command::all().into_iter().filter(|c| run.contains(&c.id())));
+        }
         crate::ui::direct_wheel(&mut raw_input.events, line, self.settings.smooth_scrolling && !crate::a11y::reduced());
     }
 

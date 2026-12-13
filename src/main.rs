@@ -40,6 +40,7 @@ mod notifications;
 mod orb;
 mod output;
 mod python;
+mod replay;
 mod run_form;
 mod scm;
 mod scratch;
