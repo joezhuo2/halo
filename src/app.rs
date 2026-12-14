@@ -107,7 +107,9 @@ impl Halo {
     pub fn new(cc: &eframe::CreationContext<'_>, mut args: crate::cli::Args, server: Option<crate::ipc::Server>) -> Self {
         let ctx = &cc.egui_ctx;
         let session = Session::load();
-        crate::remote::clear_cache();
+        if server.is_some() {
+            crate::remote::clear_cache();
+        }
         std::thread::spawn(crate::crash::report);
         crate::trust::seed(session.recent.iter().cloned().chain(session.folder.clone()));
         let mut app = Self::build(ctx, Settings::load(), session);
