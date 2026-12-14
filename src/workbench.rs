@@ -17,6 +17,7 @@ pub enum View {
     Outline,
     Timeline,
     Docker,
+    Remote,
     Ai,
     Problems,
     Output,
@@ -58,8 +59,8 @@ pub enum Activity {
 
 use View::*;
 
-pub const ALL: [View; 16] = [Explorer, Search, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Ai, Problems, Output, DebugConsole, Terminal, Ports, TestResults];
-pub const MOVABLE: [View; 14] = [Explorer, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Ai, Problems, Output, DebugConsole, TestResults, Terminal];
+pub const ALL: [View; 17] = [Explorer, Search, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Remote, Ai, Problems, Output, DebugConsole, Terminal, Ports, TestResults];
+pub const MOVABLE: [View; 15] = [Explorer, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Remote, Ai, Problems, Output, DebugConsole, TestResults, Terminal];
 pub const PLACES: [Place; 3] = [Place::Primary, Place::Secondary, Place::Panel];
 pub const ACTIVITY: f32 = 46.0;
 pub const STRIP: f32 = 34.0;
@@ -81,6 +82,7 @@ impl View {
             Outline => "Outline",
             Timeline => "Timeline",
             Docker => "Docker",
+            Remote => "Remote",
             Ai => "AI",
             Problems => "Problems",
             Output => "Output",
@@ -102,6 +104,7 @@ impl View {
             Outline => icons::LIST_BULLETS,
             Timeline => icons::CLOCK_COUNTER_CLOCKWISE,
             Docker => icons::SHIPPING_CONTAINER,
+            Remote => icons::HARD_DRIVES,
             Ai => icons::ROBOT,
             Problems => icons::WARNING,
             Output => icons::TEXT_ALIGN_LEFT,
@@ -798,12 +801,14 @@ impl Halo {
                 Outline => self.outline_view(ui),
                 Timeline => self.timeline.ui(ui, &self.theme, active.as_deref(), &mut self.session.timeline, &mut self.cmds),
                 Docker => self.docker_view(ui),
+                Remote => self.remote_view(ui),
                 Ai => self.ai.ui(ui, &self.theme, &mut self.settings, cwd.as_deref(), &mut self.session.agent_changes, &mut self.cmds),
                 _ if self.startup.is_some() && view.tab() == Some(PanelTab::Terminal) => {
                     ui.add_space(8.0);
                     ui::skeleton(ui, &self.theme, 3);
                 }
                 _ => {
+                    let rect = if view == Ports { self.remote_ports(ui, rect) } else { rect };
                     let files = self.tasks.files();
                     let tab = view.tab().unwrap_or(PanelTab::Ports);
                     let active = self.editors.active_path();
@@ -1237,7 +1242,7 @@ mod tests {
     fn views_move_reset_and_round_trip() {
         let mut w = Workbench::default();
         assert_eq!(w.views(Place::Secondary), [Ai]);
-        assert_eq!(w.tops(Place::Primary), [Explorer, Search, SourceControl, RunAndDebug, Testing, Database, Docker]);
+        assert_eq!(w.tops(Place::Primary), [Explorer, Search, SourceControl, RunAndDebug, Testing, Database, Docker, Remote]);
         assert_eq!(w.shown(Place::Panel), Some(Terminal));
         assert_eq!(w.tops(Place::Panel), [Problems, Output, DebugConsole, Terminal, Ports, TestResults]);
         assert!(!w.move_view(Search, Place::Panel) && !w.move_view(Ports, Place::Primary) && !w.move_view(Ai, Place::Secondary));
@@ -1246,7 +1251,7 @@ mod tests {
         assert_eq!(w.activate(Terminal), Place::Primary);
         assert_eq!(w.shown(Place::Primary), Some(Terminal));
         assert!(w.move_view(Explorer, Place::Panel));
-        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Database, Timeline, Docker, Terminal]);
+        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Database, Timeline, Docker, Remote, Terminal]);
         assert_eq!(w.activate(Timeline), Place::Primary);
         assert_eq!(w.shown(Place::Primary), Some(Timeline));
         assert!(w.move_view(Explorer, Place::Primary));
@@ -1260,7 +1265,7 @@ mod tests {
         let back: Workbench = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
         assert_eq!(back, w);
         assert!(w.detach(Explorer) && w.detach(Terminal) && !w.detach(Terminal));
-        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker]);
+        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Remote]);
         assert!(!w.tops(Place::Panel).contains(&Terminal) && w.shown(Place::Panel) != Some(Terminal));
         w.detached[0].1 = Some([10.0, 20.0, 300.0, 400.0]);
         let back: Workbench = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
