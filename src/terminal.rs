@@ -9,7 +9,7 @@ use crate::terminal_restore::{Place, Saved};
 use crate::terminal_suggest::{Item, Kind};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
+use alacritty_terminal::event::{Event as TermEvent, EventListener, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
@@ -17,7 +17,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::tty;
+use alacritty_terminal::tty::{self, EventedPty};
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FontId, Id, Key, Layout, Modifiers, Pos2, Rect,
@@ -104,9 +104,9 @@ fn free_port(port: u16) {
     });
 }
 
-struct Size {
-    cols: usize,
-    rows: usize,
+pub struct Size {
+    pub cols: usize,
+    pub rows: usize,
 }
 
 impl Dimensions for Size {
@@ -339,6 +339,31 @@ pub struct Terminal {
     force_suggest: bool,
     fixes: (i64, Vec<(String, Fix)>),
     pub hit: Option<(egui::Response, egui::Vec2)>,
+    host: Option<crate::termhost::Hosted>,
+}
+
+enum Backend<'a> {
+    Local,
+    Start(&'a Path, usize),
+    Attach(crate::termhost::Remote, crate::termhost::Hosted),
+}
+
+const START: WindowSize = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
+
+static TOLD: AtomicBool = AtomicBool::new(false);
+
+fn run<P: EventedPty + OnResize + Send + 'static>(
+    pty: P,
+    term: &Arc<FairMutex<Term<Proxy>>>,
+    proxy: Proxy,
+    integration: Arc<Mutex<Integration>>,
+    ctx: egui::Context,
+    drain: bool,
+) -> std::io::Result<EventLoopSender> {
+    let event_loop = EventLoop::new(term.clone(), proxy, Tap::new(pty, term.clone(), integration, ctx), drain, false)?;
+    let sender = event_loop.channel();
+    event_loop.spawn();
+    Ok(sender)
 }
 
 impl Drop for Terminal {
@@ -350,21 +375,21 @@ impl Drop for Terminal {
 impl Terminal {
     #[cfg(test)]
     pub fn spawn(id: u64, name: &str, program: &str, args: &[String], cwd: Option<&Path>, ctx: egui::Context) -> std::io::Result<Self> {
-        Self::start(id, name, program, args, &HashMap::new(), cwd, None, "", ctx)
+        Self::start(id, name, program, args, &HashMap::new(), cwd, None, "", Backend::Local, ctx)
     }
 
     pub fn spawn_with(id: u64, name: &str, program: &str, args: &[String], cwd: Option<&Path>, env: &[(String, String)], ctx: egui::Context) -> std::io::Result<Self> {
-        Self::start(id, name, program, args, &env.iter().cloned().collect(), cwd, None, "", ctx)
+        Self::start(id, name, program, args, &env.iter().cloned().collect(), cwd, None, "", Backend::Local, ctx)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn spawn_shell(id: u64, profile: &ShellProfile, cwd: Option<&Path>, integrate: bool, prelude: &str, extra: &[(String, String)], ctx: egui::Context) -> std::io::Result<Self> {
+    fn spawn_shell(id: u64, profile: &ShellProfile, cwd: Option<&Path>, integrate: bool, prelude: &str, extra: &[(String, String)], link: Backend, ctx: egui::Context) -> std::io::Result<Self> {
         let (args, env) = match integrate {
             true => crate::shell_integration::prepare(&profile.program, &profile.args),
             false => (profile.args.clone(), vec![]),
         };
         let env = extra.iter().cloned().chain(env).collect();
-        let mut terminal = Self::start(id, &profile.name, &profile.program, &args, &env, cwd, None, prelude, ctx)?;
+        let mut terminal = Self::start(id, &profile.name, &profile.program, &args, &env, cwd, None, prelude, link, ctx)?;
         terminal.profile = Some(profile.clone());
         Ok(terminal)
     }
@@ -379,6 +404,7 @@ impl Terminal {
         cwd: Option<&Path>,
         task: Option<&str>,
         prelude: &str,
+        link: Backend,
         ctx: egui::Context,
     ) -> std::io::Result<Self> {
         let mut options = tty::Options {
@@ -389,18 +415,12 @@ impl Terminal {
         };
         options.env.insert("TERM".to_owned(), "xterm-256color".to_owned());
         options.env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
-        let window = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
-        let pty = tty::new(&options, window, id)?;
-        #[cfg(windows)]
-        let pid = pty.child_watcher().pid().map(|p| p.get());
-        #[cfg(not(windows))]
-        let pid = Some(pty.child().id());
         let shared = Arc::new(Shared {
             exited: AtomicBool::new(false),
             title: Mutex::new(None),
             sender: Mutex::new(None),
             code: Mutex::new(None),
-            window: Mutex::new(window),
+            window: Mutex::new(START),
         });
         let proxy = Proxy { ctx: ctx.clone(), shared: shared.clone() };
         let config = Config { scrolling_history: look().scrollback, ..Default::default() };
@@ -408,11 +428,30 @@ impl Terminal {
         crate::terminal_restore::print(&mut term.lock(), prelude);
         let integration = Arc::new(Mutex::new(Integration::default()));
         crate::terminal_suggest::warm();
-        let tap =Tap::new(pty, term.clone(), integration.clone(), ctx);
-        let event_loop = EventLoop::new(term.clone(), proxy, tap, task.is_some(), false)?;
-        let sender = event_loop.channel();
+        let link = match link {
+            Backend::Start(dir, lines) => match crate::termhost::start(dir, program, args, &options.env, options.working_directory.as_deref(), START, lines) {
+                Ok((remote, hosted)) => Backend::Attach(remote, hosted),
+                Err(error) => {
+                    if !TOLD.swap(true, Ordering::Relaxed) {
+                        ui::notify(format!("Keep Alive could not start a background host, so this terminal runs inside Halo and ends with it: {error}"));
+                    }
+                    Backend::Local
+                }
+            },
+            link => link,
+        };
+        let (sender, pid, host) = match link {
+            Backend::Attach(remote, hosted) => (run(remote, &term, proxy, integration.clone(), ctx, false)?, None, Some(hosted)),
+            _ => {
+                let pty = tty::new(&options, START, id)?;
+                #[cfg(windows)]
+                let pid = pty.child_watcher().pid().map(|p| p.get());
+                #[cfg(not(windows))]
+                let pid = Some(pty.child().id());
+                (run(pty, &term, proxy, integration.clone(), ctx, task.is_some())?, pid, None)
+            }
+        };
         *shared.sender.lock().unwrap() = Some(sender.clone());
-        event_loop.spawn();
         Ok(Self {
             term,
             sender,
@@ -443,7 +482,14 @@ impl Terminal {
             force_suggest: false,
             fixes: (i64::MIN, vec![]),
             hit: None,
+            host,
         })
+    }
+
+    pub fn kill(&self) {
+        if let Some(host) = &self.host {
+            host.kill();
+        }
     }
 
     pub fn is_alive(&self) -> bool {
@@ -666,7 +712,8 @@ impl Terminal {
         }
         let text = crate::terminal_restore::serialize(&mut self.term.lock(), limit);
         let title = self.shared.title.lock().unwrap().clone().unwrap_or_default();
-        Some(Saved { profile: self.profile.clone(), cwd: self.cwd(), label: self.label.clone(), title, color: self.color, recent: self.recent(), text, ..Default::default() })
+        let host = self.host.as_ref().map(|h| h.id.clone());
+        Some(Saved { profile: self.profile.clone(), cwd: self.cwd(), label: self.label.clone(), title, color: self.color, recent: self.recent(), text, host, ..Default::default() })
     }
 
     pub fn scroll_to_command(&self, forward: bool) {
@@ -1395,6 +1442,8 @@ pub struct BottomPanel {
     renaming: Option<(u64, String, bool)>,
     problems: ProblemFilter,
     pub env: Vec<(String, String)>,
+    pub hosts: Option<PathBuf>,
+    keep_alive: Option<usize>,
 }
 
 #[derive(Default)]
@@ -1440,11 +1489,25 @@ impl BottomPanel {
             renaming: None,
             problems: ProblemFilter::default(),
             env: vec![],
+            hosts: None,
+            keep_alive: None,
         }
     }
 
     pub fn has_focus(&self) -> bool {
         self.focused
+    }
+
+    fn configure(&mut self, settings: &Settings) {
+        self.integrate = settings.shell_integration;
+        self.keep_alive = crate::terminal_restore::keep_alive(settings);
+    }
+
+    fn link(&self) -> Backend<'_> {
+        match (self.hosts.as_deref(), self.keep_alive) {
+            (Some(dir), Some(lines)) => Backend::Start(dir, lines),
+            _ => Backend::Local,
+        }
     }
 
     pub fn blur(&mut self) {
@@ -1473,7 +1536,7 @@ impl BottomPanel {
     fn spawn(&mut self, profile: &ShellProfile, cwd: Option<&Path>, ctx: &egui::Context) -> Option<Terminal> {
         let id = self.next_id;
         self.next_id += 1;
-        match Terminal::spawn_shell(id, profile, cwd, self.integrate, "", &self.env, ctx.clone()) {
+        match Terminal::spawn_shell(id, profile, cwd, self.integrate, "", &self.env, self.link(), ctx.clone()) {
             Ok(terminal) => {
                 self.error = None;
                 Some(terminal)
@@ -1516,7 +1579,7 @@ impl BottomPanel {
             let pane = |g: &Group| g.panes.iter().position(|p| Some(p.id) == id && p.is_alive());
             groups.iter().enumerate().find_map(|(index, g)| Some((index, pane(g)?)))
         };
-        self.integrate = settings.shell_integration;
+        self.configure(settings);
         if find(&self.groups, self.run_id).is_none() {
             self.run_id = Some(self.next_id);
             self.new_group(default_profile(settings, cwd).as_ref(), cwd, ctx);
@@ -1547,7 +1610,7 @@ impl BottomPanel {
         let id = self.next_id;
         self.next_id += 1;
         let env: HashMap<String, String> = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        let terminal = Terminal::start(id, label, program, args, &env, cwd, Some(label), "", ctx.clone())
+        let terminal = Terminal::start(id, label, program, args, &env, cwd, Some(label), "", Backend::Local, ctx.clone())
             .map_err(|e| format!("Could not start task {label} ({program}): {e}"))?;
         self.started = true;
         match self.task_position(|p| p.task.as_deref() == Some(label)) {
@@ -1637,7 +1700,7 @@ impl BottomPanel {
         if let Some(group) = self.groups.get_mut(self.active)
             && group.active < group.panes.len()
         {
-            group.panes.remove(group.active);
+            group.panes.remove(group.active).kill();
             group.active = group.active.saturating_sub(1);
             if let Some(pane) = group.panes.get_mut(group.active) {
                 pane.focus();
@@ -1670,7 +1733,7 @@ impl BottomPanel {
     }
 
     pub fn create(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) -> Result<Terminal, String> {
-        self.integrate = settings.shell_integration;
+        self.configure(settings);
         let profile = default_profile(settings, cwd).ok_or("No terminal profile is configured in settings.json.")?;
         self.spawn(&profile, cwd, ctx).ok_or_else(|| self.error.take().unwrap_or_default())
     }
@@ -1699,8 +1762,12 @@ impl BottomPanel {
         };
         let id = self.next_id;
         self.next_id += 1;
-        let prelude = format!("{}\x1b[0;2m{note}\x1b[0m\r\n", saved.text);
-        let mut terminal = match Terminal::spawn_shell(id, &profile, cwd.as_deref(), self.integrate, &prelude, &self.env, ctx.clone()) {
+        let hosted = saved.host.as_deref().zip(self.hosts.as_deref()).filter(|_| self.keep_alive.is_some());
+        let (prelude, link) = match hosted.and_then(|(host, dir)| crate::termhost::attach(dir, host, START).ok()) {
+            Some((remote, hosted)) => (format!("\x1b[0;2m{} (the shell kept running)\x1b[0m\r\n", crate::terminal_restore::MARKER), Backend::Attach(remote, hosted)),
+            None => (format!("{}\x1b[0;2m{note}\x1b[0m\r\n", saved.text), self.link()),
+        };
+        let mut terminal = match Terminal::spawn_shell(id, &profile, cwd.as_deref(), self.integrate, &prelude, &self.env, link, ctx.clone()) {
             Ok(terminal) => terminal,
             Err(error) => {
                 self.error = Some(format!("Could not restore {} ({}): {error}", profile.name, profile.program));
@@ -1714,7 +1781,7 @@ impl BottomPanel {
     }
 
     pub fn revive(&mut self, all: &[Saved], settings: &Settings, root: Option<&Path>, ctx: &egui::Context) -> Vec<(Place, bool, Terminal)> {
-        self.integrate = settings.shell_integration;
+        self.configure(settings);
         let (mut elsewhere, mut last) = (vec![], None);
         for saved in all {
             let Some(terminal) = self.revive_one(saved, settings, root, ctx) else { continue };
@@ -1739,7 +1806,7 @@ impl BottomPanel {
     }
 
     pub fn exec(&mut self, cmd: &Command, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) -> bool {
-        self.integrate = settings.shell_integration;
+        self.configure(settings);
         match cmd {
             Command::ScrollToPrevMark | Command::ScrollToNextMark | Command::CopyLastCommandOutput | Command::RunCommandLine(_) | Command::SetTerminalColor(_) | Command::ClearRestoredHistory => {
                 let Some(pane) = self.active_pane() else { return false };
@@ -1851,7 +1918,7 @@ impl BottomPanel {
         active: Option<&Path>,
         cmds: &mut Vec<Command>,
     ) {
-        self.integrate = settings.shell_integration;
+        self.configure(settings);
         self.prune();
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -1988,7 +2055,7 @@ impl BottomPanel {
                 });
             });
             if let Some((index, at)) = kill {
-                self.groups[index].panes.remove(at);
+                self.groups[index].panes.remove(at).kill();
                 self.prune();
             }
         }
@@ -2484,6 +2551,93 @@ mod tests {
         assert!(!text.contains("halo-one") && !text.contains(crate::terminal_restore::MARKER), "{text}");
         assert!(panel.recent().is_empty());
         drop((panel, editors));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_kept_alive_shell_survives_a_detach_and_follows_resizes() {
+        let hosts = crate::termhost::tests::Hosts::new("terminal");
+        let ctx = egui::Context::default();
+        let first = Terminal::start(1, "test", "cmd.exe", &[], &HashMap::new(), None, None, "", Backend::Start(&hosts.dir, 1000), ctx.clone()).unwrap();
+        let id = first.host.as_ref().unwrap().id.clone();
+        let pid = hosts.pid(&id);
+        first.write("set HALO_KEEP=kept\r");
+        first.write("echo halo-before\r");
+        assert!(wait_for(|| first.text().matches("halo-before").count() >= 2), "{}", first.text());
+        drop(first);
+        let started = std::time::Instant::now();
+        let (remote, hosted) = loop {
+            match crate::termhost::attach(&hosts.dir, &id, START) {
+                Ok(found) => break found,
+                Err(error) => {
+                    assert!(started.elapsed().as_secs() < 20, "{error}");
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        };
+        let second = Terminal::start(2, "test", "cmd.exe", &[], &HashMap::new(), None, None, "", Backend::Attach(remote, hosted), ctx).unwrap();
+        assert!(wait_for(|| second.text().contains("halo-before")), "{}", second.text());
+        second.write("echo %HALO_KEEP%-again\r");
+        assert!(wait_for(|| second.text().contains("kept-again")), "{}", second.text());
+        second.term.lock().resize(Size { cols: 100, rows: 30 });
+        let _ = second.sender.send(Msg::Resize(WindowSize { num_lines: 30, num_cols: 100, cell_width: 8, cell_height: 16 }));
+        second.write("mode con\r");
+        let wide = |t: &Terminal| t.text().lines().any(|l| l.contains("Columns:") && l.trim_end().ends_with("100"));
+        assert!(wait_for(|| wide(&second)), "{}", second.text());
+        second.write("exit 3\r");
+        assert!(wait_for(|| !second.is_alive()));
+        assert_eq!(second.exit_code(), Some(3));
+        assert!(hosts.gone(&id, pid));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn kept_alive_terminals_come_back_after_a_restart_end_when_killed_and_fall_back_without_a_host() {
+        let ctx = egui::Context::default();
+        let settings = Settings {
+            terminals: vec![ShellProfile { name: "test".into(), program: "cmd.exe".into(), args: vec![] }],
+            default_terminal: "test".into(),
+            terminal_keep_alive: true,
+            ..Settings::default()
+        };
+        let base = std::env::temp_dir().join(format!("halo-keep-restore-{}", std::process::id()));
+        let folder = std::env::temp_dir();
+        let dir = crate::terminal_restore::folder_dir(&base, Some(&folder));
+        let hosts = crate::termhost::tests::Hosts::at(dir.join("hosts"));
+        let (mut panel, mut editors) = (BottomPanel::new(), crate::editor::Editors::new());
+        crate::terminal_restore::restore_in(&base, &mut panel, &mut editors, &settings, Some(&folder), &ctx);
+        panel.exec(&Command::NewTerminal, &settings, Some(&folder), &ctx);
+        let id = panel.groups[0].panes[0].host.as_ref().map(|h| h.id.clone()).expect("the new terminal runs in a host");
+        let pid = hosts.pid(&id);
+        panel.groups[0].panes[0].write("echo halo-kept\r");
+        assert!(wait_for(|| panel.groups[0].panes[0].text().matches("halo-kept").count() >= 2));
+        crate::terminal_restore::save_in(&base, &panel, &editors, &settings, Some(&folder));
+        drop((panel, editors));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let (mut panel, mut editors) = (BottomPanel::new(), crate::editor::Editors::new());
+        crate::terminal_restore::restore_in(&base, &mut panel, &mut editors, &settings, Some(&folder), &ctx);
+        let pane = &panel.groups[0].panes[0];
+        assert_eq!(pane.host.as_ref().map(|h| h.id.as_str()), Some(id.as_str()));
+        assert!(wait_for(|| pane.text().contains("halo-kept") && pane.text().contains("the shell kept running")), "{}", pane.text());
+        panel.exec(&Command::KillTerminal, &settings, None, &ctx);
+        assert!(panel.groups.is_empty() && hosts.gone(&id, pid));
+
+        let blocked = base.join("file");
+        std::fs::write(&blocked, "").unwrap();
+        let local = Terminal::start(3, "test", "cmd.exe", &[], &HashMap::new(), None, None, "", Backend::Start(&blocked, 1000), ctx.clone()).unwrap();
+        local.write("echo halo-local\r");
+        assert!(local.host.is_none() && wait_for(|| local.text().matches("halo-local").count() >= 2));
+        let saved = Saved { profile: settings.terminals.first().cloned(), text: "halo-old\r\n".into(), host: Some("00ff".into()), ..Default::default() };
+        crate::terminal_restore::write_all(&dir, &[saved]);
+        let (mut panel, mut editors) = (BottomPanel::new(), crate::editor::Editors::new());
+        crate::terminal_restore::restore_in(&base, &mut panel, &mut editors, &settings, Some(&folder), &ctx);
+        let pane = &panel.groups[0].panes[0];
+        assert!(pane.text().contains("halo-old") && pane.text().contains(crate::terminal_restore::MARKER) && pane.host.is_some());
+        let fresh = pane.host.as_ref().map(|h| h.id.clone()).unwrap();
+        hosts.pid(&fresh);
+        drop((panel, editors, local));
         let _ = std::fs::remove_dir_all(base);
     }
 

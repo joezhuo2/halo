@@ -41,6 +41,7 @@ pub struct Saved {
     pub color: Option<usize>,
     pub recent: Vec<String>,
     pub text: String,
+    pub host: Option<String>,
 }
 
 static ARMED: AtomicBool = AtomicBool::new(false);
@@ -114,13 +115,22 @@ pub fn clean(base: &Path, age: Duration) {
     }
 }
 
+pub fn keep_alive(settings: &Settings) -> Option<usize> {
+    (settings.terminal_keep_alive && settings.terminal_persistent_sessions).then_some(settings.terminal_persistent_scrollback)
+}
+
 pub fn restore_in(base: &Path, panel: &mut BottomPanel, editors: &mut Editors, settings: &Settings, folder: Option<&Path>, ctx: &egui::Context) {
     ARMED.store(true, Ordering::Relaxed);
     clean(base, Duration::from_secs(30 * 86400));
+    let dir = folder_dir(base, folder);
+    let saved = if settings.terminal_persistent_sessions { read_all(&dir) } else { vec![] };
+    let kept: Vec<&str> = saved.iter().filter(|_| keep_alive(settings).is_some()).filter_map(|s| s.host.as_deref()).collect();
+    crate::termhost::reap(&dir.join("hosts"), &kept);
+    panel.hosts = Some(dir.join("hosts"));
     if !settings.terminal_persistent_sessions {
         return;
     }
-    for (place, active, terminal) in panel.revive(&read_all(&folder_dir(base, folder)), settings, folder, ctx) {
+    for (place, active, terminal) in panel.revive(&saved, settings, folder, ctx) {
         if let Place::Editor(g, t) = place {
             editors.insert_terminal((g, t), active, terminal);
         }

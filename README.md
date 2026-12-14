@@ -527,6 +527,19 @@ Each of these can be switched off under **Settings > Text Editor**.
 - Rename a terminal, give it a colour, or move it into the editor area.
 - Terminals come back after a restart in the same places, with their name,
   folder and the last 1000 lines of history.
+- **Keep Alive** (setting `terminal_keep_alive`, off by default, needs
+  Persistent Sessions) runs each new terminal in a small background process,
+  so closing the window, quitting or switching folders leaves its program
+  running. When the folder opens again Halo reconnects: the program, its
+  screen and its scrollback (up to the Persistent Session Scrollback limit)
+  are still there, and the marker line says the shell kept running. A reboot
+  or signing out still ends them. Killing the terminal (the trash button,
+  Kill Terminal or closing its tab) ends the background process too. One
+  that no window has reconnected to for 7 days ends once its shell is idle at
+  a prompt (shells without shell integration count as idle), and one whose
+  saved terminal record was deleted ends within 10 minutes. If the
+  background process cannot start, the terminal runs inside Halo as before
+  and Halo says so once. AI panel and task terminals are not kept alive.
 - **Ports** lists listening ports with their process. **Output**
   (`Ctrl+Shift+U`) has a channel each for Git, language servers, debugging,
   tasks and Halo itself.
@@ -875,8 +888,9 @@ The sun or moon at the right end of the status bar also switches the theme.
   built-in grammars, and structural search reads files from disk, so
   unsaved edits in other files are not searched. The editor's own find bar
   has no structural mode.
-- Restored terminals show their old output and start a fresh shell; the
-  programs that were running in them are not kept alive.
+- Restored terminals show their old output and start a fresh shell unless
+  Keep Alive is on. Keep Alive is tested on Windows only; on Linux and macOS
+  it is untested.
 - Terminal images do not appear on Windows: the Windows pseudo console drops
   Sixel and iTerm image sequences before they reach Halo.
 - High contrast and reduced motion follow the operating system on Windows
