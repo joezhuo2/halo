@@ -883,6 +883,9 @@ fn defaults() -> Vec<Binding> {
         b.when = format!("editorTextFocus && editorLangId == markdown{}", if b.command == MarkdownToggleStrikethrough { "" } else { " && config.halo.markdown.formatKeys" });
         b.cond = crate::when::parse(&b.when).ok().map(Arc::new);
     }
+    if cfg!(target_os = "macos") {
+        list.retain(|b| !matches!(b.command, SelectParentNode | SelectFirstChildNode | SelectNextSiblingNode | SelectPrevSiblingNode));
+    }
     list
 }
 
