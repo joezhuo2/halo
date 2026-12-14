@@ -1,5 +1,5 @@
 use crate::command::Command;
-use crate::editor::{Editors, Pattern};
+use crate::editor::{Editors, Grammar, Pattern, Structural};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::text::{LayoutJob, TextFormat};
@@ -33,6 +33,7 @@ pub(crate) struct Query {
     pub(crate) case: bool,
     pub(crate) word: bool,
     pub(crate) regex: bool,
+    pub(crate) structural: bool,
     pub(crate) include: String,
     pub(crate) exclude: String,
 }
@@ -47,7 +48,7 @@ pub struct FindPanel {
     searched: Query,
     results: Vec<FileHits>,
     note: String,
-    rx: Option<Receiver<Vec<FileHits>>>,
+    rx: Option<Receiver<(Vec<FileHits>, Vec<String>)>>,
     confirm: Option<Option<usize>>,
     focused: Option<u64>,
     go: bool,
@@ -81,11 +82,11 @@ fn listed(globs: &[Regex], path: &str) -> bool {
     globs.iter().any(|glob| glob.is_match(path).unwrap_or(false))
 }
 
-fn scan(text: &str, pattern: &Pattern, limit: usize, kind: Option<crate::secrets::Kind>) -> Vec<Hit> {
+fn scan(text: &str, found: Vec<(usize, usize)>, limit: usize, kind: Option<crate::secrets::Kind>) -> Vec<Hit> {
     let (mut line, mut line_start, mut seen) = (1, 0, 0);
     let mut hits = vec![];
     let (mut context_at, mut inside) = (0, false);
-    for (from, to) in pattern.find(text).into_iter().take(limit) {
+    for (from, to) in found.into_iter().take(limit) {
         for (at, _) in text[seen..from].match_indices('\n') {
             line += 1;
             line_start = seen + at + 1;
@@ -118,19 +119,24 @@ fn scan(text: &str, pattern: &Pattern, limit: usize, kind: Option<crate::secrets
 }
 
 // shortcut: files are read from disk, so unsaved edits are not searched, upgrade to reading open buffers if that matters
-fn search(roots: &[(PathBuf, String)], query: &Query) -> Vec<FileHits> {
+fn search(roots: &[(PathBuf, String)], query: &Query) -> (Vec<FileHits>, Vec<String>) {
     let mut out = vec![];
-    each_file(roots, query, |path, _, hits| out.push(FileHits { path, hits, open: true }));
-    out
+    let errors = each_file(roots, query, |path, _, hits| out.push(FileHits { path, hits, open: true }));
+    (out, errors)
 }
 
-pub(crate) fn each_file(roots: &[(PathBuf, String)], query: &Query, mut found: impl FnMut(String, &str, Vec<Hit>)) {
-    let Ok(pattern) = Pattern::new(&query.text, query.case, query.word, query.regex) else { return };
+pub(crate) fn each_file(roots: &[(PathBuf, String)], query: &Query, mut found: impl FnMut(String, &str, Vec<Hit>)) -> Vec<String> {
+    let Ok(pattern) = Pattern::new(&query.text, query.case, query.word, query.regex && !query.structural) else { return vec![] };
+    let mut structural = query.structural.then(|| Structural::new(&query.text));
     let (include, exclude) = (globs(&query.include), globs(&query.exclude));
-    let mut total = 0;
+    let (mut total, mut errors) = (0, vec![]);
     let files = roots.iter().flat_map(|(root, prefix)| crate::search::list_files(root).into_iter().map(move |p| (root.join(&p), format!("{prefix}{p}"))));
     for (full, path) in files {
         if (!include.is_empty() && !listed(&include, &path)) || listed(&exclude, &path) {
+            continue;
+        }
+        let grammar = Grammar::of(std::path::Path::new(&path));
+        if structural.is_some() && grammar.is_none() {
             continue;
         }
         let Ok(bytes) = std::fs::read(full) else { continue };
@@ -138,7 +144,19 @@ pub(crate) fn each_file(roots: &[(PathBuf, String)], query: &Query, mut found: i
             continue;
         }
         let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-        let hits = scan(&text, &pattern, MAX_HITS - total, crate::secrets::kind(std::path::Path::new(&path)));
+        let ranges = match (structural.as_mut(), grammar) {
+            (Some(structural), Some(grammar)) => match structural.find(grammar, &text) {
+                Ok(found) => found.into_iter().map(|f| f.range).collect(),
+                Err(error) => {
+                    if !errors.contains(&error) {
+                        errors.push(error);
+                    }
+                    continue;
+                }
+            },
+            _ => pattern.find(&text),
+        };
+        let hits = scan(&text, ranges, MAX_HITS - total, crate::secrets::kind(std::path::Path::new(&path)));
         if !hits.is_empty() {
             total += hits.len();
             found(path, &text, hits);
@@ -147,6 +165,7 @@ pub(crate) fn each_file(roots: &[(PathBuf, String)], query: &Query, mut found: i
             break;
         }
     }
+    errors
 }
 
 impl FindPanel {
@@ -177,7 +196,7 @@ impl FindPanel {
         if self.query.text.is_empty() {
             return;
         }
-        if let Err(error) = Pattern::new(&self.query.text, self.query.case, self.query.word, self.query.regex) {
+        if let Err(error) = Pattern::new(&self.query.text, self.query.case, self.query.word, self.query.regex && !self.query.structural) {
             self.note = error;
             return;
         }
@@ -200,10 +219,21 @@ impl FindPanel {
 
     fn run_replace(&mut self, target: Option<usize>, roots: &[(PathBuf, String)], editors: &mut Editors, cmds: &mut Vec<Command>, ctx: &egui::Context) {
         let q = &self.searched;
-        let Ok(pattern) = Pattern::new(&q.text, q.case, q.word, q.regex) else { return };
+        let Ok(pattern) = Pattern::new(&q.text, q.case, q.word, q.regex && !q.structural) else { return };
+        let mut structural = q.structural.then(|| Structural::new(&q.text));
+        let (with, preserve) = (&self.with, self.preserve);
         let files = self.results.iter().enumerate().filter(|(index, _)| target.is_none_or(|only| only == *index));
         let paths: Vec<PathBuf> = files.filter_map(|(_, file)| resolve(roots, &file.path)).collect();
-        let failed: Vec<String> = paths.iter().filter_map(|path| editors.replace_in(path, &pattern, &self.with, self.preserve).err()).collect();
+        let failed: Vec<String> = paths
+            .iter()
+            .filter_map(|path| {
+                let edits = |buf: &crate::editor::Document| match structural.as_mut() {
+                    Some(structural) => structural.edits(buf, with),
+                    None => buf.find_all(&pattern, None).into_iter().map(|(a, b)| (a, b, pattern.replacement(&buf.text_of(a, b), with, preserve))).collect(),
+                };
+                editors.replace_in(path, edits).err()
+            })
+            .collect();
         if !failed.is_empty() {
             ui::notify(failed.join("\n"));
         }
@@ -213,13 +243,17 @@ impl FindPanel {
 
     pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, roots: &[(PathBuf, String)], editors: &mut Editors, cmds: &mut Vec<Command>) {
         let ctx = ui.ctx().clone();
-        if let Some(found) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some((found, errors)) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             let (hits, files) = (found.iter().map(|file| file.hits.len()).sum::<usize>(), found.len());
             self.note = match hits {
+                0 if !errors.is_empty() => errors.join("\n"),
                 0 => "No results".to_owned(),
                 n if n >= MAX_HITS => format!("First {n} results in {files} files"),
                 n => format!("{n} results in {files} files"),
             };
+            if hits > 0 && !errors.is_empty() {
+                self.note = format!("{}\n{}", self.note, errors.join("\n"));
+            }
             self.results = found;
             self.rx = None;
         }
@@ -255,6 +289,7 @@ impl FindPanel {
                     (icons::TEXT_AA, &mut q.case, "Match Case"),
                     (icons::TEXT_UNDERLINE, &mut q.word, "Match Whole Word"),
                     (icons::ASTERISK, &mut q.regex, "Use Regular Expression"),
+                    (icons::TREE_STRUCTURE, &mut q.structural, "Structural Search (code pattern with $NAME and $$$NAME holes)"),
                     (icons::SWAP, &mut self.replace, "Toggle Replace"),
                 ] {
                     if ui::icon_button(ui, theme, icon, 22.0, *value, tip).clicked() {
@@ -424,12 +459,13 @@ mod tests {
         use crate::secrets::Kind;
         let pattern = Pattern::new("token", true, false, false).unwrap();
         let url = format!("   https://me:token{}@host", "x".repeat(250));
-        let hits = scan(&url, &pattern, 10, Some(Kind::Url));
+        let hits = scan(&url, pattern.find(&url), 10, Some(Kind::Url));
         let hit = &hits[0];
         assert_eq!((hit.col, hit.mark), (15, (11, 16)));
         assert!(hit.text.contains("token"));
         assert_eq!(hit.masked, Some(format!("https://me:{}", "\u{2022}".repeat(229))));
-        let hits = scan("token\n-----BEGIN KEY-----\ntoken\n-----END KEY-----\ntoken", &pattern, 10, Some(Kind::Pem));
+        let pem = "token\n-----BEGIN KEY-----\ntoken\n-----END KEY-----\ntoken";
+        let hits = scan(pem, pattern.find(pem), 10, Some(Kind::Pem));
         assert_eq!(hits.iter().map(|h| h.masked.is_some()).collect::<Vec<_>>(), [false, true, false]);
     }
 
@@ -441,7 +477,7 @@ mod tests {
         assert!(!hit("srcs/a.rs") && !hit("a.mdx") && !hit("docs/c.rs"));
 
         let pattern = Pattern::new("foo", true, false, false).unwrap();
-        let hits = scan("a\n  x foo foo\nfoo", &pattern, 10, None);
+        let hits = scan("a\n  x foo foo\nfoo", pattern.find("a\n  x foo foo\nfoo"), 10, None);
         assert_eq!(hits[0], Hit { masked: None, line: 2, col: 5, text: "x foo foo".into(), mark: (2, 5) });
         assert_eq!(hits.iter().map(|h| (h.line, h.col)).collect::<Vec<_>>(), vec![(2, 5), (2, 9), (3, 1)]);
 
@@ -450,23 +486,44 @@ mod tests {
         std::fs::write(dir.join("sub/a.txt"), "one foo\r\nFoo two\r\n").unwrap();
         std::fs::write(dir.join("b.md"), "foo").unwrap();
         let query = Query { text: "foo".into(), include: "*.txt".into(), ..Default::default() };
-        let found = search(&[(dir.clone(), String::new())], &query);
+        let found = search(&[(dir.clone(), String::new())], &query).0;
         assert_eq!((found.len(), found[0].path.as_str(), found[0].hits.len()), (1, "sub/a.txt", 2));
         let other = std::env::temp_dir().join(format!("halo-find-other-{}", std::process::id()));
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("c.txt"), "foo").unwrap();
         let roots = [(dir.clone(), "api/".to_owned()), (other.clone(), "web/".to_owned())];
-        let found = search(&roots, &Query { text: "foo".into(), ..Default::default() });
+        let found = search(&roots, &Query { text: "foo".into(), ..Default::default() }).0;
         let paths: Vec<&str> = found.iter().map(|f| f.path.as_str()).collect();
         assert!(paths.starts_with(&["api/b.md"]) && paths.contains(&"api/sub/a.txt") && paths.last() == Some(&"web/c.txt"));
-        let only = search(&roots, &Query { text: "foo".into(), include: "./web/**".into(), ..Default::default() });
+        let only = search(&roots, &Query { text: "foo".into(), include: "./web/**".into(), ..Default::default() }).0;
         assert_eq!(only.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["web/c.txt"]);
         assert_eq!(resolve(&roots, "web/c.txt"), Some(other.join("c.txt")));
         let _ = std::fs::remove_dir_all(&other);
         let mut editors = Editors::new();
         let any = Pattern::new("foo", false, false, false).unwrap();
-        assert_eq!(editors.replace_in(&dir.join("sub/a.txt"), &any, "bar", true), Ok(2));
+        let edits = |buf: &crate::editor::Document| buf.find_all(&any, None).into_iter().map(|(a, b)| (a, b, any.replacement(&buf.text_of(a, b), "bar", true))).collect();
+        assert_eq!(editors.replace_in(&dir.join("sub/a.txt"), edits), Ok(2));
         assert_eq!(std::fs::read_to_string(dir.join("sub/a.txt")).unwrap(), "one bar\r\nBar two\r\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn structural_search_reads_only_files_with_a_grammar_and_reports_patterns_that_do_not_parse() {
+        let dir = std::env::temp_dir().join(format!("halo-find-ssr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "fn f() {\r\n    foo(1);\r\n    foo( 2, 3 );\r\n}\r\n").unwrap();
+        std::fs::write(dir.join("b.py"), "foo(x)\n").unwrap();
+        std::fs::write(dir.join("c.txt"), "foo(1)\n").unwrap();
+        let roots = [(dir.clone(), String::new())];
+        let query = |text: &str| Query { text: text.into(), structural: true, regex: true, ..Default::default() };
+        let (found, errors) = search(&roots, &query("foo($$$A)"));
+        let mut seen: Vec<(&str, Vec<usize>)> = found.iter().map(|f| (f.path.as_str(), f.hits.iter().map(|h| h.line).collect())).collect();
+        seen.sort();
+        assert_eq!((seen, errors), (vec![("a.rs", vec![2, 3]), ("b.py", vec![1])], vec![]));
+        let (found, mut errors) = search(&roots, &query("fn ("));
+        errors.sort();
+        assert!(found.is_empty());
+        assert_eq!(errors, ["The pattern is not valid Python code.", "The pattern is not valid Rust code."]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -46,6 +46,7 @@ mod stream_view;
 mod table_view;
 mod snippet;
 mod spell;
+mod ssr;
 mod syntax;
 mod linked;
 mod typography;
@@ -60,7 +61,7 @@ use crate::settings::{Backup, Settings};
 use crate::terminal_links::{Link, Target};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use buffer::{After, Document, Kind, Motion, Sel, Take, hidden, is_word, merge_sels};
+use buffer::{After, Kind, Motion, Sel, Take, hidden, is_word, merge_sels};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, Event, EventFilter, FontId, Id, Key, Layout, PointerButton,
@@ -80,7 +81,9 @@ pub fn configure(settings: &Settings) {
     highlight::configure(&settings.grammars, &settings.associations);
 }
 
-pub use buffer::{Encoding, Pattern};
+pub use buffer::{Document, Encoding, Pattern};
+pub use ssr::Structural;
+pub use syntax::Grammar;
 pub use snippet::{path as snippets_path, reload as reload_snippets, write_sample as write_sample_snippets};
 pub use grid::saved_active;
 pub use spell::{prepare_user_file as prepare_user_dictionary, reload as reload_user_dictionary, user_path as user_dictionary_path};
@@ -948,12 +951,12 @@ impl Editors {
         }
     }
 
-    pub fn replace_in(&mut self, path: &Path, pattern: &Pattern, with: &str, preserve: bool) -> Result<usize, String> {
-        let replace = |buf: &mut Document, sels: &mut Vec<Sel>| {
-            let found = buf.find_all(pattern, None);
-            let edits = found.iter().map(|m| (m.0, m.1, pattern.replacement(&buf.text_of(m.0, m.1), with, preserve))).collect();
+    pub fn replace_in(&mut self, path: &Path, mut edits: impl FnMut(&Document) -> Vec<(usize, usize, String)>) -> Result<usize, String> {
+        let mut replace = |buf: &mut Document, sels: &mut Vec<Sel>| {
+            let edits = edits(buf);
+            let count = edits.len();
             buf.apply(sels, edits, Kind::Other, After::Map);
-            found.len()
+            count
         };
         let Some(id) = self.find_doc(path).inspect(|id| self.load_now(*id)) else {
             let mut buf = Document::load(path)?;

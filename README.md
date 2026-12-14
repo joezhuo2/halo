@@ -136,6 +136,14 @@ Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If your
   searches. **Go to Line** is `Ctrl+G`.
 - **Search in files** (`Ctrl+Shift+F`) in the side bar: replace in files,
   include and exclude globs and a results tree.
+- **Structural search and replace:** the Structural Search toggle beside the
+  regex toggle in the search side bar takes a code pattern instead of text,
+  in the files that have a built-in grammar. `$NAME` matches one syntax
+  node, `$$$NAME` zero or more neighbouring nodes, a name used twice must
+  match the same text and `$_` matches without capturing; whitespace and
+  comments are ignored. `$NAME` in the replacement is the captured text,
+  so `foo($$$ARGS)` with the replacement `bar($$$ARGS)` renames every call of `foo`.
+  Replace in a file is one undo step.
 - **Search editor:** New Search Editor, or Open Results in Editor
   (`Alt+Enter` in the search panel), shows the results as an editable tab.
   Edit the query, flags or globs in its header and press `Enter` or
@@ -862,7 +870,10 @@ The sun or moon at the right end of the status bar also switches the theme.
   London both pass), and skips files over the large-file size and the Source
   Control commit message box.
 - `.http` files have no syntax highlighting.
-- Syntax selection and motions work only in the ten built-in grammars.
+- Syntax selection, motions and structural search work only in the ten
+  built-in grammars, and structural search reads files from disk, so
+  unsaved edits in other files are not searched. The editor's own find bar
+  has no structural mode.
 - Restored terminals show their old output and start a fresh shell; the
   programs that were running in them are not kept alive.
 - Terminal images do not appear on Windows: the Windows pseudo console drops

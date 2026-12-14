@@ -22,7 +22,7 @@ impl Header {
     pub(crate) fn print(&self) -> String {
         let q = &self.query;
         let mut out = format!("# Query: {}\n", q.text.replace('\\', "\\\\").replace('\n', "\\n"));
-        let flags: Vec<&str> = [(q.case, "CaseSensitive"), (q.word, "WordMatch"), (q.regex, "RegExp")].iter().filter(|f| f.0).map(|f| f.1).collect();
+        let flags: Vec<&str> = [(q.case, "CaseSensitive"), (q.word, "WordMatch"), (q.regex, "RegExp"), (q.structural, "Structural")].iter().filter(|f| f.0).map(|f| f.1).collect();
         if !flags.is_empty() {
             out += &format!("# Flags: {}\n", flags.join(" "));
         }
@@ -46,7 +46,7 @@ impl Header {
                 "Including" => q.include = value.to_owned(),
                 "Excluding" => q.exclude = value.to_owned(),
                 "ContextLines" => header.context = value.trim().parse().unwrap_or(0),
-                "Flags" => (q.case, q.word, q.regex) = (value.contains("CaseSensitive"), value.contains("WordMatch"), value.contains("RegExp")),
+                "Flags" => (q.case, q.word, q.regex, q.structural) = (value.contains("CaseSensitive"), value.contains("WordMatch"), value.contains("RegExp"), value.contains("Structural")),
                 _ => {}
             }
         }
@@ -55,7 +55,7 @@ impl Header {
 
     fn pattern(&self) -> Option<Pattern> {
         let q = &self.query;
-        Pattern::new(&q.text, q.case, q.word, q.regex).ok().filter(|_| !q.text.is_empty())
+        Pattern::new(&q.text, q.case, q.word, q.regex && !q.structural).ok().filter(|_| !q.text.is_empty())
     }
 }
 
@@ -128,14 +128,17 @@ pub(crate) fn results(roots: &[(PathBuf, String)], header: &Header) -> String {
     if q.text.is_empty() {
         return "\n".to_owned();
     }
-    if let Err(error) = Pattern::new(&q.text, q.case, q.word, q.regex) {
+    if let Err(error) = Pattern::new(&q.text, q.case, q.word, q.regex && !q.structural) {
         return format!("\n{error}\n");
     }
     let (mut body, mut hits, mut files) = (String::new(), 0, 0);
-    find::each_file(roots, q, |path, text, found| {
+    let errors = find::each_file(roots, q, |path, text, found| {
         (hits, files) = (hits + found.len(), files + 1);
         body += &file_block(&path, text, &found.iter().map(|hit| hit.line).collect::<Vec<_>>(), header.context);
     });
+    if hits == 0 && !errors.is_empty() {
+        return format!("\n{}\n", errors.join("\n"));
+    }
     let summary = match hits {
         0 => "No Results".to_owned(),
         _ => format!("{} - {}", plural(hits, "result"), plural(files, "file")),
@@ -348,21 +351,22 @@ mod tests {
 
     #[test]
     fn prints_and_parses_the_header_for_every_flag_combination() {
-        for bits in 0..64u8 {
+        for bits in 0..128u8 {
             let on = |bit: u8| bits & (1 << bit) != 0;
             let query = Query {
                 text: "a\\b\nc".into(),
                 case: on(0),
                 word: on(1),
                 regex: on(2),
+                structural: on(6),
                 include: if on(3) { "src, *.rs".into() } else { String::new() },
                 exclude: if on(4) { "target".into() } else { String::new() },
             };
             let header = Header { query, context: if on(5) { 2 } else { 0 } };
             let text = header.print();
             assert_eq!(Header::parse(text.lines()), header, "{text}");
-            assert_eq!(text.contains("# Flags:"), bits & 7 != 0);
-            assert_eq!(text.lines().count(), 1 + usize::from(bits & 7 != 0) + usize::from(on(3)) + usize::from(on(4)) + usize::from(on(5)));
+            assert_eq!(text.contains("# Flags:"), bits & 71 != 0);
+            assert_eq!(text.lines().count(), 1 + usize::from(bits & 71 != 0) + usize::from(on(3)) + usize::from(on(4)) + usize::from(on(5)));
         }
         let header = Header::parse(["# Query: foo", "# Flags: RegExp CaseSensitive", "", "# Including: x"]);
         assert_eq!((header.query.text.as_str(), header.query.regex, header.query.case, header.query.word), ("foo", true, true, false));
