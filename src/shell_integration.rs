@@ -164,6 +164,10 @@ impl Integration {
         }
     }
 
+    pub fn running(&self) -> bool {
+        self.commands.last().is_some_and(|r| r.output.is_some() && r.end.is_none())
+    }
+
     pub fn last_finished(&self) -> Option<&Record> {
         self.commands.iter().rev().find(|r| r.end.is_some())
     }
@@ -192,16 +196,16 @@ impl Timeout for NoSync {
     }
 }
 
-pub struct Tap<T: EventListener> {
-    pty: tty::Pty,
+pub struct Tap<T: EventListener, P = tty::Pty> {
+    pty: P,
     term: Arc<FairMutex<Term<T>>>,
     integration: Arc<Mutex<Integration>>,
     ctx: egui::Context,
     pump: Pump,
 }
 
-impl<T: EventListener> Tap<T> {
-    pub fn new(pty: tty::Pty, term: Arc<FairMutex<Term<T>>>, integration: Arc<Mutex<Integration>>, ctx: egui::Context) -> Self {
+impl<T: EventListener, P> Tap<T, P> {
+    pub fn new(pty: P, term: Arc<FairMutex<Term<T>>>, integration: Arc<Mutex<Integration>>, ctx: egui::Context) -> Self {
         Self { pty, term, integration, ctx, pump: Pump::default() }
     }
 }
@@ -286,7 +290,7 @@ impl Pump {
     }
 }
 
-impl<T: EventListener> Read for Tap<T> {
+impl<T: EventListener, P: EventedReadWrite> Read for Tap<T, P> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let (cap, mut processed) = (buf.len().min(1 << 16), 0);
         while processed < 1 << 16 {
@@ -310,20 +314,24 @@ impl<T: EventListener> Read for Tap<T> {
     }
 }
 
-impl<T: EventListener> EventedReadWrite for Tap<T> {
+pub unsafe fn register<P: EventedReadWrite>(pty: &mut P, poll: &Arc<polling::Poller>, event: polling::Event, mode: polling::PollMode) -> io::Result<()> {
+    unsafe { pty.register(poll, event, mode) }?;
+    #[cfg(windows)]
+    {
+        use polling::os::iocp::{CompletionPacket, PollerIocpExt};
+        let mut child = event;
+        child.key = tty::PTY_CHILD_EVENT_TOKEN;
+        poll.post(CompletionPacket::new(child))?;
+    }
+    Ok(())
+}
+
+impl<T: EventListener, P: EventedReadWrite> EventedReadWrite for Tap<T, P> {
     type Reader = Self;
-    type Writer = <tty::Pty as EventedReadWrite>::Writer;
+    type Writer = P::Writer;
 
     unsafe fn register(&mut self, poll: &Arc<polling::Poller>, event: polling::Event, mode: polling::PollMode) -> io::Result<()> {
-        unsafe { self.pty.register(poll, event, mode) }?;
-        #[cfg(windows)]
-        {
-            use polling::os::iocp::{CompletionPacket, PollerIocpExt};
-            let mut child = event;
-            child.key = tty::PTY_CHILD_EVENT_TOKEN;
-            poll.post(CompletionPacket::new(child))?;
-        }
-        Ok(())
+        unsafe { register(&mut self.pty, poll, event, mode) }
     }
 
     fn reregister(&mut self, poll: &Arc<polling::Poller>, event: polling::Event, mode: polling::PollMode) -> io::Result<()> {
@@ -343,13 +351,13 @@ impl<T: EventListener> EventedReadWrite for Tap<T> {
     }
 }
 
-impl<T: EventListener> EventedPty for Tap<T> {
+impl<T: EventListener, P: EventedPty> EventedPty for Tap<T, P> {
     fn next_child_event(&mut self) -> Option<ChildEvent> {
         self.pty.next_child_event()
     }
 }
 
-impl<T: EventListener> OnResize for Tap<T> {
+impl<T: EventListener, P: OnResize> OnResize for Tap<T, P> {
     fn on_resize(&mut self, size: WindowSize) {
         self.pty.on_resize(size);
     }
