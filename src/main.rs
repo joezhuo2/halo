@@ -15,6 +15,7 @@ mod dap;
 mod database;
 mod debug;
 mod docker;
+mod remote;
 mod editor;
 mod editorconfig;
 mod explorer;
