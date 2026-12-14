@@ -1415,7 +1415,7 @@ impl ProblemFilter {
 }
 
 fn busy(p: &Terminal) -> bool {
-    p.is_alive() && p.integration.lock().unwrap().commands.last().is_some_and(|r| r.output.is_some() && r.end.is_none())
+    p.is_alive() && p.integration.lock().unwrap().running()
 }
 
 impl BottomPanel {

@@ -188,6 +188,11 @@ pub fn serialize<T: EventListener>(term: &mut Term<T>, limit: usize) -> String {
     while first <= bottom && empty(first) {
         first += 1;
     }
+    lines(term, first, bottom, true)
+}
+
+pub fn lines<T: EventListener>(term: &Term<T>, first: i32, bottom: i32, newline: bool) -> String {
+    let (last, grid) = (term.last_column().0, term.grid());
     let plain = (Color::Named(NamedColor::Foreground), Color::Named(NamedColor::Background), Flags::empty());
     let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
     let (mut out, mut current) = (String::new(), plain);
@@ -203,7 +208,7 @@ pub fn serialize<T: EventListener>(term: &mut Term<T>, limit: usize) -> String {
             out.push(cell.c);
             out.extend(cell.zerowidth().into_iter().flatten());
         }
-        if !wrapped {
+        if !wrapped && (newline || line < bottom) {
             out += "\r\n";
         }
     }
