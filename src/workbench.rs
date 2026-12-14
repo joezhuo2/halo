@@ -25,6 +25,7 @@ pub enum View {
     TestResults,
     Terminal,
     Ports,
+    LiveShare,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,8 +60,8 @@ pub enum Activity {
 
 use View::*;
 
-pub const ALL: [View; 17] = [Explorer, Search, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Remote, Ai, Problems, Output, DebugConsole, Terminal, Ports, TestResults];
-pub const MOVABLE: [View; 15] = [Explorer, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Remote, Ai, Problems, Output, DebugConsole, TestResults, Terminal];
+pub const ALL: [View; 18] = [Explorer, Search, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Remote, LiveShare, Ai, Problems, Output, DebugConsole, Terminal, Ports, TestResults];
+pub const MOVABLE: [View; 16] = [Explorer, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Remote, LiveShare, Ai, Problems, Output, DebugConsole, TestResults, Terminal];
 pub const PLACES: [Place; 3] = [Place::Primary, Place::Secondary, Place::Panel];
 pub const ACTIVITY: f32 = 46.0;
 pub const STRIP: f32 = 34.0;
@@ -90,6 +91,7 @@ impl View {
             TestResults => "Test Results",
             Terminal => "Terminal",
             Ports => "Ports",
+            LiveShare => "Live Share",
         }
     }
 
@@ -112,6 +114,7 @@ impl View {
             TestResults => icons::CHECK_SQUARE,
             Terminal => icons::TERMINAL_WINDOW,
             Ports => icons::PLUGS,
+            LiveShare => icons::USERS_THREE,
         }
     }
 
@@ -802,6 +805,7 @@ impl Halo {
                 Timeline => self.timeline.ui(ui, &self.theme, active.as_deref(), &mut self.session.timeline, &mut self.cmds),
                 Docker => self.docker_view(ui),
                 Remote => self.remote_view(ui),
+                LiveShare => self.live_share_view(ui),
                 Ai => self.ai.ui(ui, &self.theme, &mut self.settings, cwd.as_deref(), &mut self.session.agent_changes, &mut self.cmds),
                 _ if self.startup.is_some() && view.tab() == Some(PanelTab::Terminal) => {
                     ui.add_space(8.0);

@@ -142,6 +142,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Font/ligatures/letter spacing | Text shaping | `editor/typography.rs` | `FontStyle` |
 | Inlay hints, code lens rows | Extra rows/sections | `editor/intel.rs` | `lens_rows`, `row_of`, `display` |
 | Diagnostics squiggles | Wavy underline | `editor/intel.rs` | `squiggle` |
+| Live Share remote cursors | Other participants' carets, selections and name labels in shared documents | `editor/mod.rs`, `editor/share.rs` | drawn in `Editors::view` from `Editors::peers`; shared buffers in `editor/share.rs` |
 | Spell-check dotted underline, hover and Quick Fix | Dotted underline under unknown words, "Unknown word" hover, suggestions in the code-actions list | `editor/spell.rs`, `editor/mod.rs` | `spell::Cache`, `Editors::spell_exec`, `Editors::run_spell`, `hover_block`; drawn in `Editors::view` |
 | Colour swatches + picker | Inline colour boxes, picker popup | `editor/decor.rs` | `swatches`, `paint_swatch`, `Editors::picker_ui` |
 | Bookmarks | Bookmark mark and name dialog | `editor/bookmarks.rs`, `editor/mod.rs` | `Editors::bookmark_dialog` |
@@ -285,6 +286,9 @@ floating: [continue][step][...] toolbar, top-centre
 | Docker container attached in Remote | A host row with a cube icon, same tree | `remote.rs` | `Remote::row_ui`, `Halo::remote_attach_pick` |
 | Dev container confirmation | Modal listing the docker commands | `devcontainer.rs` | `Halo::dev_confirm_ui`, `Halo::devcontainer_frame` |
 | HTTP client / live server | `.http` runner, live preview | `http_client.rs`, `live_server.rs` | module-level |
+| Live Share side bar view | Session status, Start/Join or Copy Join Code/Stop buttons, participants with follow/remove buttons, host activity log, guest shared-file tree | `live_share.rs` | `Halo::live_share_view`, `people`, `tree` |
+| Live Share start / join dialog | Name, read-only and local-network options, join code field | `live_share.rs` | `Halo::live_share_dialog` |
+| Live Share session logic (no UI) | OT, join code and framing, pinned TLS transport, host and guest sessions, path confinement | `live_share/ot.rs`, `live_share/wire.rs`, `live_share/net.rs`, `live_share/session.rs` | `transform`, `Server`, `Client`, `Code`, `confine`, `net::Host`, `net::Guest`, `session::Host`, `session::Guest` |
 
 ## 13. Status bar
 
@@ -294,7 +298,7 @@ floating: [continue][step][...] toolbar, top-centre
 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
-| Whole bar, every item (left to right) | WSL, dev container, recording, trust, vim, problems, git branch/sync, blame, update, notification bell, theme, AI, language, indent, encoding, EOL, line:col | `statusbar.rs` | `Halo::statusbar` |
+| Whole bar, every item (left to right) | WSL, dev container, recording, trust, vim, problems, git branch/sync, blame, update, notification bell, Live Share, Live Server, theme, AI, language, indent, encoding, EOL, line:col | `statusbar.rs` | `Halo::statusbar` (Live Share text from `Halo::live_share_status` in `live_share.rs`) |
 | One clickable item | Hover/active styling | `statusbar.rs` | `item` |
 | Dev container item | Container name, menu with Reopen Folder Locally and Rebuild Container | `devcontainer.rs` | `Halo::devcontainer_status` |
 | Language/indent/encoding/EOL pickers | Popup menus on click | `statusbar.rs` | `Halo::statusbar`, `enum Pick` |
