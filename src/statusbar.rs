@@ -31,6 +31,8 @@ impl Halo {
                         item(ui, &theme, &format!("{} WSL: {distro}", icons::LINUX_LOGO), true, "This folder is open in WSL");
                     }
 
+                    self.devcontainer_status(ui, &theme);
+
                     if self.macros.recording() && item(ui, &theme, &format!("{} Recording macro", icons::RECORD), true, "Stop recording the macro").clicked() {
                         self.cmds.push(Command::ToggleMacroRecording);
                     }
@@ -297,7 +299,7 @@ impl Halo {
     }
 }
 
-fn item(ui: &mut Ui, theme: &Theme, text: &str, active: bool, tip: &str) -> Response {
+pub(crate) fn item(ui: &mut Ui, theme: &Theme, text: &str, active: bool, tip: &str) -> Response {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(ui::NOTE), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 14.0, HEIGHT), Sense::click());
     let h = ui::anim(ui, resp.id.with("hover"), resp.hovered());

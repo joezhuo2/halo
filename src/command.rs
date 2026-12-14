@@ -177,6 +177,7 @@ pub enum Command {
     ShowRemote,
     Remote(crate::remote::Op),
     RemoteAt(crate::remote::Op, crate::remote::Node),
+    DevContainer(crate::devcontainer::Op),
     ToggleSidebar,
     TogglePanel,
     ToggleAi,
@@ -972,6 +973,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(GitCommand::ALL.iter().copied().map(Git));
     commands.extend(std::iter::once(ShowDatabase).chain(crate::database::Op::PALETTE.iter().copied().map(Database)));
     commands.extend(std::iter::once(ShowRemote).chain(crate::remote::Op::PALETTE.iter().copied().map(Remote)));
+    commands.extend(crate::devcontainer::Op::PALETTE.map(DevContainer));
     commands.extend([ShowOutput, ShowOutputChannels, ClearOutput, OpenOutputInEditor, ShowNotifications, ClearNotifications, ToggleDoNotDisturb, FocusNotification]);
     commands.extend([FocusNextRegion, FocusPrevRegion, ToggleTabFocus, ShowAccessibilityHelp, AnnounceCursorPosition, ToggleScreenReaderMode]);
     commands.extend([About, InstallInPath, OpenProcessExplorer, ShowReleaseNotes, RestartToUpdate]);
@@ -1139,6 +1141,9 @@ impl Command {
         if let Self::Docker(op) | Self::DockerOn(op, _) = self {
             return format!("docker{op:?}");
         }
+        if let Self::DevContainer(op) = self {
+            return format!("devcontainer.{}", op.id());
+        }
         match self {
             Self::MarkStyle(s) => return format!("halo.markStyle{}", *s as usize + 1),
             Self::UnmarkStyle(s) => return format!("halo.unmarkStyle{}", *s as usize + 1),
@@ -1261,7 +1266,7 @@ impl Command {
             | MergeNextConflict | MergePrevConflict | MergeToggleBase | MergeComplete | ReviewPullRequest(_) | PickPullRequestReview
             | AddReviewComment => "Source Control",
             ShowDatabase | Database(_) | DatabaseAt(..) => "Database",
-            ShowRemote | Remote(_) | RemoteAt(..) => "Remote",
+            ShowRemote | Remote(_) | RemoteAt(..) | DevContainer(_) => "Remote",
             ShowOutput | ShowOutputChannels | ClearOutput | OpenOutputInEditor | SelectOutputChannel(_) => "Output",
             ShowNotifications | ClearNotifications | ToggleDoNotDisturb | FocusNotification => "Notifications",
             FocusNextRegion | FocusPrevRegion | ToggleTabFocus | ShowAccessibilityHelp | AnnounceCursorPosition | ToggleScreenReaderMode => "Help",
@@ -1439,6 +1444,7 @@ impl Command {
             ShowDatabase => "View: Show Database",
             ShowRemote => "View: Show Remote",
             Remote(op) | RemoteAt(op, _) => op.label(),
+            DevContainer(op) => op.label(),
             Database(op) | DatabaseAt(op, _) => op.label(),
             ShowDocker => "View: Show Docker",
             Docker(op) | DockerOn(op, _) => op.label(),

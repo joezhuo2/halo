@@ -80,6 +80,7 @@ pub struct Halo {
     pub(crate) database: crate::database::Database,
     pub docker: crate::docker::Docker,
     pub(crate) remote: crate::remote::Remote,
+    pub(crate) dev: crate::devcontainer::Dev,
     pub(crate) dragging: Option<crate::workbench::View>,
     pub(crate) seen_panel: (crate::terminal::PanelTab, bool),
     last_escape: f64,
@@ -255,6 +256,7 @@ impl Halo {
             database: Default::default(),
             docker: Default::default(),
             remote: Default::default(),
+            dev: Default::default(),
             dragging: None,
             seen_panel: (crate::terminal::PanelTab::Terminal, false),
             last_escape: f64::NEG_INFINITY,
@@ -621,6 +623,7 @@ impl Halo {
             Docker(_) | DockerOn(..) => self.docker_exec(cmd, ctx),
             ShowRemote => self.reveal(View::Remote),
             Remote(_) | RemoteAt(..) => self.remote_exec(cmd, ctx),
+            DevContainer(_) => self.devcontainer_exec(cmd, ctx),
             RunAllTests | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
             | RunAllTestsWithCoverage | ToggleCoverageDisplay => self.testing_exec(&cmd, ctx),
             StartDebugging | RunWithoutDebugging | StopDebugging | RestartDebugging | PauseDebugging | StepOver | StepInto | StepOut
@@ -1481,6 +1484,7 @@ impl Halo {
         self.database_frame(&ctx);
         self.docker_frame(&ctx);
         self.remote_frame(&ctx);
+        self.devcontainer_frame(&ctx);
         self.dialogs(&ctx);
         if std::mem::take(&mut self.editors.escaped) && !overlay && self.showing(View::Explorer)
             && let Some(path) = self.editors.active_path()

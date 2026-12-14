@@ -206,6 +206,7 @@ pub const SETTINGS: &[Meta] = &[
     m("database_query_timeout", 4, "Database", "Query Timeout", "Seconds a query may run before its database tool is stopped.", Kind::Int(1, 3600)),
     m("database_max_rows", 4, "Database", "Max Rows", "The most rows a query result shows. Later rows are not read.", Kind::Int(1, 1_000_000)),
     m("database_confirm_destructive", 4, "Database", "Confirm Destructive Statements", "Ask before running DROP, TRUNCATE, or DELETE and UPDATE without WHERE.", Kind::Toggle),
+    m("tunnel_client", 4, "Remote", "Tunnel Client", "The program that shares a port publicly from the Ports tab when both are installed. Automatic uses cloudflared first. Halo downloads neither.", Kind::Choice(&[("auto", "Automatic"), ("cloudflared", "cloudflared"), ("devtunnel", "devtunnel (Dev Tunnels)")])),
     m("live_host", 4, "Live Server", "Host", "The address Live Server listens on. 127.0.0.1 is this computer only; 0.0.0.0 lets phones and other devices on the network open the page.", Kind::Custom),
     m("live_port", 4, "Live Server", "Port", "The first port Live Server tries. When it is busy the next ones are tried. 0 picks a free port.", Kind::Int(0, 65535)),
     m("live_ignore_files", 4, "Live Server", "Ignore Files", "Files and folders whose changes do not reload the page: names, or glob patterns relative to the served folder.", Kind::Custom),

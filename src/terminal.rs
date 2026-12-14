@@ -1433,6 +1433,7 @@ pub struct BottomPanel {
     ports: Vec<PortRow>,
     ports_rx: Option<Receiver<Vec<PortRow>>>,
     ports_loaded: bool,
+    pub inside: Option<crate::devcontainer::Inside>,
     run_id: Option<u64>,
     run_line: String,
     debug: String,
@@ -1480,6 +1481,7 @@ impl BottomPanel {
             ports: vec![],
             ports_rx: None,
             ports_loaded: false,
+            inside: None,
             run_id: None,
             run_line: String::new(),
             debug: String::new(),
@@ -1512,6 +1514,17 @@ impl BottomPanel {
 
     pub fn blur(&mut self) {
         self.focused = false;
+    }
+
+    fn profile(&self, settings: &Settings, cwd: Option<&Path>) -> Option<ShellProfile> {
+        match &self.inside {
+            Some(inside) => Some(inside.profile(cwd)),
+            None => default_profile(settings, cwd),
+        }
+    }
+
+    pub fn listening(&self) -> Option<Vec<(u16, String, String)>> {
+        self.ports_loaded.then(|| self.ports.iter().map(|r| (r.port, r.process.clone(), r.pid.clone())).collect())
     }
 
     pub fn show_tests(&mut self) {
@@ -1563,7 +1576,7 @@ impl BottomPanel {
 
     fn split(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
         let Some(profile) = self.groups.get(self.active).filter(|g| g.panes.iter().all(|p| p.task.is_none())).map(|g| g.profile.clone()) else {
-            self.new_group(default_profile(settings, cwd).as_ref(), cwd, ctx);
+            self.new_group(self.profile(settings, cwd).as_ref(), cwd, ctx);
             return;
         };
         let here = self.active_pane().and_then(|p| p.cwd());
@@ -1582,7 +1595,7 @@ impl BottomPanel {
         self.configure(settings);
         if find(&self.groups, self.run_id).is_none() {
             self.run_id = Some(self.next_id);
-            self.new_group(default_profile(settings, cwd).as_ref(), cwd, ctx);
+            self.new_group(self.profile(settings, cwd).as_ref(), cwd, ctx);
         }
         let Some((index, pane)) = find(&self.groups, self.run_id) else { return };
         self.tab = PanelTab::Terminal;
@@ -1734,7 +1747,7 @@ impl BottomPanel {
 
     pub fn create(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) -> Result<Terminal, String> {
         self.configure(settings);
-        let profile = default_profile(settings, cwd).ok_or("No terminal profile is configured in settings.json.")?;
+        let profile = self.profile(settings, cwd).ok_or("No terminal profile is configured in settings.json.")?;
         self.spawn(&profile, cwd, ctx).ok_or_else(|| self.error.take().unwrap_or_default())
     }
 
@@ -1755,7 +1768,7 @@ impl BottomPanel {
     fn revive_one(&mut self, saved: &Saved, settings: &Settings, root: Option<&Path>, ctx: &egui::Context) -> Option<Terminal> {
         let cwd = saved.cwd.clone().filter(|dir| dir.is_dir()).or_else(|| root.map(Path::to_path_buf));
         let wanted = saved.profile.as_ref().map(|p| p.name.as_str());
-        let profile = wanted.and_then(|name| settings.terminal(name)).cloned().or_else(|| default_profile(settings, cwd.as_deref()))?;
+        let profile = wanted.and_then(|name| settings.terminal(name)).cloned().or_else(|| self.profile(settings, cwd.as_deref()))?;
         let note = match wanted.filter(|name| *name != profile.name) {
             Some(name) => format!("{} (the profile {name} no longer exists, {} is used)", crate::terminal_restore::MARKER, profile.name),
             None => crate::terminal_restore::MARKER.to_owned(),
@@ -1818,7 +1831,7 @@ impl BottomPanel {
                 let rename = (pane.id, pane.title(), true);
                 (self.renaming, self.tab) = (Some(rename), PanelTab::Terminal);
             }
-            Command::NewTerminal => self.new_group(default_profile(settings, cwd).as_ref(), cwd, ctx),
+            Command::NewTerminal => self.new_group(self.profile(settings, cwd).as_ref(), cwd, ctx),
             Command::NewTerminalWith(name) => self.new_group(settings.terminal(name), cwd, ctx),
             Command::SplitTerminal => {
                 self.tab = PanelTab::Terminal;
@@ -1889,7 +1902,7 @@ impl BottomPanel {
                         .response
                         .on_hover_text("Launch Profile...");
                         if ui::icon_button(ui, theme, icons::PLUS, 24.0, false, "New Terminal (Ctrl+Shift+`)").clicked() {
-                            self.new_group(default_profile(settings, cwd).as_ref(), cwd, &ctx);
+                            self.new_group(self.profile(settings, cwd).as_ref(), cwd, &ctx);
                         }
                     } else if tab == Some(PanelTab::Ports)
                         && ui::icon_button(ui, theme, icons::ARROWS_CLOCKWISE, 24.0, false, "Refresh Ports").clicked()
@@ -1925,7 +1938,7 @@ impl BottomPanel {
             ui.set_clip_rect(body.intersect(ui.clip_rect()));
             match tab {
                 PanelTab::Terminal => self.terminals(ui, body, theme, settings, cwd, cmds),
-                PanelTab::Ports => self.ports_ui(ui, body, theme),
+                PanelTab::Ports => self.ports_ui(ui, body, theme, cmds),
                 PanelTab::Problems => problems_ui(ui, theme, lsp, task_files, cwd, active, &mut self.problems, cmds),
                 PanelTab::Output => crate::output::ui(ui, theme, settings.font_size, cmds),
                 PanelTab::Debug => self.debug_ui(ui, body, theme, settings.font_size),
@@ -1937,7 +1950,7 @@ impl BottomPanel {
     fn terminals(&mut self, ui: &mut Ui, body: Rect, theme: &Theme, settings: &Settings, cwd: Option<&Path>, cmds: &mut Vec<Command>) {
         let ctx = ui.ctx().clone();
         if !self.started {
-            self.new_group(default_profile(settings, cwd).as_ref(), cwd, &ctx);
+            self.new_group(self.profile(settings, cwd).as_ref(), cwd, &ctx);
         }
         let mut area = body;
         if let Some(error) = self.error.clone() {
@@ -1960,7 +1973,7 @@ impl BottomPanel {
                     ui.label(RichText::new("No terminal is open.").color(theme.text_dim));
                     ui.add_space(6.0);
                     if ui.button(RichText::new("New Terminal").color(theme.accent)).clicked() {
-                        self.new_group(default_profile(settings, cwd).as_ref(), cwd, &ctx);
+                        self.new_group(self.profile(settings, cwd).as_ref(), cwd, &ctx);
                     }
                 });
             });
@@ -2083,7 +2096,7 @@ impl BottomPanel {
         }
     }
 
-    fn ports_ui(&mut self, ui: &mut Ui, body: Rect, theme: &Theme) {
+    fn ports_ui(&mut self, ui: &mut Ui, body: Rect, theme: &Theme, cmds: &mut Vec<Command>) {
         if !self.ports_loaded && self.ports_rx.is_none() {
             let (tx, rx) = channel();
             let ctx = ui.ctx().clone();
@@ -2121,6 +2134,9 @@ impl BottomPanel {
                     for ((x, _), value) in columns.iter().zip(values) {
                         let color = if *x == 0.0 { theme.accent } else { theme.text };
                         ui.painter().text(pos2(r.left() + x, r.center().y), Align2::LEFT_CENTER, value, FontId::proportional(ui::BODY), color);
+                    }
+                    if crate::testing::hover_button(ui, theme, r, 0, icons::SHARE_NETWORK, "Share Publicly...") {
+                        cmds.push(Command::RemoteAt(crate::remote::Op::Share, crate::remote::Node { host: row.process.clone(), path: row.pid.clone(), dir: false, line: row.port as usize }));
                     }
                 }
             });
