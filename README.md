@@ -247,7 +247,8 @@ Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If your
   from LibreOffice, expanded by `scripts/expand_hunspell.py` into
   `assets/en_US.txt` and embedded in the binary (licence in
   `assets/en_US-README.txt`); it works the same on every platform and needs
-  no system spell checker.
+  no system spell checker. A short list of common programming terms
+  (`assets/software-terms.txt`) is accepted as well.
 - **Window color:** Window: Set Color... tints the title bar for the open
   folder (saved in its `.vscode/settings.json` as `peacock.color`, so
   colors set with the Peacock extension carry over).
