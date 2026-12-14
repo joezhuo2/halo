@@ -6,6 +6,24 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-14
+
+### Added
+
+- Remote (SSH): the Remote view edits files on another machine over the
+  system `ssh`, with nothing installed on the host. Browse, open, save,
+  create, rename, delete, download, upload and search, open a terminal on
+  the host and forward ports. Halo never asks for or stores a password:
+  use keys or an ssh agent (#16).
+- Remote: Attach to Running Container browses and edits files inside a
+  running Docker container the same way (#8).
+- Dev Containers: Reopen Folder in Container builds and starts the
+  folder's `devcontainer.json` with `docker`, opens new terminals inside
+  the container and shows the exact commands for confirmation first. It
+  is refused in an untrusted folder (#8).
+- Ports: Share a Port Publicly publishes a local port through an installed
+  `cloudflared` or `devtunnel`, always after a confirmation (#8).
+
 ## [0.2.15] - 2026-12-14
 
 ### Added
