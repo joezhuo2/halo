@@ -96,6 +96,35 @@ impl Transport for Ssh {
     }
 }
 
+pub const CONTAINER: &str = "docker://";
+
+pub fn is_container(host: &str) -> bool {
+    host.starts_with(CONTAINER)
+}
+
+pub fn container_name(text: &str) -> Result<&str, String> {
+    let text = text.trim();
+    let first = text.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+    match first && text.len() <= 128 && text.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) {
+        true => Ok(text),
+        false => Err(format!("{text:?} is not a usable container name: use letters, digits, _, . and -, starting with a letter or digit.")),
+    }
+}
+
+pub fn container_of(host: &str) -> Result<&str, String> {
+    container_name(host.strip_prefix(CONTAINER).ok_or_else(|| format!("{host} is not a container."))?)
+}
+
+pub struct Exec(pub String, pub Vec<String>);
+
+impl Transport for Exec {
+    fn command(&self) -> Command {
+        let mut command = crate::terminal::hidden_command(&self.0);
+        command.args(&self.1);
+        command
+    }
+}
+
 pub fn config_hosts(text: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for line in text.lines().map(str::trim) {
@@ -247,6 +276,7 @@ pub fn search_script(dir: &str, needle: &str, exclude_git: bool) -> Result<Strin
 pub fn spawn(mut command: Command) -> Result<Child, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound if program != "ssh" => format!("{program} was not found. Install it and make sure it is on PATH."),
         std::io::ErrorKind::NotFound => format!("{program} was not found. Install the OpenSSH client (Windows ships it as an optional feature) and make sure ssh is on PATH."),
         _ => format!("Could not start {program}: {e}"),
     })
@@ -580,6 +610,21 @@ pub(crate) mod tests {
         assert_eq!(parse_target("box").unwrap().args(), ["--", "box"]);
         let config = "# comment\nHost web db\n  HostName 10.0.0.2\nhost=pi\nHost *.lan !bad gw?\nHost  \"quoted\" # tail\nMatch host x\nHost web\nHost -evil\n";
         assert_eq!(config_hosts(config), ["web", "db", "pi", "quoted"]);
+    }
+
+    #[test]
+    fn validates_container_names() {
+        for ok in ["web", "web-proxy-1", "a.b_c", " db ", "0abc"] {
+            assert!(container_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "-rm", "_x", ".x", "a b", "a;b", "a/b", "a$b", "a\nb", "a\0b", "ü", &"a".repeat(129)] {
+            assert!(container_name(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(container_of("docker://web"), Ok("web"));
+        for bad in ["docker://", "docker://-x", "docker://a b", "web", "me@box"] {
+            assert!(container_of(bad).is_err(), "{bad}");
+        }
+        assert!(is_container("docker://web") && !is_container("me@box") && parse_target("docker://22").is_err());
     }
 
     #[test]

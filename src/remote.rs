@@ -1,4 +1,4 @@
-mod proto;
+pub(crate) mod proto;
 
 use crate::app::Halo;
 use crate::command::Command;
@@ -7,7 +7,7 @@ use crate::theme::Theme;
 use crate::ui::{self, icons};
 use crate::workbench::View;
 use eframe::egui::{self, Align2, FontId, Key, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, pos2, vec2};
-use proto::{Entry, Hit, Info, Session, Transport};
+use proto::{Entry, Exec, Hit, Info, Session, Transport};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -34,12 +34,17 @@ pub enum Op {
     StopForward,
     Open,
     Forget,
+    Attach,
+    AttachPick,
+    AttachTo,
+    Share,
+    StopShare,
 }
 
 impl Op {
     pub const PALETTE: &[Op] = &[
         Op::Connect, Op::Disconnect, Op::OpenFolder, Op::NewFile, Op::NewFolder, Op::Rename, Op::Delete, Op::Download, Op::Upload, Op::Refresh, Op::CopyPath,
-        Op::Terminal, Op::Search, Op::Forward, Op::StopForward,
+        Op::Terminal, Op::Search, Op::Forward, Op::StopForward, Op::Attach, Op::Share, Op::StopShare,
     ];
 
     pub fn label(self) -> &'static str {
@@ -61,6 +66,10 @@ impl Op {
             Op::StopForward => "Remote: Stop Port Forward...",
             Op::Open => "Remote: Open File",
             Op::Forget => "Remote: Forget Host",
+            Op::Attach | Op::AttachPick => "Remote: Attach to Running Container...",
+            Op::AttachTo => "Remote: Attach to Container",
+            Op::Share => "Ports: Share a Port Publicly...",
+            Op::StopShare => "Ports: Stop Sharing a Port...",
         }
     }
 
@@ -84,6 +93,10 @@ pub struct Node {
 
 pub fn cache_dir() -> PathBuf {
     crate::settings::dir().join("remote-cache")
+}
+
+pub fn container_node(name: &str) -> Node {
+    host_node(&format!("{}{name}", proto::CONTAINER))
 }
 
 pub fn clear_cache() {
@@ -140,7 +153,7 @@ impl Wire {
     }
 }
 
-struct Kill(Child);
+pub(crate) struct Kill(pub(crate) Child);
 
 impl Drop for Kill {
     fn drop(&mut self) {
@@ -312,11 +325,13 @@ enum Ask {
 enum Dialog {
     Input { ask: Ask, title: String, text: String, local: String },
     Confirm { title: String, text: String, button: String, host: String, job: Job, reconnect: bool },
+    Share { title: String, text: String, button: String, port: u16, client: crate::tunnel::Client },
 }
 
 enum Answer {
     Input(Ask, String, String),
     Confirm(String, Job, bool),
+    Share(u16, crate::tunnel::Client),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -344,6 +359,7 @@ pub struct Remote {
     config: Option<Vec<String>>,
     files: Vec<File>,
     forwards: Vec<Forward>,
+    pub(crate) tunnels: crate::tunnel::Tunnels,
     search: Option<(u64, Kill)>,
     hits_at: (String, String),
     hits: Vec<Hit>,
@@ -364,6 +380,7 @@ impl Default for Remote {
             config: None,
             files: vec![],
             forwards: vec![],
+            tunnels: Default::default(),
             search: None,
             hits_at: Default::default(),
             hits: vec![],
@@ -585,7 +602,8 @@ impl Remote {
                 Some(State::Dropped(_)) => "disconnected",
             };
             let open = link.filter(|l| matches!(l.state, State::Ready(_))).map(|l| l.expanded);
-            rows.push(Row { node: host_node(&host), kind: Kind::Host, depth: 0, label: host.clone(), detail: detail.into(), open, problem: None });
+            let label = host.strip_prefix(proto::CONTAINER).map_or_else(|| host.clone(), |name| format!("{name} (container)"));
+            rows.push(Row { node: host_node(&host), kind: Kind::Host, depth: 0, label, detail: detail.into(), open, problem: None });
             let Some(link) = link else { continue };
             match &link.state {
                 State::Failed(error) | State::Dropped(error) => rows.push(Row { node: host_node(&host), kind: Kind::Problem, depth: 1, label: error.clone(), detail: String::new(), open: None, problem: None }),
@@ -607,9 +625,18 @@ impl Remote {
     fn ops(&self, row: &Row, settings: &Settings) -> Vec<Op> {
         let ready = self.info(&row.node.host).is_some();
         match row.kind {
-            Kind::Host if ready => vec![Op::Disconnect, Op::OpenFolder, Op::Refresh, Op::Terminal, Op::Forward],
+            Kind::Host if ready => {
+                let mut ops = vec![Op::Disconnect, Op::OpenFolder, Op::Refresh, Op::Terminal];
+                if !proto::is_container(&row.node.host) {
+                    ops.push(Op::Forward);
+                }
+                ops
+            }
             Kind::Host => {
-                let mut ops = vec![Op::Connect, Op::Terminal, Op::Forward];
+                let mut ops = vec![Op::Connect, Op::Terminal];
+                if !proto::is_container(&row.node.host) {
+                    ops.push(Op::Forward);
+                }
                 if settings.remote_hosts.contains(&row.node.host) {
                     ops.push(Op::Forget);
                 }
@@ -652,7 +679,7 @@ impl Remote {
             ui::caret(&painter, pos2(x, r.center().y), ui::anim(ui, resp.id.with("open"), open), theme.text_dim);
         }
         let (icon, tint) = match row.kind {
-            Kind::Host => (icons::DESKTOP_TOWER, if self.info(&row.node.host).is_some() { theme.accent } else { theme.text_dim }),
+            Kind::Host => (if proto::is_container(&row.node.host) { icons::CUBE } else { icons::DESKTOP_TOWER }, if self.info(&row.node.host).is_some() { theme.accent } else { theme.text_dim }),
             Kind::Dir => (if row.open == Some(true) { icons::FOLDER_OPEN } else { icons::FOLDER }, theme.text_dim),
             _ => crate::explorer::file_icon(&row.label, theme),
         };
@@ -733,7 +760,7 @@ impl Remote {
         }
         let rows = self.rows(settings);
         if rows.is_empty() {
-            crate::app::note(ui, theme, "No hosts yet. Connect to one with user@host, or add Host entries to ~/.ssh/config.");
+            crate::app::note(ui, theme, "No hosts yet. Connect to one with user@host, add Host entries to ~/.ssh/config, or attach to a running container with Remote: Attach to Running Container.");
         }
         ScrollArea::vertical().id_salt("remote").auto_shrink(false).show(ui, |ui| {
             for row in &rows {
@@ -807,7 +834,7 @@ impl Remote {
                         }
                     });
                 }
-                Dialog::Confirm { title, text, button, .. } => {
+                Dialog::Confirm { title, text, button, .. } | Dialog::Share { title, text, button, .. } => {
                     ui.heading(title.as_str());
                     ui.add(egui::Label::new(text.as_str()).wrap());
                     ui.add_space(10.0);
@@ -828,8 +855,21 @@ impl Remote {
             (false, _) => None,
             (true, Dialog::Input { ask, text, local, .. }) => Some(Answer::Input(ask, text.trim().to_owned(), local.trim().to_owned())),
             (true, Dialog::Confirm { host, job, reconnect, .. }) => Some(Answer::Confirm(host, job, reconnect)),
+            (true, Dialog::Share { port, client, .. }) => Some(Answer::Share(port, client)),
         }
     }
+}
+
+fn share_text(port: u16, node: &Node, client: crate::tunnel::Client) -> String {
+    let process = match (node.host.is_empty(), node.path.is_empty()) {
+        (true, _) => "no process was found".to_owned(),
+        (false, true) => node.host.clone(),
+        (false, false) => format!("{} (pid {})", node.host, node.path),
+    };
+    format!(
+        "This publishes port {port} of this computer to the internet. Listening on it: {process}. Halo will run: {}\n\nAnyone who gets the public address can reach that port without signing in until you stop the tunnel in the Ports tab or close Halo.",
+        client.line(port)
+    )
 }
 
 impl Halo {
@@ -839,7 +879,8 @@ impl Halo {
     }
 
     pub(crate) fn remote_ports(&mut self, ui: &mut Ui, rect: Rect) -> Rect {
-        let height = (26.0 + 22.0 * self.remote.forwards.len() as f32).min(rect.height());
+        let rows = self.remote.forwards.len() + self.remote.tunnels.items.len();
+        let height = (52.0 + 22.0 * rows as f32).min(rect.height());
         let top = Rect::from_min_size(rect.min, vec2(rect.width(), height));
         let theme = self.theme.clone();
         ui.scope_builder(UiBuilder::new().max_rect(top.shrink2(vec2(14.0, 0.0))), |ui| {
@@ -859,14 +900,50 @@ impl Halo {
                     self.cmds.push(Command::RemoteAt(Op::StopForward, Node { host: f.host.clone(), line: f.id as usize, ..Default::default() }));
                 }
             }
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+            ui.painter().text(pos2(head.left(), head.center().y), Align2::LEFT_CENTER, "PUBLIC TUNNELS", FontId::proportional(ui::SMALL), theme.text_dim);
+            if crate::testing::hover_button(ui, &theme, head, 0, icons::PLUS, "Share a Port Publicly...") {
+                self.cmds.push(Command::Remote(Op::Share));
+            }
+            for t in &self.remote.tunnels.items {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+                ui::row_bg(ui, &theme, r, resp.id, resp.hovered(), false);
+                let (label, name) = match &t.url {
+                    Some(url) => (format!("{url}  {}  localhost:{}", icons::ARROW_LEFT, t.port), format!("Port {} is public at {url}", t.port)),
+                    None => (format!("Starting {} for port {}...", t.client.program(), t.port), format!("Starting a tunnel for port {}", t.port)),
+                };
+                ui::item(ui, &resp, ui::Role::ListItem, &name, false);
+                let room = r.width() - if t.url.is_some() { 90.0 } else { 40.0 };
+                ui::fit(ui, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &label, FontId::proportional(ui::BODY), theme.text, room);
+                if crate::testing::hover_button(ui, &theme, r, 0, icons::X, "Stop Sharing") {
+                    self.cmds.push(Command::RemoteAt(Op::StopShare, Node { line: t.id as usize, ..Default::default() }));
+                }
+                if let Some(url) = &t.url {
+                    if crate::testing::hover_button(ui, &theme, r, 1, icons::ARROW_SQUARE_OUT, "Open in Browser") {
+                        ui::open_url(url);
+                    }
+                    if crate::testing::hover_button(ui, &theme, r, 2, icons::COPY, "Copy Address") {
+                        ui.ctx().copy_text(url.clone());
+                    }
+                }
+            }
         });
         Rect::from_min_max(pos2(rect.left(), rect.top() + height), rect.max)
     }
 
+    fn remote_transport(&self, host: &str) -> Result<Arc<dyn Transport>, String> {
+        if proto::is_container(host) {
+            let name = proto::container_of(host)?;
+            let (program, args) = self.docker.command(crate::docker::exec_args(false, None, None, name, &["sh"]));
+            return Ok(Arc::new(Exec(program, args)));
+        }
+        Ok(Arc::new(proto::Ssh(proto::parse_target(host)?)))
+    }
+
     fn remote_connect(&mut self, host: &str, save: bool, ctx: &egui::Context) {
-        match proto::parse_target(host) {
-            Ok(target) => {
-                self.remote.connect(host, Arc::new(proto::Ssh(target)), save, ctx);
+        match self.remote_transport(host) {
+            Ok(transport) => {
+                self.remote.connect(host, transport, save && !proto::is_container(host), ctx);
                 self.reveal(View::Remote);
             }
             Err(error) => ui::notify_error(error),
@@ -900,6 +977,12 @@ impl Halo {
     pub(crate) fn remote_frame(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.remote.rx.try_recv() {
             self.remote_event(msg, ctx);
+        }
+        for note in self.remote.tunnels.poll() {
+            match note {
+                crate::tunnel::Note::Up(port, url) => ui::notify_info(format!("Port {port} is public at {url}. Stop it from the Ports tab.")),
+                crate::tunnel::Note::Down(text) => ui::notify_error(text),
+            }
         }
         if self.remote.dialog.is_some()
             && let Some(answer) = self.remote.dialog_ui(ctx, &self.theme)
@@ -1074,6 +1157,14 @@ impl Halo {
                     ui::notify(format!("Connect to {host} first."));
                 }
             }
+            Answer::Share(port, client) => match self.remote.tunnels.start(client, port, ctx) {
+                Ok(_) => {
+                    self.session.panel = true;
+                    self.reveal(View::Ports);
+                    ui::notify_info(format!("Starting {} for port {port}. The public address appears in the Ports tab.", client.program()));
+                }
+                Err(error) => ui::notify_error(error),
+            },
             Answer::Input(Ask::Connect, text, _) => match proto::parse_target(&text) {
                 Ok(target) => self.remote_connect(&target.key(), true, ctx),
                 Err(error) => ui::notify_error(error),
@@ -1112,6 +1203,56 @@ impl Halo {
                     }
                     Err(error) => ui::notify_error(error),
                 }
+            }
+        }
+    }
+
+    fn remote_attach_pick(&mut self) {
+        let running: Vec<_> = self.docker.lists.containers.iter().filter(|c| c.state == "running" && proto::container_name(&c.name).is_ok()).collect();
+        match (&self.docker.state, running.is_empty()) {
+            (crate::docker::State::Missing(e) | crate::docker::State::Down(e), _) => ui::notify_error(format!("Could not list containers: {e}")),
+            (_, true) => ui::notify_info("No containers are running."),
+            _ => {
+                let items = running.into_iter().map(|c| (c.name.clone(), format!("{}  {}", c.image, c.status), Command::RemoteAt(Op::AttachTo, container_node(&c.name))));
+                self.search.pick("Select a running container", items.collect());
+            }
+        }
+    }
+
+    fn tunnel_share(&mut self, given: Option<Node>) {
+        let Some(node) = given else {
+            return match self.bottom.listening() {
+                None => {
+                    self.session.panel = true;
+                    self.reveal(View::Ports);
+                    ui::notify_info("Wait for the Ports tab to list the listening ports, then run the command again or use the share button of a port.");
+                }
+                Some(rows) if rows.is_empty() => ui::notify_info("No listening TCP ports were found."),
+                Some(rows) => {
+                    let items = rows.into_iter().map(|(port, process, pid)| (port.to_string(), process.clone(), Command::RemoteAt(Op::Share, Node { host: process, path: pid, dir: false, line: port as usize })));
+                    self.search.pick("Select a port to share publicly", items.collect());
+                }
+            };
+        };
+        let Some(port) = u16::try_from(node.line).ok().filter(|p| *p > 0) else { return ui::notify_error("Ports are numbers from 1 to 65535.") };
+        if self.remote.tunnels.items.iter().any(|t| t.port == port) {
+            return ui::notify_info(format!("Port {port} is already shared."));
+        }
+        let client = match crate::tunnel::choose(&crate::tunnel::installed(), &self.settings.tunnel_client) {
+            Ok(client) => client,
+            Err(error) => return ui::notify_error(error),
+        };
+        let text = share_text(port, &node, client);
+        self.remote.dialog = Some(Dialog::Share { title: format!("Share port {port} publicly?"), text, button: "Share Publicly".into(), port, client });
+    }
+
+    fn tunnel_stop(&mut self, given: Option<Node>) {
+        match given {
+            Some(node) => self.remote.tunnels.stop(node.line as u64),
+            None if self.remote.tunnels.items.is_empty() => ui::notify_info("No ports are shared."),
+            None => {
+                let items = self.remote.tunnels.items.iter().map(|t| (format!("Port {}", t.port), t.url.clone().unwrap_or_default(), Command::RemoteAt(Op::StopShare, Node { line: t.id as usize, ..Default::default() })));
+                self.search.pick("Select a shared port to stop", items.collect());
             }
         }
     }
@@ -1159,23 +1300,53 @@ impl Halo {
                     self.search.pick("Select a port forward to stop", items.collect());
                 }
             },
-            Op::Terminal | Op::Forward if node.is_none() => self.remote_pick(op, known, "Select a host"),
+            Op::Attach => {
+                self.docker.attach = true;
+                self.docker.refresh(ctx);
+            }
+            Op::AttachPick => self.remote_attach_pick(),
+            Op::AttachTo => match given {
+                Some(node) => match proto::container_of(&node.host) {
+                    Ok(_) => self.remote_connect(&node.host, false, ctx),
+                    Err(error) => ui::notify_error(error),
+                },
+                None => ui::notify_info("Pick a running container with Remote: Attach to Running Container."),
+            },
+            Op::Share => self.tunnel_share(given),
+            Op::StopShare => self.tunnel_stop(given),
+            Op::Terminal | Op::Forward if node.is_none() => {
+                let hosts = known.into_iter().filter(|h| op == Op::Terminal || !proto::is_container(h)).collect();
+                self.remote_pick(op, hosts, "Select a host")
+            }
+            Op::Forward if node.as_ref().is_some_and(|n| proto::is_container(&n.host)) => {
+                ui::notify_info("Port forwarding does not apply to a running container: its ports are published when it is created (docker run -p, or forwardPorts in devcontainer.json).")
+            }
             Op::Terminal => {
                 let node = node.unwrap_or_default();
-                let target = match proto::parse_target(&node.host) {
-                    Ok(target) => target,
-                    Err(error) => return ui::notify_error(error),
-                };
                 let root = self.remote.info(&node.host).and(self.remote.link(&node.host)).and_then(|l| l.root.clone());
                 let dir = match (node.path.is_empty(), node.dir) {
                     (true, _) => root,
                     (false, true) => Some(node.path.clone()),
                     (false, false) => Some(proto::parent(&node.path)),
                 };
-                let mut args = vec!["-t".to_owned()];
-                args.extend(target.args());
-                args.extend(dir.map(|d| format!("cd {} && exec $SHELL -l", proto::quote(&d))));
-                match self.bottom.launch(&format!("ssh {}", node.host), "ssh", &args, None, &[], ctx) {
+                let launch = if proto::is_container(&node.host) {
+                    proto::container_of(&node.host).map(|name| {
+                        let (program, args) = self.docker.command(crate::docker::shell_args(name, dir.as_deref(), None));
+                        (format!("docker exec {name}"), program, crate::docker::native(args))
+                    })
+                } else {
+                    proto::parse_target(&node.host).map(|target| {
+                        let mut args = vec!["-t".to_owned()];
+                        args.extend(target.args());
+                        args.extend(dir.map(|d| format!("cd {} && exec $SHELL -l", proto::quote(&d))));
+                        (format!("ssh {}", node.host), "ssh".to_owned(), args)
+                    })
+                };
+                let (title, program, args) = match launch {
+                    Ok(launch) => launch,
+                    Err(error) => return ui::notify_error(error),
+                };
+                match self.bottom.launch(&title, &program, &args, None, &[], ctx) {
                     Ok(_) => self.session.panel = true,
                     Err(error) => ui::notify_error(error),
                 }
@@ -1294,6 +1465,65 @@ mod tests {
         assert!(check(&Ask::NewFile("h".into(), "/".into()), "a/b", "").is_err() && check(&Ask::Rename("h".into(), "/a".into()), "b c", "").is_ok());
         assert!(check(&Ask::Forward("h".into()), "8080", "").is_ok() && check(&Ask::Forward("h".into()), "8080", "0").is_err());
         assert!(check(&Ask::Folder("h".into()), "relative", "").is_err() && check(&Ask::Folder("h".into()), "~/src", "").is_ok());
+    }
+
+    #[test]
+    fn a_container_is_a_transport_like_an_ssh_host() {
+        let Some(sh) = local_sh() else { return };
+        let dir = temp("container");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("a.txt"), "needle\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut remote = Remote { config: Some(vec![]), ..Default::default() };
+        let host = container_node("web").host;
+        assert_eq!(host, "docker://web");
+        remote.connect(&host, Arc::new(Exec(sh.to_string_lossy().into_owned(), vec!["-s".into()])), false, &ctx);
+        let root = posix(&dir);
+        remote.links[0].root = Some(root.clone());
+        remote.links[0].open.insert(root.clone());
+        assert!(pump(&mut remote, |e| matches!(e, Event::Connected(Ok(_)))).is_some());
+        remote.list(&host, &root);
+        assert!(pump(&mut remote, |e| matches!(e, Event::Listed(..))).is_some());
+        let settings = Settings::default();
+        let rows = remote.rows(&settings);
+        let labels: Vec<(&str, Kind, usize)> = rows.iter().map(|r| (r.label.as_str(), r.kind, r.depth)).collect();
+        assert_eq!(labels, [("web (container)", Kind::Host, 0), (root.as_str(), Kind::Dir, 1), ("src", Kind::Dir, 2), ("a.txt", Kind::File, 2)]);
+        let ready = remote.ops(&rows[0], &settings);
+        assert!(ready.contains(&Op::Terminal) && ready.contains(&Op::Disconnect) && !ready.contains(&Op::Forward), "{ready:?}");
+        let idle = Row { node: container_node("db"), kind: Kind::Host, depth: 0, label: "db (container)".into(), detail: String::new(), open: None, problem: None };
+        assert_eq!(remote.ops(&idle, &settings), [Op::Connect, Op::Terminal]);
+        remote.query = "NEEDLE".into();
+        remote.start_search(&host, &root, &ctx).unwrap();
+        assert!(pump(&mut remote, |e| matches!(e, Event::Searched(None))).is_some());
+        assert_eq!(remote.hits.iter().map(|h| (h.path.clone(), h.line)).collect::<Vec<_>>(), [(proto::join(&root, "a.txt"), 1)]);
+        remote.disconnect(&host);
+        assert!(remote.links.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn containers_are_validated_and_never_forwarded_or_shared_without_a_click() {
+        let ctx = egui::Context::default();
+        let mut app = Halo::build(&ctx, Settings::default(), crate::settings::Session::default());
+        app.remote.config = Some(vec![]);
+        assert!(app.remote_transport("docker://web").is_ok() && app.remote_transport("me@box:22").is_ok());
+        for bad in ["docker://", "docker://-x", "docker://a b", "docker://a;b"] {
+            assert!(app.remote_transport(bad).is_err(), "{bad}");
+        }
+        app.remote_exec(Command::RemoteAt(Op::Forward, container_node("web")), &ctx);
+        assert!(app.remote.dialog.is_none() && app.remote.forwards.is_empty());
+        app.remote_exec(Command::RemoteAt(Op::AttachTo, container_node("-x")), &ctx);
+        app.remote_exec(Command::RemoteAt(Op::AttachTo, Node::default()), &ctx);
+        assert!(app.remote.links.is_empty());
+        assert!(app.remote.tunnels.items.is_empty());
+        app.tunnel_share(Some(Node { host: "node".into(), path: "7".into(), dir: false, line: 0 }));
+        app.tunnel_share(Some(Node { host: "node".into(), path: "7".into(), dir: false, line: 70000 }));
+        assert!(app.remote.dialog.is_none());
+        app.remote_answer(Answer::Share(0, crate::tunnel::Client::Cloudflared), &ctx);
+        assert!(app.remote.tunnels.items.is_empty());
+        let text = share_text(3000, &Node { host: "node.exe".into(), path: "812".into(), dir: false, line: 3000 }, crate::tunnel::Client::Devtunnel);
+        assert!(text.contains("port 3000") && text.contains("node.exe (pid 812)") && text.contains("devtunnel host -p 3000 --allow-anonymous") && text.contains("without signing in"), "{text}");
+        assert!(share_text(80, &Node::default(), crate::tunnel::Client::Cloudflared).contains("no process was found"));
     }
 
     #[test]
