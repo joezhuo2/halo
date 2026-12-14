@@ -1,6 +1,6 @@
 use eframe::egui;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -77,11 +77,12 @@ fn same_publisher(running: (&str, &str), download: (&str, &str)) -> Result<(), S
 }
 
 fn swap(exe: &Path, fresh: &Path) -> Result<(), String> {
-    let old = exe.with_extension("old");
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old).map_err(|e| e.to_string())?;
+    let olds: Vec<PathBuf> = ["old", "old1", "old2", "old3", "old4", "old5", "old6", "old7"].iter().map(|ext| exe.with_extension(ext)).collect();
+    olds.iter().for_each(|old| drop(std::fs::remove_file(old)));
+    let old = olds.iter().find(|old| !old.exists()).ok_or("older versions of the program are still running")?;
+    std::fs::rename(exe, old).map_err(|e| e.to_string())?;
     std::fs::rename(fresh, exe).map_err(|e| {
-        let _ = std::fs::rename(&old, exe);
+        let _ = std::fs::rename(old, exe);
         e.to_string()
     })
 }
@@ -319,6 +320,12 @@ mod tests {
         assert_eq!(sha256(&fresh).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         swap(&exe, &fresh).unwrap();
         assert_eq!((std::fs::read_to_string(&exe).unwrap().as_str(), std::fs::read_to_string(dir.join("halo.old")).unwrap().as_str()), ("abc", "old"));
+        std::fs::remove_file(dir.join("halo.old")).unwrap();
+        std::fs::create_dir(dir.join("halo.old")).unwrap();
+        std::fs::create_dir(dir.join("halo.old1")).unwrap();
+        std::fs::write(&fresh, "new").unwrap();
+        swap(&exe, &fresh).unwrap();
+        assert_eq!((std::fs::read_to_string(&exe).unwrap().as_str(), std::fs::read_to_string(dir.join("halo.old2")).unwrap().as_str()), ("new", "abc"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
