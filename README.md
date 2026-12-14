@@ -622,8 +622,9 @@ Each of these can be switched off under **Settings > Text Editor**.
   project), images, volumes and networks through the `docker` command (inside
   WSL for WSL folders). Start, stop, restart, pause or remove a container,
   follow its logs or open a shell in a terminal, inspect it, open a published
-  port in the browser, run or pull an image and prune dangling images. The
-  list follows Docker's events while the view is showing.
+  port in the browser, run or pull an image and prune dangling images, or
+  browse a running container's files in the Remote view. The list follows
+  Docker's events while the view is showing.
 
 ### Database
 
@@ -666,6 +667,68 @@ Each of these can be switched off under **Settings > Text Editor**.
 - Names from the host that cannot be a Windows file name are listed but
   cannot be opened. Downloaded copies live in Halo's settings folder and are
   removed when their tab closes and when Halo starts.
+
+#### Containers
+
+- **Remote: Attach to Running Container...** lists the running containers
+  (through the `docker` command, inside WSL when that is where Docker is) and
+  connects one in the Remote view like an SSH host, over
+  `docker exec -i <container> sh`: browse, open, save, create, rename, delete,
+  download, upload, search and Open Terminal on Host (`docker exec -it -w
+  <folder>`, with bash when the container has it). The container rows of the
+  Docker view offer the same as Browse Files in Remote View. Container names
+  are checked before they reach a command line, the container needs a POSIX
+  `sh` (a Windows container or a distroless image does not work), and port
+  forwarding is not offered for a running container.
+
+### Dev Containers
+
+- **Dev Containers: Reopen Folder in Container** runs the folder's
+  `.devcontainer/devcontainer.json` (or `.devcontainer.json`, comments and
+  trailing commas allowed) with the `docker` command. The build and the start
+  run as visible tasks in the Terminal panel: `docker build` when there is a
+  Dockerfile, then `docker run -d` with the folder bind-mounted at
+  `workspaceFolder` (default `/workspaces/<folder name>`) and a label naming
+  the folder, so the same container is found and reused the next time.
+  `postCreateCommand` runs once, after the first start.
+- While the folder is in its container, new terminals open inside it
+  (`docker exec -it -w <folder>`), and the status bar names the container
+  with Reopen Folder Locally and Rebuild Container. Files are edited through
+  the bind mount, so the editor, search and git keep working locally.
+  Rebuild Container removes the container and creates it again.
+- Supported keys: `name`, `image`, `build.dockerfile` (or `dockerFile`),
+  `build.context` (or `context`), `build.args`, `workspaceFolder`,
+  `workspaceMount`, `mounts` (strings), `forwardPorts` (numbers, published on
+  `127.0.0.1` only), `containerEnv`, `remoteUser`, `runArgs`,
+  `postCreateCommand` (string or array) and `overrideCommand`. The variables
+  `${localWorkspaceFolder}`, `${localWorkspaceFolderBasename}`,
+  `${containerWorkspaceFolder}` and `${containerWorkspaceFolderBasename}` are
+  expanded. `$schema`, `customizations`, `hostRequirements` and
+  `portsAttributes` are accepted and have no effect. Any other key
+  (`features`, `dockerComposeFile`, `initializeCommand`, `postStartCommand`,
+  `remoteEnv`, `capAdd`...) is listed as not supported in the confirmation and
+  in a notification, never silently ignored. `dockerfile` and `context` must
+  stay inside the folder.
+- The file comes from the repository, so Halo refuses it in a folder that is
+  not trusted, and the first time for a folder (and whenever the commands it
+  would run change) it shows the exact `docker` commands and asks before
+  running them. It also warns when `runArgs` widens access (`--privileged`,
+  `-v`, `-p`, `--network`...).
+
+### Tunnels
+
+- **Ports: Share a Port Publicly...**, or the share button on a row of the
+  Ports tab, publishes a local port through a tunnel client you already have
+  installed: `cloudflared tunnel --url http://localhost:<port>` or `devtunnel
+  host -p <port> --allow-anonymous`. Halo uses the one it finds on `PATH`;
+  with both, the `tunnel_client` setting picks one (automatic prefers
+  cloudflared). It downloads nothing: with neither installed it says which
+  to install.
+- Halo always asks first, naming the port, the process listening on it and
+  the command that will run, and starts nothing without that click. The
+  public address is read from the client's output and listed in the Ports
+  tab with Copy, Open in Browser and Stop. The client is stopped with Stop or
+  when Halo exits. `devtunnel` needs `devtunnel user login` once.
 
 ### Search
 
@@ -924,6 +987,14 @@ The sun or moon at the right end of the status bar also switches the theme.
   Sixel and iTerm image sequences before they reach Halo.
 - High contrast and reduced motion follow the operating system on Windows
   only.
+- Dev containers use the bind mount, so language servers, tasks, the debugger
+  and git run on this computer, not in the container; only new terminals run
+  inside it. Compose and `features` are not supported, Halo does not run
+  `initializeCommand` or the other lifecycle commands, and a folder stays "in"
+  its container only until Halo exits (reopening finds the same container).
+  Attaching to a container and the Remote view need `sh` in it.
+- Tunnels need `cloudflared` or `devtunnel` installed; Halo has no relay of
+  its own, so there is no VS Code tunnel service.
 
 ## Screenshots
 

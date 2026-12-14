@@ -3,7 +3,7 @@
 Maps each visible part of Halo's UI (egui/eframe, immediate mode) to the source file and fn that draws it.
 How to use: find the surface below, then the region row, then open the file and jump to the named fn/struct. All paths are under `src/`.
 
-Frame order (`Halo::frame` in `app.rs`): `titlebar` -> `statusbar` -> `workbench` -> `floating` -> `debug_frame`/`testing_frame`/`database_frame`/`docker_frame`/`remote_frame` -> `dialogs`.
+Frame order (`Halo::frame` in `app.rs`): `titlebar` -> `statusbar` -> `workbench` -> `floating` -> `debug_frame`/`testing_frame`/`database_frame`/`docker_frame`/`remote_frame`/`devcontainer_frame` -> `dialogs`.
 
 ## 1. Main window overview
 
@@ -229,8 +229,9 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Output channel view | Log text with filter | `output.rs` | `ui` |
 | Debug Console | REPL + output | `debug.rs` | `Console::ui`; `BottomPanel::debug_ui` |
 | Test Results output | Raw test output | `terminal.rs` | `test_output_ui` |
-| Ports table | Listening ports | `terminal.rs` | `BottomPanel::ports_ui`, `list_ports`, `struct PortRow` |
-| SSH port forwards | Rows above the ports table | `remote.rs` | `Halo::remote_ports` |
+| Ports table (share button on each row) | Listening ports | `terminal.rs` | `BottomPanel::ports_ui`, `list_ports`, `struct PortRow` |
+| SSH port forwards, public tunnels | Two lists above the ports table; tunnels have copy, open and stop buttons | `remote.rs`, `tunnel.rs` | `Halo::remote_ports`, `Tunnels` |
+| Dev container build and start | Visible tasks in the Terminal panel | `devcontainer.rs` | `Halo::dev_step` |
 | Empty-state text | "Nothing here" | `terminal.rs` | `empty` |
 | Task runner | Run task into panel | `tasks.rs` | `Tasks` |
 | File watchers | Run a task when a matching file is saved (no region of its own; edited in Settings, Run and Tasks) | `watchers.rs` | `Watchers::update`; `settings_page.rs` `watchers` |
@@ -276,7 +277,9 @@ floating: [continue][step][...] toolbar, top-centre
 | Docker containers/images | Rows with actions | `docker.rs` | `Docker::ui`, `Docker::row`, `Halo::docker_view` |
 | Docker confirm dialog | Modal | `docker.rs` | `Docker::confirm_ui`, `Docker::frame` |
 | Remote hosts tree + search | SSH hosts, folders, grep hits | `remote.rs` | `Remote::ui`, `Remote::row_ui`, `Remote::hits_ui`, `Halo::remote_view` |
-| Remote input/confirm dialog | Modal | `remote.rs` | `Remote::dialog_ui`, `Halo::remote_frame` |
+| Remote input/confirm dialog (also the share-a-port confirmation) | Modal | `remote.rs` | `Remote::dialog_ui`, `Halo::remote_frame` |
+| Docker container attached in Remote | A host row with a cube icon, same tree | `remote.rs` | `Remote::row_ui`, `Halo::remote_attach_pick` |
+| Dev container confirmation | Modal listing the docker commands | `devcontainer.rs` | `Halo::dev_confirm_ui`, `Halo::devcontainer_frame` |
 | HTTP client / live server | `.http` runner, live preview | `http_client.rs`, `live_server.rs` | module-level |
 
 ## 13. Status bar
@@ -287,8 +290,9 @@ floating: [continue][step][...] toolbar, top-centre
 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
-| Whole bar, every item (left to right) | WSL, recording, trust, vim, problems, git branch/sync, blame, update, notification bell, theme, AI, language, indent, encoding, EOL, line:col | `statusbar.rs` | `Halo::statusbar` |
+| Whole bar, every item (left to right) | WSL, dev container, recording, trust, vim, problems, git branch/sync, blame, update, notification bell, theme, AI, language, indent, encoding, EOL, line:col | `statusbar.rs` | `Halo::statusbar` |
 | One clickable item | Hover/active styling | `statusbar.rs` | `item` |
+| Dev container item | Container name, menu with Reopen Folder Locally and Rebuild Container | `devcontainer.rs` | `Halo::devcontainer_status` |
 | Language/indent/encoding/EOL pickers | Popup menus on click | `statusbar.rs` | `Halo::statusbar`, `enum Pick` |
 | Bell position (for toast anchoring) | Notification bell | `notifications.rs` | `set_bell` |
 
