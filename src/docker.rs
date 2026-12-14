@@ -31,11 +31,12 @@ pub enum Op {
     Down,
     Run,
     Pull,
+    Files,
 }
 
 use Op::*;
 
-pub const OPS: [Op; 18] = [Refresh, Prune, Start, Stop, Restart, Pause, Unpause, Remove, Logs, Shell, Inspect, Browse, CopyId, CopyName, Up, Down, Run, Pull];
+pub const OPS: [Op; 19] = [Refresh, Prune, Start, Stop, Restart, Pause, Unpause, Remove, Logs, Shell, Inspect, Browse, CopyId, CopyName, Up, Down, Run, Pull, Files];
 
 impl Op {
     pub fn label(self) -> &'static str {
@@ -58,6 +59,7 @@ impl Op {
             Down => "Docker Compose: Down...",
             Run => "Docker Images: Run...",
             Pull => "Docker Images: Pull...",
+            Files => "Docker Containers: Browse Files in Remote View...",
         }
     }
 
@@ -81,6 +83,7 @@ impl Op {
             Down => "Compose Down",
             Run => "Run",
             Pull => "Pull",
+            Files => "Browse Files",
         }
     }
 
@@ -94,6 +97,7 @@ impl Op {
             Logs => icons::SCROLL,
             Shell => icons::TERMINAL,
             Pull => icons::DOWNLOAD_SIMPLE,
+            Files => icons::FOLDER_OPEN,
             _ => icons::INFO,
         }
     }
@@ -123,6 +127,7 @@ pub enum Plan {
     Terminal(String, Vec<String>),
     Copy(String),
     Browse(String),
+    Files(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -207,6 +212,7 @@ pub struct Docker {
     loading: bool,
     pending: bool,
     via_wsl: bool,
+    pub attach: bool,
     wsl: Option<PathBuf>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -233,6 +239,7 @@ impl Default for Docker {
             loading: false,
             pending: false,
             via_wsl: false,
+            attach: false,
             wsl: None,
             tx,
             rx,
@@ -264,7 +271,55 @@ fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| a.to_string()).collect()
 }
 
-fn exec(program: &str, args: &[String]) -> Result<String, Fail> {
+pub fn exec_args(tty: bool, dir: Option<&str>, user: Option<&str>, container: &str, tail: &[&str]) -> Vec<String> {
+    let mut args = strings(&["exec", if tty { "-it" } else { "-i" }]);
+    for (flag, value) in [("-w", dir), ("-u", user)] {
+        if let Some(value) = value {
+            args.extend([flag.to_owned(), value.to_owned()]);
+        }
+    }
+    args.push(container.to_owned());
+    args.extend(strings(tail));
+    args
+}
+
+pub fn shell_args(container: &str, dir: Option<&str>, user: Option<&str>) -> Vec<String> {
+    exec_args(true, dir, user, container, &["sh", "-c", SHELL])
+}
+
+fn win_quote(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_owned();
+    }
+    let (mut out, mut slashes) = (String::from('"'), 0);
+    for c in arg.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(slashes * 2 + 1));
+                out.push('"');
+                slashes = 0;
+            }
+            _ => {
+                out.push_str(&"\\".repeat(slashes));
+                out.push(c);
+                slashes = 0;
+            }
+        }
+    }
+    out.push_str(&"\\".repeat(slashes * 2));
+    out.push('"');
+    out
+}
+
+pub fn native(args: Vec<String>) -> Vec<String> {
+    match cfg!(windows) {
+        true => args.iter().map(|a| win_quote(a)).collect(),
+        false => args,
+    }
+}
+
+pub(crate) fn exec(program: &str, args: &[String]) -> Result<String, Fail> {
     match crate::terminal::hidden_command(program).args(args).stdin(Stdio::null()).output() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(Fail::Missing(format!("{program}: {error}"))),
         Err(error) => Err(Fail::Failed(format!("Could not run {program}: {error}"))),
@@ -406,6 +461,7 @@ impl Docker {
                     Shell if running && self.lists.os == "windows" => Some(Plan::Terminal(format!("{} (shell)", c.name), strings(&["exec", "-it", id, "cmd"]))),
                     Shell if running => Some(Plan::Terminal(format!("{} (shell)", c.name), strings(&["exec", "-it", id, "sh", "-c", SHELL]))),
                     Inspect => Some(Plan::Run(strings(&["container", "inspect", id]), Then::Inspect(c.name.clone()))),
+                    Files if running => Some(Plan::Files(c.name.clone())),
                     Browse => c.ports.first().map(|p| Plan::Browse(format!("http://localhost:{p}"))),
                     CopyId => Some(Plan::Copy(c.id.clone())),
                     CopyName => Some(Plan::Copy(c.name.clone())),
@@ -550,7 +606,7 @@ impl Docker {
             Plan::Confirm(text, button, args, then) => self.confirm = Some((text, button, target, args, then)),
             Plan::Copy(text) => ctx.copy_text(text),
             Plan::Browse(url) => ui::open_url(&url),
-            Plan::Terminal(..) => {}
+            Plan::Terminal(..) | Plan::Files(_) => {}
         }
     }
 
@@ -586,6 +642,9 @@ impl Docker {
                     Ok(lists) => (self.state, self.lists) = (State::Ready, lists),
                     Err(Fail::Missing(e)) => self.state = State::Missing(e),
                     Err(Fail::Failed(e)) => self.state = State::Down(e),
+                }
+                if std::mem::take(&mut self.attach) {
+                    cmds.push(Command::RemoteAt(crate::remote::Op::AttachPick, Default::default()));
                 }
                 if std::mem::take(&mut self.pending) {
                     self.refresh(ctx);
@@ -830,6 +889,7 @@ impl Halo {
                         Err(error) => ui::notify_error(error),
                     }
                 }
+                Some(Plan::Files(name)) => self.cmds.push(Command::RemoteAt(crate::remote::Op::AttachTo, crate::remote::container_node(&name))),
                 Some(plan) => self.docker.act(target, plan, ctx),
                 None => {}
             },
@@ -901,6 +961,16 @@ not json"#;
     }
 
     #[test]
+    fn builds_exec_arguments_and_quotes_them_for_windows() {
+        assert_eq!(shell_args("a1", None, None), s(&["exec", "-it", "a1", "sh", "-c", SHELL]));
+        assert_eq!(shell_args("a1", Some("/work space"), Some("vscode")), s(&["exec", "-it", "-w", "/work space", "-u", "vscode", "a1", "sh", "-c", SHELL]));
+        assert_eq!(exec_args(false, None, None, "a1", &["sh"]), s(&["exec", "-i", "a1", "sh"]));
+        let quoted: Vec<String> = ["plain", "has space", "", "q\"uote", "tail\\", "a b\\"].iter().map(|a| win_quote(a)).collect();
+        assert_eq!(quoted, ["plain", "\"has space\"", "\"\"", "\"q\\\"uote\"", "tail\\", "\"a b\\\\\""]);
+        assert_eq!(native(s(&["a b"])), if cfg!(windows) { s(&["\"a b\""]) } else { s(&["a b"]) });
+    }
+
+    #[test]
     fn builds_argument_vectors_for_actions() {
         let d = docker();
         let c = |id: &str| Target::Container(id.into());
@@ -919,6 +989,8 @@ not json"#;
         assert_eq!(d.plan(Inspect, &c("a1")), Some(Plan::Run(s(&["container", "inspect", "a1"]), Then::Inspect("web-proxy-1".into()))));
         assert_eq!(d.plan(Browse, &c("a1")), Some(Plan::Browse("http://localhost:8080".into())));
         assert_eq!(d.plan(Browse, &c("b2")), None);
+        assert_eq!(d.plan(Files, &c("a1")), Some(Plan::Files("web-proxy-1".into())));
+        assert_eq!(d.plan(Files, &c("b2")), None);
         assert_eq!(d.plan(CopyName, &c("a1")), Some(Plan::Copy("web-proxy-1".into())));
         assert_eq!(d.plan(Stop, &c("missing")), None);
         let web = Target::Project("web".into());
@@ -940,7 +1012,7 @@ not json"#;
         assert_eq!(win.plan(Shell, &c("a1")), Some(Plan::Terminal("web-proxy-1 (shell)".into(), s(&["exec", "-it", "a1", "cmd"]))));
         assert_eq!(d.targets(Up).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["web"]);
         assert_eq!(d.targets(Unpause).iter().map(|t| t.2.clone()).collect::<Vec<_>>(), [c("c3")]);
-        assert_eq!(d.ops(&c("a1")), [Stop, Restart, Pause, Remove, Logs, Shell, Inspect, Browse, CopyId, CopyName]);
+        assert_eq!(d.ops(&c("a1")), [Stop, Restart, Pause, Remove, Logs, Shell, Inspect, Browse, CopyId, CopyName, Files]);
     }
 
     #[test]
