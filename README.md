@@ -670,6 +670,54 @@ Each of these can be switched off under **Settings > Text Editor**.
   `liveServer.settings.*` set the host, port, ignored folders and whether a
   browser opens.
 
+### Live Share
+
+Edit the files of one folder together, in real time, with people using their
+own Halo. Guests connect straight to the host: there is no server or account.
+
+- **Host**: open a folder and run **Live Share: Start Session** (command
+  palette or the **Live Share** view in the side bar). Type the name others
+  see, choose whether guests can only read, and press Start. The join code is
+  copied; send it to the people you invite. **Live Share: Copy Join Code**
+  copies it again and **Live Share: Stop Session** ends the session and closes
+  the port. The Live Share view lists who joined (with a button to follow or
+  remove each one) and an activity log with every refused request.
+- **Guest**: run **Live Share: Join Session**, paste the code and your name.
+  The Live Share view shows the shared files; click one to open it. Save
+  (`Ctrl+S`) saves on the host's disk; **Save As** writes a copy on your own
+  disk. When the session ends or the connection drops, shared tabs turn
+  read-only and nothing is written to your disk.
+- Everyone sees the others' cursors and selections in their colour with their
+  name. **Live Share: Follow Participant** (or the crosshair button in the
+  view) makes your editor follow that person's file and cursor until you type
+  or scroll. A status bar item shows the session while one is running.
+- What is shared: text files under the host's open folder, up to the
+  large-file size (`large_mb`, 20 MB by default). Files hidden by
+  `files_exclude`, anything under `.git` and secret files such as `.env`,
+  `.pem` or `.npmrc` are never listed or opened. A file a guest opens also
+  opens as a tab on the host, and edits go through the host's normal editing,
+  so undo, unsaved state and language features keep working there. Guests
+  cannot run commands, tasks, terminals or settings on the host.
+- **Reaching the host**: by default the host listens on 127.0.0.1 only, on a
+  port the system picks, so only the same computer can join. To invite
+  someone else, either tick **Share on the local network** in the start dialog
+  (it listens on the address you choose, and anyone on that network who has
+  the code can edit the shared files), or forward the port yourself. With SSH
+  the guest runs `ssh -N -L PORT:127.0.0.1:PORT you@host-machine`, using the
+  port from the code on both sides, and then uses the code unchanged. With
+  another tunnel, replace the address and port in the code
+  (`halo-share:ADDRESS:PORT/...`) with the tunnel's; the rest stays the same.
+- Security: every session gets a fresh self-signed certificate and a random
+  128-bit secret, both in the join code. The connection is TLS 1.3, and a
+  guest accepts only the certificate whose SHA-256 fingerprint is in the code,
+  so a tunnel or the network cannot read or change the traffic. The host then
+  checks the secret (in constant time) before a guest can do anything. Every
+  path a guest sends is checked against the shared folder (no `..`, absolute
+  paths, drive letters, UNC paths or symbolic links out of it), every message
+  has a size limit, and a guest that sends a malformed or oversized message, or
+  floods, is disconnected. Treat the code like a password: anyone who has it
+  can edit the shared files until you stop the session.
+
 ### Docker
 
 - The **Docker** view in the side bar lists containers (grouped by Compose
@@ -1058,6 +1106,11 @@ The sun or moon at the right end of the status bar also switches the theme.
   Attaching to a container and the Remote view need `sh` in it.
 - Tunnels need `cloudflared` or `devtunnel` installed; Halo has no relay of
   its own, so there is no VS Code tunnel service.
+- Live Share shares files only: no shared terminals, debugging or servers,
+  and no audio. Guests get syntax highlighting but no language server
+  features. Guests behind NAT need a port forward or tunnel (there is no relay
+  server), a session holds at most 8 people including the host, and undo on
+  any side also undoes other people's edits in that file.
 
 ## Screenshots
 
