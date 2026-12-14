@@ -23,6 +23,11 @@ All notable changes to Halo are documented here. The format follows
   and untracked changes, and "Edit Sessions: Resume Latest Changes" checks
   and applies them on the other machine (#13).
 
+### Fixed
+
+- A task that runs in the background, without revealing its terminal, no
+  longer switches the active terminal.
+
 ## [0.2.13] - 2026-12-11
 
 ### Changed
