@@ -177,7 +177,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 |---|---|---|---|
 | In-file find box (top-right of editor) | Query, toggles, next/prev, replace row | `editor/mod.rs` | `Editors::find_ui`, `struct Find`, `Editors::refresh_matches` |
 | Match highlights + scrollbar marks | Yellow match boxes | `editor/mod.rs` | `Editors::view` |
-| Search side bar (find in files) | Query, include/exclude, results tree | `find.rs` | `FindPanel::ui`, `search`, `scan` |
+| Search side bar (find in files) | Query, case/word/regex/structural toggles, include/exclude, results tree; structural matching in `editor/ssr.rs` | `find.rs` | `FindPanel::ui`, `search`, `each_file`, `scan` |
 | Terminal find bar | Find in terminal output | `terminal_find.rs` | module `terminal_find`; draw in `Terminal::ui` |
 
 ## 8. Source control side bar

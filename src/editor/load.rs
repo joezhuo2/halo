@@ -504,7 +504,8 @@ mod tests {
         frame(&ctx, &mut editors);
         editors.finish_loads();
         assert!(!deferred(&editors, &paths[2]) && deferred(&editors, &paths[0]) && deferred(&editors, &paths[1]));
-        assert_eq!(editors.replace_in(&paths[0], &crate::editor::Pattern::new("beta", false, false, false).unwrap(), "gamma", false), Ok(1));
+        let beta = crate::editor::Pattern::new("beta", false, false, false).unwrap();
+        assert_eq!(editors.replace_in(&paths[0], |buf| buf.find_all(&beta, None).into_iter().map(|(a, b)| (a, b, "gamma".to_owned())).collect()), Ok(1));
         assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "alpha gamma\n");
         editors.show_tab(0, 1);
         frame(&ctx, &mut editors);
