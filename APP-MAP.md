@@ -3,7 +3,7 @@
 Maps each visible part of Halo's UI (egui/eframe, immediate mode) to the source file and fn that draws it.
 How to use: find the surface below, then the region row, then open the file and jump to the named fn/struct. All paths are under `src/`.
 
-Frame order (`Halo::frame` in `app.rs`): `titlebar` -> `statusbar` -> `workbench` -> `floating` -> `debug_frame`/`testing_frame`/`database_frame`/`docker_frame` -> `dialogs`.
+Frame order (`Halo::frame` in `app.rs`): `titlebar` -> `statusbar` -> `workbench` -> `floating` -> `debug_frame`/`testing_frame`/`database_frame`/`docker_frame`/`remote_frame` -> `dialogs`.
 
 ## 1. Main window overview
 
@@ -230,6 +230,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Debug Console | REPL + output | `debug.rs` | `Console::ui`; `BottomPanel::debug_ui` |
 | Test Results output | Raw test output | `terminal.rs` | `test_output_ui` |
 | Ports table | Listening ports | `terminal.rs` | `BottomPanel::ports_ui`, `list_ports`, `struct PortRow` |
+| SSH port forwards | Rows above the ports table | `remote.rs` | `Halo::remote_ports` |
 | Empty-state text | "Nothing here" | `terminal.rs` | `empty` |
 | Task runner | Run task into panel | `tasks.rs` | `Tasks` |
 | File watchers | Run a task when a matching file is saved (no region of its own; edited in Settings, Run and Tasks) | `watchers.rs` | `Watchers::update`; `settings_page.rs` `watchers` |
@@ -264,7 +265,7 @@ floating: [continue][step][...] toolbar, top-centre
 | Per-frame hook | Polling + toolbar + dialogs | `debug.rs` | `Halo::debug_frame` |
 | Adapter protocol | DAP client | `dap.rs` | module `dap` |
 
-## 12. Testing, Database, Docker side bars
+## 12. Testing, Database, Docker, Remote side bars
 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
@@ -274,6 +275,8 @@ floating: [continue][step][...] toolbar, top-centre
 | Connection form + dialogs | Add/edit connection | `database.rs` | `form_ui`, `Database::dialogs`, `Halo::database_frame` |
 | Docker containers/images | Rows with actions | `docker.rs` | `Docker::ui`, `Docker::row`, `Halo::docker_view` |
 | Docker confirm dialog | Modal | `docker.rs` | `Docker::confirm_ui`, `Docker::frame` |
+| Remote hosts tree + search | SSH hosts, folders, grep hits | `remote.rs` | `Remote::ui`, `Remote::row_ui`, `Remote::hits_ui`, `Halo::remote_view` |
+| Remote input/confirm dialog | Modal | `remote.rs` | `Remote::dialog_ui`, `Halo::remote_frame` |
 | HTTP client / live server | `.http` runner, live preview | `http_client.rs`, `live_server.rs` | module-level |
 
 ## 13. Status bar

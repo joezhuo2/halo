@@ -540,7 +540,8 @@ Each of these can be switched off under **Settings > Text Editor**.
   saved terminal record was deleted ends within 10 minutes. If the
   background process cannot start, the terminal runs inside Halo as before
   and Halo says so once. AI panel and task terminals are not kept alive.
-- **Ports** lists listening ports with their process. **Output**
+- **Ports** lists listening ports with their process, and the SSH port
+  forwards started from the Remote view. **Output**
   (`Ctrl+Shift+U`) has a channel each for Git, language servers, debugging,
   tasks and Halo itself.
 
@@ -637,6 +638,34 @@ Each of these can be switched off under **Settings > Text Editor**.
   a table tab with Copy as CSV or JSON. Halo asks before running a statement
   that deletes or drops, and SQL files complete the table and column names
   of the active connection.
+
+### Remote (SSH)
+
+- The **Remote** view in the side bar edits files on another machine over
+  SSH with nothing installed there. It uses the system `ssh` (OpenSSH, the
+  Windows one even for WSL folders) and needs a POSIX `sh` on the host. It
+  lists the hosts you saved and the `Host` entries in `~/.ssh/config`;
+  Connect to Host also takes `user@host[:port]`.
+- Halo connects with `BatchMode=yes`, so it never asks for or stores a
+  password: use keys or an ssh agent. If the connection fails, Halo shows
+  ssh's message and offers a terminal running `ssh <host>` where you can
+  answer prompts or accept a new host key.
+- Expand folders to list them, open a file to edit it in a normal tab titled
+  `host:path`, and save to upload it. The upload goes to a temporary file
+  that is then renamed over the original and keeps its mode. If the file
+  changed on the host since it was opened, Halo asks before overwriting. A
+  failed upload keeps the tab unsaved and says why.
+- Right-click for New File, New Folder, Rename, Delete, Download to Local
+  Folder, Upload Local File, Copy Remote Path, Open Terminal on Host (`ssh -t`
+  into that folder) and Forward a Port. Every action is also a `Remote:`
+  command in the palette. The search box runs `grep` on the host and streams the
+  matches; click one to open it at its line.
+- Forwarded ports (`ssh -N -L`, bound to 127.0.0.1) show in the Ports tab
+  and stop on disconnect or exit. A dropped connection shows Reconnect; open
+  tabs stay as they are, and saving while disconnected offers to reconnect.
+- Names from the host that cannot be a Windows file name are listed but
+  cannot be opened. Downloaded copies live in Halo's settings folder and are
+  removed when their tab closes and when Halo starts.
 
 ### Search
 
