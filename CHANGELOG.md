@@ -6,6 +6,29 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.15] - 2026-12-14
+
+### Added
+
+- Syntax selection and motion in Rust, Python, JavaScript, TypeScript, Go,
+  C, C++, Java, C# and JSON files: select the parent (`Alt+O`), first child
+  (`Alt+I`), next (`Alt+N`) and previous (`Alt+P`) syntax node, go or
+  select to the next or previous function, class, parameter and comment,
+  and use the same nodes as Vim text objects. Expand and Shrink Selection
+  follow syntax nodes in these files (#17).
+- Structural search and replace in Find in Files: a code pattern with
+  `$NAME` for one syntax node and `$$$NAME` for several, so `foo($$$ARGS)`
+  replaced by `bar($$$ARGS)` renames every call of `foo` (#17).
+- Terminal Keep Alive (`terminal_keep_alive`, off by default): terminals
+  run in a small background process, so closing Halo leaves their programs
+  running and the next start reconnects to them with their screen and
+  scrollback. Tested on Windows only (#15).
+
+### Fixed
+
+- An update no longer fails while an older version of Halo is still
+  running.
+
 ## [0.2.14] - 2026-12-14
 
 ### Added
