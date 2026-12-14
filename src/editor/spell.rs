@@ -113,7 +113,7 @@ fn known(word: &str) -> bool {
 fn skipped(text: &str) -> Vec<Range<usize>> {
     let mut out = vec![];
     let ticks: Vec<usize> = text.match_indices('`').map(|(at, _)| at).collect();
-    out.extend(ticks.chunks_exact(2).map(|pair| pair[0]..pair[1] + 1));
+    out.extend(ticks.as_chunks::<2>().0.iter().map(|pair| pair[0]..pair[1] + 1));
     let mut start = None;
     for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
         match (start, c.is_whitespace()) {
@@ -225,8 +225,8 @@ fn distance(a: &[char], b: &[char]) -> usize {
     for (i, row) in d.iter_mut().enumerate().take(n + 1) {
         row[0] = i;
     }
-    for j in 0..=m {
-        d[0][j] = j;
+    for (j, cell) in d[0].iter_mut().enumerate().take(m + 1) {
+        *cell = j;
     }
     for i in 1..=n {
         let mut best = usize::MAX;
@@ -333,7 +333,7 @@ impl Cache {
             let text = buf.line_text(line);
             let prose = match (plain, hl.prose(line)) {
                 _ if front.is_some_and(|last| line <= last) => Some(vec![]),
-                (true, _) => Some(vec![0..text.len()]),
+                (true, _) => Some(std::iter::once(0..text.len()).collect()),
                 (false, found) => found.map(|ranges| ranges.to_vec()),
             };
             if let Some(prose) = prose {
@@ -451,7 +451,7 @@ mod tests {
     use eframe::egui;
 
     fn bad(text: &str) -> Vec<String> {
-        misspelled(text, &[0..text.len()]).into_iter().map(|(a, b)| text.chars().skip(a).take(b - a).collect()).collect()
+        misspelled(text, std::slice::from_ref(&(0..text.len()))).into_iter().map(|(a, b)| text.chars().skip(a).take(b - a).collect()).collect()
     }
 
     fn words(text: &str) -> Vec<&str> {
@@ -490,8 +490,8 @@ mod tests {
         assert_eq!(bad("This sentense has a mispelled wrod and teh cat's toy"), ["sentense", "mispelled", "wrod"]);
         assert_eq!(bad("Londn NASA ok id x86 recieve2 the-quick brown_foxx"), ["Londn", "foxx"]);
         assert_eq!(bad("camelCasedWordz and snake_cased_wordz"), ["Wordz", "wordz"]);
-        assert_eq!(misspelled("wrod wrod", &[5..9]), [(5, 9)]);
-        assert_eq!(misspelled("éééé wrod", &[0..20]), [(0, 4), (5, 9)]);
+        assert_eq!(misspelled("wrod wrod", std::slice::from_ref(&(5..9))), [(5, 9)]);
+        assert_eq!(misspelled("éééé wrod", std::slice::from_ref(&(0..20))), [(0, 4), (5, 9)]);
     }
 
     #[test]
