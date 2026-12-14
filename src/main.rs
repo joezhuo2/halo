@@ -33,6 +33,7 @@ mod macros;
 mod mcp;
 mod menus;
 mod jsonc;
+mod kernel;
 mod layers;
 mod line_count;
 mod live_server;
