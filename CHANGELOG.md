@@ -6,6 +6,19 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-14
+
+### Added
+
+- Live Share: edit the files of one folder together in real time. Start a
+  session from the command palette or the Live Share view, send the join
+  code, and guests see the shared files, each other's cursors and
+  selections, and can follow a participant. Guests connect straight to the
+  host over TLS 1.3 pinned to the certificate in the code; there is no
+  server or account. The host listens on this computer only unless you
+  choose to share on the local network, and can make guests read-only or
+  remove them (#7).
+
 ## [0.2.17] - 2026-12-14
 
 ### Added
