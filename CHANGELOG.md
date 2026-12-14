@@ -6,6 +6,23 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.14] - 2026-12-14
+
+### Added
+
+- Spell checking, on by default: unknown English words get a dotted
+  underline in Markdown and plain text and in the comments and strings of
+  code. Hover a word or press `Ctrl+.` for suggestions, or add it to the
+  user dictionary. The word list is built in, so no system spell checker is
+  needed; `halo.spellCheck.enabled` turns it off (#14).
+- File watchers run a task whenever a matching file is saved, in the
+  background and through the task's problem matcher. Add them in Settings
+  under Run and Tasks or with "Tasks: Configure File Watchers" (#19).
+- Edit Sessions carry uncommitted work to another machine through the
+  Settings Sync gist: "Edit Sessions: Store Working Changes" saves tracked
+  and untracked changes, and "Edit Sessions: Resume Latest Changes" checks
+  and applies them on the other machine (#13).
+
 ## [0.2.13] - 2026-12-11
 
 ### Changed
