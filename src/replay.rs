@@ -16,6 +16,7 @@ pub enum Step {
 pub struct Replay {
     steps: VecDeque<(Duration, Step)>,
     start: Option<Instant>,
+    base: Option<f64>,
     pos: Pos2,
     mods: Modifiers,
 }
@@ -56,21 +57,27 @@ impl Replay {
     pub fn load() -> Option<Self> {
         std::env::var_os("HALO_COMMANDS")?;
         let text = std::fs::read_to_string(std::env::var_os("HALO_EVENTS")?).ok()?;
-        Some(Self { steps: parse(&text), start: None, pos: Pos2::ZERO, mods: Modifiers::NONE })
+        Some(Self { steps: parse(&text), start: None, base: None, pos: Pos2::ZERO, mods: Modifiers::NONE })
     }
 
     pub fn feed(&mut self, ctx: &Context, input: &mut RawInput) -> Vec<String> {
         let elapsed = self.start.get_or_insert_with(Instant::now).elapsed();
+        let base = *self.base.get_or_insert(input.time.unwrap_or(0.0));
         let mut run = vec![];
+        let mut clock = self.steps.front().map_or(elapsed, |(at, _)| elapsed.min(*at));
         while self.steps.front().is_some_and(|(at, _)| *at <= elapsed) {
-            let Some((_, step)) = self.steps.pop_front() else { break };
+            let Some((at, step)) = self.steps.pop_front() else { break };
+            clock = at;
             let modifiers = self.mods;
             match step {
                 Step::Move(pos) => {
                     self.pos = pos;
                     input.events.push(Event::PointerMoved(pos));
                 }
-                Step::Button(pressed) => input.events.push(Event::PointerButton { pos: self.pos, button: PointerButton::Primary, pressed, modifiers }),
+                Step::Button(pressed) => {
+                    input.events.push(Event::PointerButton { pos: self.pos, button: PointerButton::Primary, pressed, modifiers });
+                    break;
+                }
                 Step::Wheel(y) => input.events.push(Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, y), phase: TouchPhase::Move, modifiers }),
                 Step::Mods(held) => {
                     self.mods = held;
@@ -88,6 +95,7 @@ impl Replay {
                 }
             }
         }
+        input.time = Some(base + clock.as_secs_f64());
         if let Some((at, _)) = self.steps.front() {
             ctx.request_repaint_after(at.saturating_sub(elapsed));
         }
@@ -117,10 +125,14 @@ mod tests {
     #[test]
     fn due_steps_become_events_and_later_ones_wait() {
         let ctx = Context::default();
-        let mut replay = Replay { steps: parse("0 move 5 6\n0 down\n0 run toggleAi\n60000 up"), start: None, pos: Pos2::ZERO, mods: Modifiers::NONE };
-        let mut input = RawInput::default();
-        assert_eq!(replay.feed(&ctx, &mut input), ["toggleAi"]);
+        let mut replay = Replay { steps: parse("0 move 5 6\n200 down\n0 run toggleAi\n50 up\n60000 down"), start: Instant::now().checked_sub(Duration::from_secs(1)), base: None, pos: Pos2::ZERO, mods: Modifiers::NONE };
+        let mut input = RawInput { time: Some(7.0), ..Default::default() };
+        assert!(replay.feed(&ctx, &mut input).is_empty());
         assert!(matches!(input.events[..], [Event::PointerMoved(p), Event::PointerButton { pos, pressed: true, .. }] if p == pos2(5.0, 6.0) && pos == p));
-        assert_eq!(replay.steps.len(), 1);
+        assert_eq!((replay.steps.len(), input.time), (3, Some(7.2)));
+        let mut next = RawInput { time: Some(99.0), ..Default::default() };
+        assert_eq!(replay.feed(&ctx, &mut next), ["toggleAi"]);
+        assert!(matches!(next.events[..], [Event::PointerButton { pressed: false, .. }]));
+        assert_eq!((replay.steps.len(), next.time), (1, Some(7.25)));
     }
 }
