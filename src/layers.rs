@@ -161,6 +161,7 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("database_max_rows", "halo.database.maxRows"),
     ("database_confirm_destructive", "halo.database.confirmDestructive"),
     ("remote_hosts", "halo.remote.hosts"),
+    ("tunnel_client", "halo.tunnels.client"),
     ("live_host", "liveServer.settings.host"),
     ("live_port", "liveServer.settings.port"),
     ("live_ignore_files", "liveServer.settings.ignoreFiles"),
