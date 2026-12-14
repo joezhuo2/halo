@@ -116,7 +116,7 @@ fn encode(size: WindowSize) -> Vec<u8> {
 }
 
 fn decode(body: &[u8]) -> Option<WindowSize> {
-    let values: Vec<u16> = body.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let values: Vec<u16> = body.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
     let [cols, rows, width, height] = values[..] else { return None };
     Some(WindowSize { num_cols: cols.clamp(2, 1000), num_lines: rows.clamp(1, 1000), cell_width: width, cell_height: height })
 }
