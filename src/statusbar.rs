@@ -169,6 +169,11 @@ impl Halo {
                         if resp.clicked() {
                             self.cmds.push(Command::ShowNotifications);
                         }
+                        if let Some(label) = self.live_share_status()
+                            && item(ui, &theme, &label, false, "Show the Live Share view").clicked()
+                        {
+                            self.cmds.push(Command::ShowView(crate::workbench::View::LiveShare));
+                        }
                         let live = self.live.as_ref().map(|l| l.port);
                         if live.is_some() || self.editors.has_open(crate::live_server::is_html) {
                             let (label, tip, cmd) = match live {

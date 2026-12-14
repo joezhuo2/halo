@@ -538,6 +538,13 @@ pub enum Command {
     OpenWithLiveServer,
     OpenWithLiveServerAt(PathBuf),
     StopLiveServer,
+    LiveShareStart,
+    LiveShareStop,
+    LiveShareJoin,
+    LiveShareCopyCode,
+    LiveShareFollow,
+    LiveShareFollowId(u32),
+    LiveShareRemove(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1011,6 +1018,7 @@ pub fn all() -> Vec<Command> {
     let at = commands.iter().position(|c| *c == ShowDocker).unwrap_or_default() + 1;
     commands.splice(at..at, crate::docker::OPS.map(Docker));
     commands.extend(GitCommand::ALL.iter().copied().map(Git));
+    commands.extend([LiveShareStart, LiveShareStop, LiveShareJoin, LiveShareCopyCode, LiveShareFollow]);
     commands.extend(std::iter::once(ShowDatabase).chain(crate::database::Op::PALETTE.iter().copied().map(Database)));
     commands.extend(std::iter::once(ShowRemote).chain(crate::remote::Op::PALETTE.iter().copied().map(Remote)));
     commands.extend(crate::devcontainer::Op::PALETTE.map(DevContainer));
@@ -1306,6 +1314,7 @@ impl Command {
             | MergeAcceptIncoming | MergeAcceptCurrent | MergeAcceptBoth | MergeAcceptAllIncoming | MergeAcceptAllCurrent
             | MergeNextConflict | MergePrevConflict | MergeToggleBase | MergeComplete | ReviewPullRequest(_) | PickPullRequestReview
             | AddReviewComment => "Source Control",
+            LiveShareStart | LiveShareStop | LiveShareJoin | LiveShareCopyCode | LiveShareFollow | LiveShareFollowId(_) | LiveShareRemove(_) => "Live Share",
             ShowDatabase | Database(_) | DatabaseAt(..) => "Database",
             ShowRemote | Remote(_) | RemoteAt(..) | DevContainer(_) => "Remote",
             ShowOutput | ShowOutputChannels | ClearOutput | OpenOutputInEditor | SelectOutputChannel(_) => "Output",
@@ -1829,6 +1838,12 @@ impl Command {
             InstallInPath | ConfirmInstallInPath => "Shell Command: Install 'halo' command in PATH",
             OpenWithLiveServer | OpenWithLiveServerAt(_) => "Live Server: Open with Live Server",
             StopLiveServer => "Live Server: Stop Live Server",
+            LiveShareStart => "Live Share: Start Session",
+            LiveShareStop => "Live Share: Stop Session",
+            LiveShareJoin => "Live Share: Join Session...",
+            LiveShareCopyCode => "Live Share: Copy Join Code",
+            LiveShareFollow | LiveShareFollowId(_) => "Live Share: Follow Participant...",
+            LiveShareRemove(_) => "Live Share: Remove Participant",
         }
     }
 }
@@ -1841,7 +1856,7 @@ mod tests {
     fn commands_are_grouped_in_category_order() {
         let mut groups: Vec<_> = all().iter().map(Command::category).collect();
         groups.dedup();
-        assert_eq!(groups, ["File", "Edit", "Selection", "View", "Go", "Language", "Run", "Terminal", "Source Control", "Database", "Remote", "Output", "Notifications", "Notebook", "Interactive", "Help"]);
+        assert_eq!(groups, ["File", "Edit", "Selection", "View", "Go", "Language", "Run", "Terminal", "Source Control", "Live Share", "Database", "Remote", "Output", "Notifications", "Notebook", "Interactive", "Help"]);
     }
 
     #[test]

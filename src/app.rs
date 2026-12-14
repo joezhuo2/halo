@@ -91,6 +91,7 @@ pub struct Halo {
     jump: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
     pub(crate) startup: Option<Startup>,
     pub(crate) live: Option<crate::live_server::Server>,
+    pub(crate) share: crate::live_share::LiveShare,
     replay: Option<crate::replay::Replay>,
 }
 
@@ -267,6 +268,7 @@ impl Halo {
             jump: None,
             startup: None,
             live: None,
+            share: Default::default(),
             replay: crate::replay::Replay::load(),
         };
         app.editors.style_marks.clone_from(&app.session.style_marks);
@@ -336,6 +338,7 @@ impl Halo {
         let folder = workspace.first();
         if self.session.folder != folder {
             self.live = None;
+            self.live_share_stop(false);
             crate::terminal_restore::save(&self.bottom, &self.editors, &self.settings, self.session.folder.as_deref());
             self.bottom.leave_folder();
         }
@@ -552,6 +555,7 @@ impl Halo {
             },
             CloseFolder => self.set_folder(None, ctx),
             OpenWithLiveServer | OpenWithLiveServerAt(_) | StopLiveServer => self.live_command(cmd),
+            LiveShareStart | LiveShareStop | LiveShareJoin | LiveShareCopyCode | LiveShareFollow | LiveShareFollowId(_) | LiveShareRemove(_) => self.live_share_command(cmd, ctx),
             NewWindow | OpenFolderInNewWindow | DuplicateWorkspace => self.window_command(&cmd),
             OpenSettings => self.page.open = true,
             CustomizeMenus => self.page.show_menus(),
@@ -1485,6 +1489,7 @@ impl Halo {
         self.docker_frame(&ctx);
         self.remote_frame(&ctx);
         self.devcontainer_frame(&ctx);
+        self.live_share_frame(&ctx);
         self.dialogs(&ctx);
         if std::mem::take(&mut self.editors.escaped) && !overlay && self.showing(View::Explorer)
             && let Some(path) = self.editors.active_path()

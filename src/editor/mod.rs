@@ -44,6 +44,8 @@ pub use open_tabs::OpenTab;
 mod review;
 mod rewrap;
 mod search_editor;
+mod share;
+pub use share::Peer;
 mod stream_view;
 mod table_view;
 mod snippet;
@@ -139,6 +141,7 @@ struct Doc {
     syntax: syntax::Syntax,
     nb: notebook_view::Slot,
     cells: (u64, Vec<usize>),
+    share: Option<share::Mark>,
 }
 
 impl Doc {
@@ -394,6 +397,8 @@ pub struct Editors {
     pub held: std::collections::HashSet<PathBuf>,
     pub python: Option<PathBuf>,
     pub python_label: Option<String>,
+    pub peers: Vec<Peer>,
+    share_saves: Vec<u64>,
 }
 
 pub fn clip_history() -> Vec<String> {
@@ -771,6 +776,8 @@ impl Editors {
             held: Default::default(),
             python: None,
             python_label: None,
+            peers: vec![],
+            share_saves: vec![],
             tests: Default::default(),
             root: None,
             intel: Intel::default(),
@@ -876,7 +883,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default() });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None , transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default() });
         id
     }
 
@@ -1390,6 +1397,7 @@ impl Editors {
         match cmd {
             RewrapComment => self.start_rewrap(g, t, settings, ctx),
             Save if !self.docs.get(&doc_id).is_some_and(|d| d.content.is_text()) => {}
+            Save | SaveAs if self.share_guest(doc_id) => self.share_save(doc_id, *cmd == SaveAs),
             Save => {
                 self.groups[g].tabs[t].preview = false;
                 if !self.save_participants(doc_id, true, settings, ctx) {
@@ -2616,6 +2624,7 @@ impl Editors {
         let char_w = glyph_w + style.spacing;
         let line_h = prefs::line_height(settings.line_height, row_h, settings.font_size);
         doc.refresh_cells();
+        let peers = doc.share.map(|m| self.peers.iter().filter(|p| p.doc == m.doc).map(|p| (theme.mark_styles[p.color % theme.mark_styles.len()], p.name.clone(), p.sels.clone())).collect::<Vec<_>>()).unwrap_or_default();
         let Doc { buf, hl, max_cols, conflicts, lang, folds, ranges, depths, secret_lines, search_sources, stale, syntax, cells, .. } = doc;
         syntax.forget_stale(buf.version);
         if !settings.smooth_scrolling {
@@ -3633,6 +3642,26 @@ impl Editors {
                             for &(from, to) in doc.spell.get(line) {
                                 for (x0, x1, y) in spans(from, to) {
                                     painter.extend(egui::Shape::dotted_line(&[pos2(x0, y + line_h - 2.0), pos2(x1, y + line_h - 2.0)], theme.spell, 3.0, 0.8));
+                                }
+                            }
+                        }
+                        for (color, name, sels) in &peers {
+                            for (i, &(anchor, head)) in sels.iter().enumerate() {
+                                let (from, to) = (anchor.min(head), anchor.max(head));
+                                if from < start + len && to > start {
+                                    for (x0, x1, y) in spans(from.max(start) - start, to.min(start + len) - start) {
+                                        painter.rect_filled(Rect::from_min_max(pos2(x0, y), pos2(x1, y + line_h)), CornerRadius::ZERO, ui::with_alpha(*color, 0.25));
+                                    }
+                                }
+                                if head >= start && head <= start + len {
+                                    let p = at(head - start);
+                                    painter.vline(p.x, p.y..=p.y + line_h, Stroke::new(2.0, *color));
+                                    if i == 0 {
+                                        let label = ui::elide(ui, name, FontId::proportional(ui::SMALL), theme.bg, 160.0);
+                                        let r = Rect::from_min_size(pos2(p.x, p.y - label.size().y), label.size() + vec2(6.0, 0.0));
+                                        painter.rect_filled(r, CornerRadius::same(2), *color);
+                                        painter.galley(pos2(r.left() + 3.0, r.top()), label, theme.bg);
+                                    }
                                 }
                             }
                         }
