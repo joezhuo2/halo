@@ -692,7 +692,7 @@ own Halo. Guests connect straight to the host: there is no server or account.
   view) makes your editor follow that person's file and cursor until you type
   or scroll. A status bar item shows the session while one is running.
 - What is shared: text files under the host's open folder, up to the
-  large-file size (`large_mb`, 20 MB by default). Files hidden by
+  large-file size (`large_mb`, 20 MB by default, at most 32 MB). Files hidden by
   `files_exclude`, anything under `.git` and secret files such as `.env`,
   `.pem` or `.npmrc` are never listed or opened. A file a guest opens also
   opens as a tab on the host, and edits go through the host's normal editing,

@@ -163,7 +163,10 @@ impl Host {
             ToHost::Open { path } => match self.open(&path, buffers) {
                 Ok(doc) => {
                     let shared = &self.docs[&doc];
-                    self.to(id, &ToGuest::Opened { doc, path: shared.path.clone(), rev: shared.server.rev, text: shared.server.text.to_string() });
+                    let opened = ToGuest::Opened { doc, path: shared.path.clone(), rev: shared.server.rev, text: shared.server.text.to_string() };
+                    if !self.people.iter().find(|p| p.id == id).is_some_and(|p| p.link.send(&opened)) {
+                        refuse(self, format!("{} is too large to send over Live Share.", shared.path));
+                    }
                 }
                 Err((logged, e)) => {
                     if logged {
