@@ -154,6 +154,12 @@ fn flush(conn: &mut Connection, sock: &mut TcpStream) -> io::Result<()> {
 }
 
 fn pump(conn: &Mutex<Connection>, sock: &mut TcpStream, frames: &mut Frames) -> io::Result<(bool, bool)> {
+    let mut early = vec![];
+    let _ = lock(conn).reader().read_to_end(&mut early);
+    if !early.is_empty() {
+        frames.push(&early);
+        return Ok((false, false));
+    }
     let mut buf = [0u8; 16 * 1024];
     let n = match sock.read(&mut buf) {
         Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -405,6 +411,19 @@ fn greet(mut sock: TcpStream, config: Arc<ServerConfig>, secret: [u8; 16], share
     Ok((wire::clean_name(&name), conn, sock, frames))
 }
 
+fn client(code: &Code) -> Result<Connection, String> {
+    let provider = provider();
+    let verifier = Arc::new(Pinned { fingerprint: code.fingerprint, schemes: provider.signature_verification_algorithms });
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    let name = ServerName::try_from(NAME).map_err(|e| e.to_string())?;
+    Ok(Connection::Client(ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?))
+}
+
 pub struct Guest {
     pub link: Option<Link>,
     pub events: Receiver<Event<ToGuest>>,
@@ -419,16 +438,7 @@ impl Guest {
         sock.set_read_timeout(Some(TICK)).map_err(unreachable)?;
         sock.set_write_timeout(Some(HANDSHAKE)).map_err(unreachable)?;
         let _ = sock.set_nodelay(true);
-        let provider = provider();
-        let verifier = Arc::new(Pinned { fingerprint: code.fingerprint, schemes: provider.signature_verification_algorithms });
-        let config = ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|e| e.to_string())?
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth();
-        let name_tls = ServerName::try_from(NAME).map_err(|e| e.to_string())?;
-        let mut conn = Connection::Client(ClientConnection::new(Arc::new(config), name_tls).map_err(|e| e.to_string())?);
+        let mut conn = client(code)?;
         let shared = Shared::new(ctx);
         if let Err(e) = handshake(&mut conn, &mut sock, &shared.stop) {
             let pinned = e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()).is_some_and(|inner| matches!(inner, rustls::Error::InvalidCertificate(_)));
@@ -457,5 +467,30 @@ impl Guest {
 impl Drop for Guest {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hello_sent_with_the_handshake_finish_still_joins() {
+        let host = Host::start(IpAddr::from([127, 0, 0, 1]), None).unwrap();
+        let mut sock = TcpStream::connect((host.code.host.as_str(), host.code.port)).unwrap();
+        let mut conn = client(&host.code).unwrap();
+        while conn.is_handshaking() {
+            if conn.wants_write() {
+                conn.write_tls(&mut sock).unwrap();
+            } else {
+                conn.read_tls(&mut sock).unwrap();
+                conn.process_new_packets().unwrap();
+            }
+        }
+        let hello = wire::frame(&ToHost::Hello { secret: wire::hex(&host.code.secret), name: "Ann".into() }, HELLO).unwrap();
+        conn.writer().write_all(&hello).unwrap();
+        flush(&mut conn, &mut sock).unwrap();
+        let joined = host.events.recv_timeout(Duration::from_secs(5));
+        assert!(matches!(joined, Ok(Event::Joined(_, name, _)) if name == "Ann"));
     }
 }
