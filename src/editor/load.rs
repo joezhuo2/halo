@@ -346,6 +346,9 @@ impl Editors {
     }
 
     pub(super) fn reopen_text(&mut self, id: u64) {
+        if self.docs.get_mut(&id).is_some_and(super::notebook_view::swap) {
+            return;
+        }
         if let Some(doc) = self.docs.get_mut(&id)
             && matches!(doc.content, Content::Image(_))
             && let Some(path) = doc.buf.path.clone()

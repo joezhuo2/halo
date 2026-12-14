@@ -35,6 +35,8 @@ mod mermaid;
 mod merge;
 mod merge_view;
 mod multi_diff;
+mod notebook;
+mod notebook_view;
 mod process_view;
 mod remote_view;
 mod open_tabs;
@@ -135,9 +137,18 @@ struct Doc {
     top: usize,
     guess: (u64, bool),
     syntax: syntax::Syntax,
+    nb: notebook_view::Slot,
+    cells: (u64, Vec<usize>),
 }
 
 impl Doc {
+    fn refresh_cells(&mut self) {
+        if self.cells.0 != self.buf.version {
+            let lines = if crate::python::is_python(self.buf.path.as_deref()) && !self.buf.large { notebook::marker_lines(&self.buf.rope) } else { vec![] };
+            self.cells = (self.buf.version, lines);
+        }
+    }
+
     fn dirty(&self) -> bool {
         self.buf.is_dirty() || matches!(&self.content, load::Content::Hex(hex) if hex.dirty)
     }
@@ -381,6 +392,8 @@ pub struct Editors {
     pub sql_names: Vec<String>,
     pub remote: HashMap<PathBuf, String>,
     pub held: std::collections::HashSet<PathBuf>,
+    pub python: Option<PathBuf>,
+    pub python_label: Option<String>,
 }
 
 pub fn clip_history() -> Vec<String> {
@@ -495,6 +508,7 @@ fn build_rows(buf: &Document, wrap: Option<usize>, folds: &[(usize, usize)], len
 }
 
 const HTTP_LENS: usize = usize::MAX - 1;
+const CELL_LENS: usize = usize::MAX - 2;
 
 fn lens_row(starts: &[u32], lens: &[(usize, usize)], line: usize) -> Option<usize> {
     let found = lens.binary_search_by_key(&line, |row| row.0).ok().map(|at| lens[at].1);
@@ -755,6 +769,8 @@ impl Editors {
             sql_names: vec![],
             remote: HashMap::new(),
             held: Default::default(),
+            python: None,
+            python_label: None,
             tests: Default::default(),
             root: None,
             intel: Intel::default(),
@@ -860,7 +876,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default() });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default() });
         id
     }
 
@@ -1274,6 +1290,9 @@ impl Editors {
     pub fn exec(&mut self, cmd: &Command, settings: &Settings, ctx: &egui::Context) -> bool {
         use Command::*;
         ctx.request_repaint();
+        if self.notebook_exec(cmd, settings, ctx) {
+            return true;
+        }
         match cmd {
             NewFile => {
                 self.untitled += 1;
@@ -1775,6 +1794,8 @@ impl Editors {
             ("suggestWidgetVisible", self.intel.suggesting().into()),
             ("inDiffEditor", (tab.diff.is_some() || tab.merge.is_some() || (doc.buf.read_only && doc.hl.language == "Diff")).into()),
             ("inSearchEditor", search_editor::is(&doc.buf).into()),
+            ("notebookEditorFocus", matches!(&doc.nb, notebook_view::Slot::On(view) if view.interactive.is_none()).into()),
+            ("jupyter.hascodecells", (doc.cells.0 == doc.buf.version && !doc.cells.1.is_empty()).into()),
         ];
         keys.extend(entries.map(|(k, v): (&str, serde_json::Value)| (k.to_owned(), v)));
     }
@@ -2090,6 +2111,7 @@ impl Editors {
         self.poll_loads(ui.ctx());
         self.poll_diffs(ui.ctx());
         self.poll_merges();
+        self.poll_notebooks(settings, ui.ctx());
         self.poll_searches();
         self.guess_language();
         self.process(settings, ui.ctx());
@@ -2160,7 +2182,7 @@ impl Editors {
                     view.ui(ui, theme, body, settings, pending);
                 } else if let Content::Remote(view) = &mut doc.content {
                     view.ui(ui, theme, body, settings.font_size, pending);
-                } else if !self.special(ui, g, &mut body, theme, settings, &mut doc, &mut tab) {
+                } else if !(tab.md.is_none() && tab.table.is_none() && self.notebook_ui(ui, g, body, theme, settings, doc_id, &mut doc, pending)) && !self.special(ui, g, &mut body, theme, settings, &mut doc, &mut tab) {
                     let area = self.diff_frame(ui, body, theme, &doc, &mut tab, pending);
                     let area = self.merge_frame(ui, area, theme, &doc, &mut tab, pending);
                     self.view(ui, g, area, theme, settings, git, pending, &mut doc, &mut tab);
@@ -2343,6 +2365,7 @@ impl Editors {
                     let svg = self.docs.get(&tab.doc).is_some_and(|d| {
                         matches!(d.content, Content::Image(_)) && d.buf.path.as_deref().and_then(Path::extension).is_some_and(|e| e.eq_ignore_ascii_case("svg"))
                     });
+                    let swap = self.docs.get(&tab.doc).and_then(|d| notebook_view::swap_label(d, svg));
                     let workspace = crate::workspace::current();
                     let shown = |p: &PathBuf| workspace.relative(p).filter(|_| workspace.folders.len() > 1).unwrap_or_else(|| p.to_string_lossy().into_owned());
                     let tip = match (self.terminals.get(&tab.doc), self.docs.get(&tab.doc)) {
@@ -2374,7 +2397,9 @@ impl Editors {
                                 ui.close();
                             }
                         }
-                        if svg && ui::menu_item(ui, "Reopen as Text").clicked() {
+                        if let Some(label) = swap
+                            && ui::menu_item(ui, label).clicked()
+                        {
                             action = Some(TabAction::ReopenText(t));
                             ui.close();
                         }
@@ -2590,7 +2615,8 @@ impl Editors {
         let style = typography::FontStyle::new(settings, glyph_w);
         let char_w = glyph_w + style.spacing;
         let line_h = prefs::line_height(settings.line_height, row_h, settings.font_size);
-        let Doc { buf, hl, max_cols, conflicts, lang, folds, ranges, depths, secret_lines, search_sources, stale, syntax, .. } = doc;
+        doc.refresh_cells();
+        let Doc { buf, hl, max_cols, conflicts, lang, folds, ranges, depths, secret_lines, search_sources, stale, syntax, cells, .. } = doc;
         syntax.forget_stale(buf.version);
         if !settings.smooth_scrolling {
             ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
@@ -2802,6 +2828,9 @@ impl Editors {
         };
         if !diffed && buf.path.as_deref().is_some_and(crate::http_client::is_http) {
             lens_rows.extend(crate::http_client::request_lines(&buf.rope.to_string()).into_iter().filter(|l| *l < total).map(|l| (l, HTTP_LENS)));
+        }
+        if !diffed && cells.0 == buf.version {
+            lens_rows.extend(cells.1.iter().filter(|l| **l < total).map(|l| (*l, CELL_LENS)));
         }
         lens_rows.sort_unstable();
         lens_rows.dedup_by_key(|row| row.0);
@@ -3392,6 +3421,9 @@ impl Editors {
                                 let busy = self.http.running();
                                 items.push((if busy { "Sending... (Ctrl+Alt+R to resend)".into() } else { "Send Request".into() }, true, Some(intel::LensClick::Http(line))));
                             }
+                            if index == CELL_LENS {
+                                items.extend([("Run Cell", 0u8), ("Run Above", 1), ("Run Below", 2)].map(|(text, which)| (text.to_owned(), true, Some(intel::LensClick::Cell(line, which)))));
+                            }
                             let mut x = at(indent).x;
                             for (n, (text, ready, click)) in items.into_iter().enumerate() {
                                 if n > 0 {
@@ -3953,6 +3985,14 @@ impl Editors {
             && let Some((lens, _)) = lang.code_lens.get(index)
         {
             self.intel.queued.push(Queued::Lens(doc_id, lens.clone()));
+        }
+        if let Some(intel::LensClick::Cell(line, which)) = lens_open {
+            tab.sels = vec![Sel::caret(buf.line_start(line))];
+            pending.push(match which {
+                0 => Command::InteractiveRunCell,
+                1 => Command::InteractiveRunAbove,
+                _ => Command::InteractiveRunBelow,
+            });
         }
         if let Some(intel::LensClick::Http(line)) = lens_open {
             tab.sels = vec![Sel::caret(buf.line_start(line))];

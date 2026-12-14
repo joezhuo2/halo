@@ -173,6 +173,10 @@ impl Halo {
             });
             self.python.current = current;
         }
+        if self.editors.python != self.python.current || self.editors.python_label != self.python.label {
+            self.editors.python.clone_from(&self.python.current);
+            self.editors.python_label.clone_from(&self.python.label);
+        }
         if let Some(label) = self.python.label_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             (self.python.label, self.python.label_rx) = (Some(label), None);
         }

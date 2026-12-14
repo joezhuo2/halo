@@ -421,7 +421,7 @@ struct Pick {
 type Shown = (Rect, Pos2, Arc<egui::Galley>);
 type Spot = (usize, usize);
 
-fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Vec<(usize, Color32)>> {
+pub(super) fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Vec<(usize, Color32)>> {
     let rope = Rope::from_str(code);
     let mut hl = Highlighter::fenced(lang, &rope);
     hl.ensure(&rope, 0..rope.len_lines(), theme, Duration::from_millis(200));
@@ -1268,14 +1268,23 @@ impl MdTab {
     }
 
     pub(super) fn compact_ui(&mut self, ui: &mut Ui, theme: &Theme, code: &FontId) {
+        let size = egui::TextStyle::Body.resolve(ui.style()).size;
+        self.blocks_ui(ui, theme, size, Path::new(""), Some(code.clone()));
+    }
+
+    pub(super) fn cell_ui(&mut self, ui: &mut Ui, theme: &Theme, size: f32, dir: &Path) -> Vec<Out> {
+        self.blocks_ui(ui, theme, size, dir, None)
+    }
+
+    fn blocks_ui(&mut self, ui: &mut Ui, theme: &Theme, size: f32, dir: &Path, compact: Option<FontId>) -> Vec<Out> {
         let key = [theme.text, theme.syntax.keyword, theme.syntax.string, theme.syntax.comment];
         if self.code_key.replace(key) != Some(key) {
             self.code.clear();
         }
         let mut paint = Paint {
             theme,
-            size: egui::TextStyle::Body.resolve(ui.style()).size,
-            dir: Path::new(""),
+            size,
+            dir,
             top: 0.0,
             gap: 6.0,
             marks: vec![],
@@ -1289,7 +1298,7 @@ impl MdTab {
             math: &mut self.math,
             spaces: HashMap::new(),
             details: &mut self.details,
-            compact: Some(code.clone()),
+            compact,
             pick: self.pick,
             texts: vec![],
             down: None,
@@ -1301,6 +1310,7 @@ impl MdTab {
             paint.block(ui, block);
         }
         select(ui, &paint.texts, paint.down, &mut self.pick);
+        paint.out
     }
 }
 
