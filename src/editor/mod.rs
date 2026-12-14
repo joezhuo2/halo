@@ -46,6 +46,7 @@ mod stream_view;
 mod table_view;
 mod snippet;
 mod spell;
+mod syntax;
 mod linked;
 mod typography;
 pub mod vim;
@@ -130,6 +131,7 @@ struct Doc {
     content: Content,
     top: usize,
     guess: (u64, bool),
+    syntax: syntax::Syntax,
 }
 
 impl Doc {
@@ -851,7 +853,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false) });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default() });
         id
     }
 
@@ -1336,7 +1338,7 @@ impl Editors {
             self.last_input = ctx.input(|i| i.time);
             return true;
         }
-        if self.chat_exec(cmd) {
+        if self.chat_exec(cmd) || self.syntax_exec(cmd) {
             return true;
         }
         if self.intel_exec(cmd, settings, ctx) {
@@ -2560,7 +2562,8 @@ impl Editors {
         let style = typography::FontStyle::new(settings, glyph_w);
         let char_w = glyph_w + style.spacing;
         let line_h = prefs::line_height(settings.line_height, row_h, settings.font_size);
-        let Doc { buf, hl, max_cols, conflicts, lang, folds, ranges, depths, secret_lines, search_sources, stale, .. } = doc;
+        let Doc { buf, hl, max_cols, conflicts, lang, folds, ranges, depths, secret_lines, search_sources, stale, syntax, .. } = doc;
+        syntax.forget_stale(buf.version);
         if !settings.smooth_scrolling {
             ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
         }
@@ -2633,7 +2636,7 @@ impl Editors {
             self.peek_escape(&mut events, doc_id);
             let vim_idle = !settings.vim || diffed || (self.vim.mode == vim::Mode::Normal && self.vim.keys.is_empty() && self.vim.line.is_none());
             if settings.vim && !diffed {
-                let out = self.vim.keys(&mut events, buf, &mut tab.sels, &unit, settings.tab_size);
+                let out = self.vim.keys(&mut events, buf, syntax, &mut tab.sels, &unit, settings.tab_size);
                 pending.extend(out.cmds);
                 if let Some(text) = out.copy {
                     ctx.copy_text(text);

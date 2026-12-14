@@ -99,10 +99,18 @@ Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If your
   `Ctrl+Shift+Alt+Arrow` select a box (plain drags do too in Toggle Column
   Selection Mode),
   `Ctrl+Shift+L` selects every occurrence, `Shift+Alt+Right` and
-  `Shift+Alt+Left` grow and shrink the selection (by the language server's
-  selection ranges when it has them), and `Ctrl+U` undoes the last cursor
+  `Shift+Alt+Left` grow and shrink the selection (by syntax node in files
+  with a built-in grammar, otherwise by the language server's selection
+  ranges when it has them), and `Ctrl+U` undoes the last cursor
   move. With Virtual Space on, the cursor and box selections can go past the
   end of a line.
+- **Syntax selection and motion** in Rust, Python, JavaScript, TypeScript
+  (and TSX), Go, C, C++, Java, C# and JSON files (tree-sitter, parsed only
+  when one of these commands runs): select the parent (`Alt+O`), first child
+  (`Alt+I`), next sibling (`Alt+N`) and previous sibling (`Alt+P`) syntax
+  node for every cursor, and Go to Next / Previous Function, Class or Type,
+  Parameter or Argument and Comment, each with a Select to form. The Go to
+  commands add a Go Back entry.
 - **Undo tree:** Edit: Show Undo Tree... restores any earlier state, including
   edits an undo would otherwise lose. Persistent Undo (off by default) keeps
   the history of saved files across restarts.
@@ -300,7 +308,10 @@ Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If your
   Quick Open and Source Control.
 - **Vim mode** (off by default; Toggle Vim Mode, or Settings > Text Editor):
   normal, insert, visual and visual line modes with counts, the motions
-  `hjkl w b e W B E 0 ^ $ gg G f t F T ; , { } % n N * #`, the operators
+  `hjkl w b e W B E 0 ^ $ gg G f t F T ; , { } % n N * #` and
+  `]f [f ]c [c ]a [a` (next and previous function, class and argument in
+  files with a built-in grammar), the text objects `af if ac ic aa ia` for
+  operators and visual mode, the operators
   `d c y > <` (doubled for whole lines), `x X D C s S Y p P r J ~ u .`,
   `/` and `?` search, and `:w`, `:q`, `:wq`, `:wa` and `:<line>`. The status
   bar shows the mode. Yanks also go to the clipboard; redo stays on
@@ -851,6 +862,7 @@ The sun or moon at the right end of the status bar also switches the theme.
   London both pass), and skips files over the large-file size and the Source
   Control commit message box.
 - `.http` files have no syntax highlighting.
+- Syntax selection and motions work only in the ten built-in grammars.
 - Restored terminals show their old output and start a fresh shell; the
   programs that were running in them are not kept alive.
 - Terminal images do not appear on Windows: the Windows pseudo console drops
