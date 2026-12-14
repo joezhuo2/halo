@@ -1095,6 +1095,11 @@ impl Editors {
         if group.active >= t && group.active > 0 {
             group.active -= 1;
         }
+        if self.references(doc) == 0
+            && let Some(terminal) = self.terminals.get(&doc)
+        {
+            terminal.kill();
+        }
         self.drop_doc(doc);
         self.want_focus = true;
     }

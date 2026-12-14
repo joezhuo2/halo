@@ -223,6 +223,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Terminal inline images | Sixel/iTerm pictures | `terminal_images.rs` | module `terminal_images` |
 | Terminal links, quick fix, suggestions | Clickable paths, hints | `terminal_links.rs`, `terminal_quickfix.rs`, `terminal_suggest.rs` | module-level |
 | Terminal restore on launch | Saved sessions | `terminal_restore.rs` | module-level |
+| Terminal Keep Alive host | Background process that owns kept-alive shells; reattach marker | `termhost.rs` | module-level; marker in `BottomPanel::revive_one` |
 | Shell integration scripts | prompt marks | `shell_integration.rs`, `shell_integration/` | module-level |
 | Problems list | Diagnostics with filters | `terminal.rs` | `problems_ui`, `struct ProblemFilter` |
 | Output channel view | Log text with filter | `output.rs` | `ui` |

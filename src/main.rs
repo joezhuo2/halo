@@ -61,6 +61,7 @@ mod terminal_images;
 mod terminal_quickfix;
 mod terminal_restore;
 mod terminal_suggest;
+mod termhost;
 mod test_parse;
 mod testing;
 mod theme;
@@ -83,6 +84,9 @@ mod wsl;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--terminal-host") {
+        std::process::exit(termhost::main());
+    }
     crash::install();
     let child = std::env::var("HALO_ARGS").ok();
     let restart = std::env::var_os("HALO_RESTART").is_some();
