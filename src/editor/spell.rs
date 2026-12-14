@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const LIST: &str = include_str!("../../assets/en_US.txt");
+const TERMS: &str = include_str!("../../assets/software-terms.txt");
 const MAX_LINE: usize = 2000;
 const MIN_LETTERS: usize = 4;
 const MAX_SUGGESTIONS: usize = 5;
@@ -105,7 +106,7 @@ fn listed(list: &str, word: &str) -> bool {
 }
 
 fn known(word: &str) -> bool {
-    let has = |word: &str| listed(LIST, word) || user_has(word);
+    let has = |word: &str| listed(LIST, word) || listed(TERMS, word) || user_has(word);
     has(word) || word.strip_suffix("'s").is_some_and(has)
 }
 
@@ -481,6 +482,7 @@ mod tests {
         assert!(["alph", "alphas", "betb", "gammb", "", "a", "z"].iter().all(|w| !listed(tiny, w)));
         assert!(known("hello") && known("walked") && known("john's") && known("don't") && !known("recieve") && !known("hellx"));
         assert!(known("london") && known("config"));
+        assert!(TERMS.lines().all(|w| listed(TERMS, w)) && known("mutex") && known("serde") && known("structs"));
     }
 
     #[test]
