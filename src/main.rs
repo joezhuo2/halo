@@ -37,6 +37,7 @@ mod kernel;
 mod layers;
 mod line_count;
 mod live_server;
+mod live_share;
 mod icon_theme;
 mod lsp;
 mod notifications;

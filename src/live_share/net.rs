@@ -1,0 +1,461 @@
+use super::wire::{self, Code, Frames, ToGuest, ToHost};
+use eframe::egui;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::{ClientConfig, ClientConnection, Connection, DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme};
+use serde::de::DeserializeOwned;
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const TICK: Duration = Duration::from_millis(500);
+const ACCEPT: Duration = Duration::from_millis(100);
+const HANDSHAKE: Duration = Duration::from_secs(10);
+const NAME: &str = "halo-live-share";
+const FLOOD: (u32, usize) = (2000, 32 << 20);
+const PENDING: usize = 16;
+const HELLO: usize = 4096;
+
+pub enum Event<M> {
+    Joined(u32, String, Link),
+    Msg(u32, M),
+    Gone(u32, String),
+    Note(String),
+}
+
+pub struct Link {
+    tx: Sender<Vec<u8>>,
+    stop: Arc<AtomicBool>,
+    cap: usize,
+}
+
+impl Link {
+    pub fn send(&self, msg: &impl serde::Serialize) -> bool {
+        wire::frame(msg, self.cap).is_some_and(|bytes| self.raw(bytes))
+    }
+
+    pub fn raw(&self, bytes: Vec<u8>) -> bool {
+        self.tx.send(bytes).is_ok()
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+
+#[derive(Clone)]
+struct Shared {
+    threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    stop: Arc<AtomicBool>,
+    ctx: Option<egui::Context>,
+}
+
+impl Shared {
+    fn new(ctx: Option<egui::Context>) -> Self {
+        Self { threads: Default::default(), stop: Default::default(), ctx }
+    }
+
+    fn spawn(&self, f: impl FnOnce() + Send + 'static) {
+        let handle = std::thread::spawn(f);
+        let mut threads = lock(&self.threads);
+        threads.retain(|h| !h.is_finished());
+        threads.push(handle);
+    }
+
+    fn repaint(&self) {
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Relaxed);
+        loop {
+            let next = lock(&self.threads).pop();
+            let Some(handle) = next else { break };
+            let _ = handle.join();
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn timed_out(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+}
+
+#[allow(deprecated)]
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut out = [0; 32];
+    if let Some(suite) = rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256.tls13() {
+        out.copy_from_slice(suite.common.hash_provider.hash(data).as_ref());
+    }
+    out
+}
+
+#[derive(Debug)]
+struct Pinned {
+    fingerprint: [u8; 32],
+    schemes: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for Pinned {
+    fn verify_server_cert(&self, cert: &CertificateDer<'_>, rest: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+        match rest.is_empty() && wire::same(&sha256(cert), &self.fingerprint) {
+            true => Ok(ServerCertVerified::assertion()),
+            false => Err(rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure)),
+        }
+    }
+
+    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.schemes)
+    }
+
+    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.schemes)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.schemes.supported_schemes()
+    }
+}
+
+fn handshake(conn: &mut Connection, sock: &mut TcpStream, stop: &AtomicBool) -> io::Result<()> {
+    let until = Instant::now() + HANDSHAKE;
+    while conn.is_handshaking() {
+        match conn.complete_io(sock) {
+            Ok(_) => {}
+            Err(e) if timed_out(&e) && Instant::now() < until && !stop.load(Relaxed) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    flush(conn, sock)
+}
+
+fn flush(conn: &mut Connection, sock: &mut TcpStream) -> io::Result<()> {
+    let mut out = vec![];
+    while conn.wants_write() {
+        conn.write_tls(&mut out)?;
+    }
+    sock.write_all(&out)
+}
+
+fn pump(conn: &Mutex<Connection>, sock: &mut TcpStream, frames: &mut Frames) -> io::Result<(bool, bool)> {
+    let mut buf = [0u8; 16 * 1024];
+    let n = match sock.read(&mut buf) {
+        Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+        Ok(n) => n,
+        Err(e) if timed_out(&e) => return Ok((false, false)),
+        Err(e) => return Err(e),
+    };
+    let mut conn = lock(conn);
+    let (mut slice, mut plain, mut closed) = (&buf[..n], vec![], false);
+    while !slice.is_empty() && !closed {
+        conn.read_tls(&mut slice)?;
+        let state = conn.process_new_packets().map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let _ = conn.reader().read_to_end(&mut plain);
+        closed = state.peer_has_closed();
+    }
+    frames.push(&plain);
+    Ok((conn.wants_write(), closed))
+}
+
+fn describe(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted => "the connection closed".into(),
+        _ => e.to_string(),
+    }
+}
+
+struct Reader<M> {
+    id: u32,
+    cap: usize,
+    flood: bool,
+    events: Sender<Event<M>>,
+    stop: Arc<AtomicBool>,
+    wake: Sender<Vec<u8>>,
+}
+
+impl<M: DeserializeOwned> Reader<M> {
+    fn new(id: u32, cap: usize, flood: bool, events: Sender<Event<M>>, link: &Link) -> Self {
+        Self { id, cap, flood, events, stop: link.stop.clone(), wake: link.tx.clone() }
+    }
+
+    fn run(self, conn: Conn, mut sock: TcpStream, mut frames: Frames, shared: Shared) {
+        let mut window = (Instant::now(), 0u32, 0usize);
+        let mut closed = false;
+        let reason = 'run: loop {
+            let mut delivered = false;
+            loop {
+                let body = match frames.next(self.cap) {
+                    Ok(Some(body)) => body,
+                    Ok(None) => break,
+                    Err(e) => break 'run format!("sent {e}"),
+                };
+                if self.flood {
+                    if window.0.elapsed() >= Duration::from_secs(1) {
+                        window = (Instant::now(), 0, 0);
+                    }
+                    (window.1, window.2) = (window.1 + 1, window.2 + body.len());
+                    if window.1 > FLOOD.0 || window.2 > FLOOD.1 {
+                        break 'run "sent too many messages".into();
+                    }
+                }
+                let msg = match serde_json::from_slice::<M>(&body) {
+                    Ok(msg) => msg,
+                    Err(e) => break 'run format!("sent a message Halo does not understand ({e})"),
+                };
+                if self.events.send(Event::Msg(self.id, msg)).is_err() {
+                    break 'run "closed".into();
+                }
+                delivered = true;
+            }
+            if delivered {
+                shared.repaint();
+            }
+            if closed {
+                break "the connection closed".into();
+            }
+            if shared.stop.load(Relaxed) || self.stop.load(Relaxed) {
+                break "closed".into();
+            }
+            match pump(&conn, &mut sock, &mut frames) {
+                Ok((wants, done)) => {
+                    closed = done;
+                    if wants {
+                        let _ = self.wake.send(vec![]);
+                    }
+                }
+                Err(e) => break describe(&e),
+            }
+        };
+        let _ = self.events.send(Event::Gone(self.id, reason));
+        shared.repaint();
+    }
+}
+
+fn write_loop(conn: Conn, mut sock: TcpStream, rx: Receiver<Vec<u8>>, stop: Arc<AtomicBool>, shared: Shared) {
+    loop {
+        let msg = match rx.recv_timeout(TICK) {
+            Ok(msg) => msg,
+            Err(RecvTimeoutError::Timeout) if !stop.load(Relaxed) && !shared.stop.load(Relaxed) => continue,
+            Err(_) => break,
+        };
+        let mut out = vec![];
+        {
+            let mut conn = lock(&conn);
+            if !msg.is_empty() && conn.writer().write_all(&msg).is_err() {
+                break;
+            }
+            while conn.wants_write() && conn.write_tls(&mut out).is_ok() {}
+        }
+        if sock.write_all(&out).is_err() {
+            break;
+        }
+    }
+    let mut out = vec![];
+    {
+        let mut conn = lock(&conn);
+        conn.send_close_notify();
+        while conn.wants_write() && conn.write_tls(&mut out).is_ok() {}
+    }
+    let _ = sock.write_all(&out);
+    let _ = sock.shutdown(Shutdown::Both);
+}
+
+type Conn = Arc<Mutex<Connection>>;
+
+fn split(mut conn: Connection, sock: &TcpStream, cap: usize, shared: &Shared) -> io::Result<(Link, Conn)> {
+    conn.set_buffer_limit(None);
+    let conn = Arc::new(Mutex::new(conn));
+    let (tx, rx) = channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let out = sock.try_clone()?;
+    let (writer, flag, inner) = (conn.clone(), stop.clone(), shared.clone());
+    shared.spawn(move || write_loop(writer, out, rx, flag, inner));
+    Ok((Link { tx, stop, cap }, conn))
+}
+
+pub struct Host {
+    pub code: Code,
+    pub events: Receiver<Event<ToHost>>,
+    shared: Shared,
+}
+
+impl Host {
+    pub fn start(bind: IpAddr, ctx: Option<egui::Context>) -> Result<Host, String> {
+        let provider = provider();
+        let key = rcgen::generate_simple_self_signed(vec![NAME.to_owned()]).map_err(|e| format!("Could not make a certificate: {e}"))?;
+        let cert = key.cert.der().clone();
+        let fingerprint = sha256(&cert);
+        let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()));
+        let mut secret = [0u8; 16];
+        provider.secure_random.fill(&mut secret).map_err(|_| "Could not make a session secret.".to_owned())?;
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .and_then(|b| b.with_no_client_auth().with_single_cert(vec![cert], der))
+            .map_err(|e| format!("Could not set up TLS: {e}"))?;
+        let listener = TcpListener::bind((bind, 0)).map_err(|e| format!("Could not listen on {bind}: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let (tx, events) = channel();
+        let shared = Shared::new(ctx);
+        let config = Arc::new(config);
+        let inner = shared.clone();
+        shared.spawn(move || accept_loop(listener, config, secret, tx, inner));
+        Ok(Host { code: Code { host: addr.ip().to_string(), port: addr.port(), fingerprint, secret }, events, shared })
+    }
+
+    pub fn stop(&mut self) {
+        while self.events.try_recv().is_ok() {}
+        self.shared.stop();
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn accept_loop(listener: TcpListener, config: Arc<ServerConfig>, secret: [u8; 16], events: Sender<Event<ToHost>>, shared: Shared) {
+    let (next, live) = (Arc::new(AtomicU32::new(1)), Arc::new(AtomicUsize::new(0)));
+    while !shared.stop.load(Relaxed) {
+        let Ok((sock, peer)) = listener.accept() else {
+            std::thread::sleep(ACCEPT);
+            continue;
+        };
+        if live.load(Relaxed) >= PENDING {
+            let _ = events.send(Event::Note(format!("A connection from {peer} was refused because too many are open.")));
+            continue;
+        }
+        live.fetch_add(1, Relaxed);
+        let (config, events, inner, live, id) = (config.clone(), events.clone(), shared.clone(), live.clone(), next.fetch_add(1, Relaxed));
+        shared.spawn(move || {
+            serve(sock, peer, config, secret, id, events, inner);
+            live.fetch_sub(1, Relaxed);
+        });
+    }
+}
+
+fn serve(sock: TcpStream, peer: SocketAddr, config: Arc<ServerConfig>, secret: [u8; 16], id: u32, events: Sender<Event<ToHost>>, shared: Shared) {
+    let joined = greet(sock, config, secret, &shared).and_then(|(name, conn, sock, frames)| {
+        let (link, conn) = split(conn, &sock, wire::HOST_CAP, &shared).map_err(|e| e.to_string())?;
+        let read = Reader::new(id, wire::GUEST_CAP, true, events.clone(), &link);
+        Ok((name, link, read, conn, sock, frames))
+    });
+    match joined {
+        Ok((name, link, read, conn, sock, frames)) => {
+            if events.send(Event::Joined(id, name, link)).is_ok() {
+                shared.repaint();
+                read.run(conn, sock, frames, shared);
+            }
+        }
+        Err(e) => {
+            let _ = events.send(Event::Note(format!("A connection from {peer} was refused: {e}")));
+            shared.repaint();
+        }
+    }
+}
+
+type Greeted = (String, Connection, TcpStream, Frames);
+
+fn greet(mut sock: TcpStream, config: Arc<ServerConfig>, secret: [u8; 16], shared: &Shared) -> Result<Greeted, String> {
+    sock.set_nonblocking(false).map_err(|e| e.to_string())?;
+    sock.set_read_timeout(Some(TICK)).map_err(|e| e.to_string())?;
+    sock.set_write_timeout(Some(HANDSHAKE)).map_err(|e| e.to_string())?;
+    let _ = sock.set_nodelay(true);
+    let mut conn = Connection::Server(ServerConnection::new(config).map_err(|e| e.to_string())?);
+    handshake(&mut conn, &mut sock, &shared.stop).map_err(|e| format!("the TLS handshake failed ({e})"))?;
+    let conn = Mutex::new(conn);
+    let (mut frames, until) = (Frames::default(), Instant::now() + HANDSHAKE);
+    let hello = loop {
+        if let Some(body) = frames.next(HELLO)? {
+            break body;
+        }
+        if Instant::now() > until || shared.stop.load(Relaxed) {
+            return Err("it did not say hello in time".into());
+        }
+        pump(&conn, &mut sock, &mut frames).map_err(|e| describe(&e))?;
+    };
+    let mut conn = conn.into_inner().unwrap_or_else(|e| e.into_inner());
+    let Ok(ToHost::Hello { secret: given, name }) = serde_json::from_slice(&hello) else { return Err("it did not say hello".into()) };
+    if !wire::unhex::<16>(&given).is_some_and(|given| wire::same(&given, &secret)) {
+        if let Some(bytes) = wire::frame(&ToGuest::Denied { reason: "The join code's secret is wrong. Ask the host for a new code.".into() }, HELLO) {
+            let _ = conn.writer().write_all(&bytes);
+            conn.send_close_notify();
+            let _ = flush(&mut conn, &mut sock);
+        }
+        let _ = sock.shutdown(Shutdown::Both);
+        return Err("the secret was wrong".into());
+    }
+    Ok((wire::clean_name(&name), conn, sock, frames))
+}
+
+pub struct Guest {
+    pub link: Option<Link>,
+    pub events: Receiver<Event<ToGuest>>,
+    shared: Shared,
+}
+
+impl Guest {
+    pub fn connect(code: &Code, name: &str, ctx: Option<egui::Context>) -> Result<Guest, String> {
+        let unreachable = |e: io::Error| format!("Could not reach {}:{}: {e}", code.host, code.port);
+        let addr = (code.host.as_str(), code.port).to_socket_addrs().map_err(unreachable)?.next().ok_or_else(|| unreachable(io::ErrorKind::NotFound.into()))?;
+        let mut sock = TcpStream::connect_timeout(&addr, HANDSHAKE).map_err(unreachable)?;
+        sock.set_read_timeout(Some(TICK)).map_err(unreachable)?;
+        sock.set_write_timeout(Some(HANDSHAKE)).map_err(unreachable)?;
+        let _ = sock.set_nodelay(true);
+        let provider = provider();
+        let verifier = Arc::new(Pinned { fingerprint: code.fingerprint, schemes: provider.signature_verification_algorithms });
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| e.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        let name_tls = ServerName::try_from(NAME).map_err(|e| e.to_string())?;
+        let mut conn = Connection::Client(ClientConnection::new(Arc::new(config), name_tls).map_err(|e| e.to_string())?);
+        let shared = Shared::new(ctx);
+        if let Err(e) = handshake(&mut conn, &mut sock, &shared.stop) {
+            let pinned = e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()).is_some_and(|inner| matches!(inner, rustls::Error::InvalidCertificate(_)));
+            return Err(match pinned {
+                true => "The host's certificate does not match the join code, so Halo did not connect. Check the code with the host.".into(),
+                false => format!("The secure connection to the host failed: {e}"),
+            });
+        }
+        let hello = wire::frame(&ToHost::Hello { secret: wire::hex(&code.secret), name: name.to_owned() }, HELLO).ok_or("Your name is too long.")?;
+        conn.writer().write_all(&hello).map_err(unreachable)?;
+        flush(&mut conn, &mut sock).map_err(unreachable)?;
+        let (tx, events) = channel();
+        let (link, conn) = split(conn, &sock, wire::GUEST_CAP, &shared).map_err(unreachable)?;
+        let read = Reader::new(0, wire::HOST_CAP, false, tx, &link);
+        let inner = shared.clone();
+        shared.spawn(move || read.run(conn, sock, Frames::default(), inner));
+        Ok(Guest { link: Some(link), events, shared })
+    }
+
+    pub fn stop(&mut self) {
+        self.link = None;
+        self.shared.stop();
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
