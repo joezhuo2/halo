@@ -337,6 +337,14 @@ fn client(mut stream: TcpStream, token: [u8; 16], host: Arc<Host>, term: Arc<Fai
     Ok(())
 }
 
+fn publish(file: &Path, text: &str) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(file)?.write_all(text.as_bytes())
+}
+
 fn serve(spec: Spec) -> io::Result<()> {
     if !spec.file.is_absolute() || spec.file.extension().is_none_or(|e| e != "json") {
         return Err(io::Error::new(ErrorKind::InvalidInput, "the terminal host needs an absolute .json file"));
@@ -364,7 +372,7 @@ fn serve(spec: Spec) -> io::Result<()> {
     let _ = host.sender.set(event_loop.channel());
     let running = event_loop.spawn();
     let text = serde_json::to_string(&Info { port: listener.local_addr()?.port(), pid: std::process::id(), token: hex(&token) })?;
-    std::fs::write(&spec.file, &text)?;
+    publish(&spec.file, &text)?;
     let mut out = io::stdout();
     let _ = writeln!(out, "{text}").and_then(|()| out.flush());
     let shared = (host.clone(), term);
