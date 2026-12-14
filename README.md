@@ -110,7 +110,8 @@ Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If your
   (`Alt+I`), next sibling (`Alt+N`) and previous sibling (`Alt+P`) syntax
   node for every cursor, and Go to Next / Previous Function, Class or Type,
   Parameter or Argument and Comment, each with a Select to form. The Go to
-  commands add a Go Back entry.
+  commands add a Go Back entry. The four `Alt` keys have no default on macOS,
+  where Option types accents.
 - **Undo tree:** Edit: Show Undo Tree... restores any earlier state, including
   edits an undo would otherwise lose. Persistent Undo (off by default) keeps
   the history of saved files across restarts.
