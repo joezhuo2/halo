@@ -230,6 +230,33 @@ pub enum Command {
     ToggleElasticTabstops,
     ToggleSpellCheck,
     AddWordToDictionary,
+    NotebookRunCell,
+    NotebookRunCellAndSelectNext,
+    NotebookRunAll,
+    NotebookRunAbove,
+    NotebookRunCellAndBelow,
+    NotebookInterrupt,
+    NotebookRestart,
+    NotebookRestartRunAll,
+    NotebookClearCellOutputs,
+    NotebookClearAllOutputs,
+    NotebookInsertAbove,
+    NotebookInsertBelow,
+    NotebookDeleteCell,
+    NotebookMoveCellUp,
+    NotebookMoveCellDown,
+    NotebookToCode,
+    NotebookToMarkdown,
+    NotebookSplitCell,
+    NotebookMergeNext,
+    NotebookSelectNext,
+    NotebookSelectPrev,
+    InteractiveShow,
+    InteractiveRunCell,
+    InteractiveRunAbove,
+    InteractiveRunBelow,
+    InteractiveRunCellAndAdvance,
+    InteractiveExport,
     ToggleWordWrap,
     ToggleVimMode,
     ToggleTheme,
@@ -748,6 +775,12 @@ fn defaults() -> Vec<Binding> {
         e(cs, Key::K, DeleteLine),
         e(cs, Key::Enter, InsertLineAbove),
         e(C, Key::Enter, InsertLineBelow),
+        e(C, Key::Enter, NotebookRunCell),
+        e(Modifiers::SHIFT, Key::Enter, NotebookRunCellAndSelectNext),
+        e(Modifiers::SHIFT, Key::Enter, InteractiveRunCellAndAdvance),
+        e(cs, Key::Minus, NotebookSplitCell),
+        e(Modifiers::ALT, Key::ArrowUp, NotebookMoveCellUp),
+        e(Modifiers::ALT, Key::ArrowDown, NotebookMoveCellDown),
         e(cs, Key::OpenBracket, Fold),
         e(cs, Key::CloseBracket, Unfold),
         k(C, Key::O, OpenFolder),
@@ -880,6 +913,13 @@ fn defaults() -> Vec<Binding> {
     for b in list.iter_mut().filter(|b| matches!(b.command, OpenWithLiveServer | StopLiveServer)) {
         (b.when, b.cond) = ("!inSearchEditor".to_owned(), crate::when::parse("!inSearchEditor").ok().map(Arc::new));
     }
+    for b in list.iter_mut().filter(|b| b.command.category() == "Notebook") {
+        (b.when, b.cond) = ("notebookEditorFocus".to_owned(), crate::when::parse("notebookEditorFocus").ok().map(Arc::new));
+    }
+    for b in list.iter_mut().filter(|b| b.command == InteractiveRunCellAndAdvance) {
+        b.when = "editorTextFocus && jupyter.hascodecells && editorLangId == python".to_owned();
+        b.cond = crate::when::parse(&b.when).ok().map(Arc::new);
+    }
     for b in list.iter_mut().filter(|b| b.command == MarkdownPreview) {
         (b.when, b.cond) = ("editorLangId == markdown".to_owned(), crate::when::parse("editorLangId == markdown").ok().map(Arc::new));
     }
@@ -975,6 +1015,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(std::iter::once(ShowRemote).chain(crate::remote::Op::PALETTE.iter().copied().map(Remote)));
     commands.extend(crate::devcontainer::Op::PALETTE.map(DevContainer));
     commands.extend([ShowOutput, ShowOutputChannels, ClearOutput, OpenOutputInEditor, ShowNotifications, ClearNotifications, ToggleDoNotDisturb, FocusNotification]);
+    commands.extend([NotebookRunCell, NotebookRunCellAndSelectNext, NotebookRunAll, NotebookRunAbove, NotebookRunCellAndBelow, NotebookInterrupt, NotebookRestart, NotebookRestartRunAll, NotebookClearCellOutputs, NotebookClearAllOutputs, NotebookInsertAbove, NotebookInsertBelow, NotebookDeleteCell, NotebookMoveCellUp, NotebookMoveCellDown, NotebookToCode, NotebookToMarkdown, NotebookSplitCell, NotebookMergeNext, NotebookSelectNext, NotebookSelectPrev, InteractiveShow, InteractiveRunCell, InteractiveRunAbove, InteractiveRunBelow, InteractiveRunCellAndAdvance, InteractiveExport]);
     commands.extend([FocusNextRegion, FocusPrevRegion, ToggleTabFocus, ShowAccessibilityHelp, AnnounceCursorPosition, ToggleScreenReaderMode]);
     commands.extend([About, InstallInPath, OpenProcessExplorer, ShowReleaseNotes, RestartToUpdate]);
     commands
@@ -1270,6 +1311,8 @@ impl Command {
             ShowOutput | ShowOutputChannels | ClearOutput | OpenOutputInEditor | SelectOutputChannel(_) => "Output",
             ShowNotifications | ClearNotifications | ToggleDoNotDisturb | FocusNotification => "Notifications",
             FocusNextRegion | FocusPrevRegion | ToggleTabFocus | ShowAccessibilityHelp | AnnounceCursorPosition | ToggleScreenReaderMode => "Help",
+            NotebookRunCell | NotebookRunCellAndSelectNext | NotebookRunAll | NotebookRunAbove | NotebookRunCellAndBelow | NotebookInterrupt | NotebookRestart | NotebookRestartRunAll | NotebookClearCellOutputs | NotebookClearAllOutputs | NotebookInsertAbove | NotebookInsertBelow | NotebookDeleteCell | NotebookMoveCellUp | NotebookMoveCellDown | NotebookToCode | NotebookToMarkdown | NotebookSplitCell | NotebookMergeNext | NotebookSelectNext | NotebookSelectPrev => "Notebook",
+            InteractiveShow | InteractiveRunCell | InteractiveRunAbove | InteractiveRunBelow | InteractiveRunCellAndAdvance | InteractiveExport => "Interactive",
             About | InstallInPath | ConfirmInstallInPath | OpenProcessExplorer | RestartToUpdate | ShowReleaseNotes => "Help",
         }
     }
@@ -1497,6 +1540,33 @@ impl Command {
             ToggleElasticTabstops => "Toggle Elastic Tabstops",
             ToggleSpellCheck => "Toggle Spell Checking",
             AddWordToDictionary => "Add Word to Dictionary",
+            NotebookRunCell => "Notebook: Run Cell",
+            NotebookRunCellAndSelectNext => "Notebook: Run Cell and Select Next",
+            NotebookRunAll => "Notebook: Run All Cells",
+            NotebookRunAbove => "Notebook: Run All Cells Above",
+            NotebookRunCellAndBelow => "Notebook: Run Cell and Below",
+            NotebookInterrupt => "Notebook: Interrupt",
+            NotebookRestart => "Notebook: Restart Kernel",
+            NotebookRestartRunAll => "Notebook: Restart Kernel and Run All Cells",
+            NotebookClearCellOutputs => "Notebook: Clear Cell Outputs",
+            NotebookClearAllOutputs => "Notebook: Clear All Outputs",
+            NotebookInsertAbove => "Notebook: Insert Cell Above",
+            NotebookInsertBelow => "Notebook: Insert Cell Below",
+            NotebookDeleteCell => "Notebook: Delete Cell",
+            NotebookMoveCellUp => "Notebook: Move Cell Up",
+            NotebookMoveCellDown => "Notebook: Move Cell Down",
+            NotebookToCode => "Notebook: Change Cell to Code",
+            NotebookToMarkdown => "Notebook: Change Cell to Markdown",
+            NotebookSplitCell => "Notebook: Split Cell",
+            NotebookMergeNext => "Notebook: Merge Cell with Next",
+            NotebookSelectNext => "Notebook: Select Next Cell",
+            NotebookSelectPrev => "Notebook: Select Previous Cell",
+            InteractiveShow => "Python Interactive: Open Window",
+            InteractiveRunCell => "Python Interactive: Run Cell",
+            InteractiveRunAbove => "Python Interactive: Run Cells Above",
+            InteractiveRunBelow => "Python Interactive: Run Cell and Below",
+            InteractiveRunCellAndAdvance => "Python Interactive: Run Cell and Advance",
+            InteractiveExport => "Python Interactive: Export as Notebook",
             ToggleWordWrap => "Toggle Word Wrap",
             ToggleVimMode => "Toggle Vim Mode",
             ToggleTheme => "Toggle Light/Dark Theme",
@@ -1771,7 +1841,26 @@ mod tests {
     fn commands_are_grouped_in_category_order() {
         let mut groups: Vec<_> = all().iter().map(Command::category).collect();
         groups.dedup();
-        assert_eq!(groups, ["File", "Edit", "Selection", "View", "Go", "Language", "Run", "Terminal", "Source Control", "Database", "Remote", "Output", "Notifications", "Help"]);
+        assert_eq!(groups, ["File", "Edit", "Selection", "View", "Go", "Language", "Run", "Terminal", "Source Control", "Database", "Remote", "Output", "Notifications", "Notebook", "Interactive", "Help"]);
+    }
+
+    #[test]
+    fn notebook_and_cell_keys_apply_only_where_they_belong() {
+        let enter = KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter);
+        let shift = KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter);
+        let list = defaults();
+        let active = |keys: &Map<String, Value>, shortcut: KeyboardShortcut| -> Vec<Command> { list.iter().filter(|b| b.shortcut == shortcut && b.active(keys)).map(|b| b.command.clone()).collect() };
+        let mut keys = Map::new();
+        assert_eq!(active(&keys, enter), [Command::InsertLineBelow]);
+        assert!(active(&keys, shift).is_empty());
+        keys.insert("notebookEditorFocus".into(), true.into());
+        assert_eq!(active(&keys, enter), [Command::InsertLineBelow, Command::NotebookRunCell]);
+        assert_eq!(active(&keys, shift), [Command::NotebookRunCellAndSelectNext]);
+        keys.clear();
+        keys.extend([("editorTextFocus".to_owned(), true.into()), ("jupyter.hascodecells".to_owned(), true.into()), ("editorLangId".to_owned(), "python".into())]);
+        assert_eq!(active(&keys, shift), [Command::InteractiveRunCellAndAdvance]);
+        keys.insert("editorLangId".into(), "rust".into());
+        assert!(active(&keys, shift).is_empty());
     }
 
     #[test]

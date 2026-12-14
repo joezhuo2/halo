@@ -438,6 +438,7 @@ pub(super) enum LensClick {
     Own(usize, bool),
     Server(usize),
     Http(usize),
+    Cell(usize, u8),
 }
 
 const LENS_COMMANDS: [&str; 5] =
