@@ -1,4 +1,5 @@
 use super::buffer::{After, Document, Kind, Sel, is_word};
+use super::syntax::{self, Syntax, Target};
 use crate::command::Command;
 use eframe::egui::{Event, Key};
 
@@ -78,6 +79,7 @@ fn count(s: &str) -> (Option<usize>, &str) {
 
 struct Ctx<'a> {
     buf: &'a mut Document,
+    syntax: &'a mut Syntax,
     sels: &'a mut Vec<Sel>,
     unit: &'a str,
     tab: usize,
@@ -198,6 +200,16 @@ impl Ctx<'_> {
         Some(self.buf.rope.byte_to_char(hit))
     }
 
+    fn node(&mut self, head: usize, target: Target, forward: bool) -> Option<usize> {
+        let (grammar, tree) = self.syntax.tree(self.buf)?;
+        syntax::find(tree, grammar, self.buf, head, target, forward)
+    }
+
+    fn object(&mut self, head: usize, target: Target, inner: bool) -> Option<(usize, usize)> {
+        let (grammar, tree) = self.syntax.tree(self.buf)?;
+        syntax::object(tree, grammar, self.buf, head, target, inner).filter(|(a, b)| b > a)
+    }
+
     fn set(&mut self, pos: usize) {
         *self.sels = vec![Sel::caret(pos.min(self.buf.len()))];
     }
@@ -223,9 +235,9 @@ impl Vim {
         }
     }
 
-    pub fn keys(&mut self, events: &mut Vec<Event>, buf: &mut Document, sels: &mut Vec<Sel>, unit: &str, tab: usize) -> Out {
+    pub fn keys(&mut self, events: &mut Vec<Event>, buf: &mut Document, syntax: &mut Syntax, sels: &mut Vec<Sel>, unit: &str, tab: usize) -> Out {
         let mut out = Out::default();
-        let mut cx = Ctx { buf, sels, unit, tab };
+        let mut cx = Ctx { buf, syntax, sels, unit, tab };
         if matches!(self.mode, Mode::Visual | Mode::VisualLine) && self.shown.map(|s| (s.anchor, s.head)) != cx.sels.first().map(|s| (s.anchor, s.head)) {
             self.mode = Mode::Normal;
         }
@@ -372,7 +384,7 @@ impl Vim {
         }
     }
 
-    fn motion(&mut self, s: &str, n: Option<usize>, cx: &Ctx, head: usize) -> Step<Span> {
+    fn motion(&mut self, s: &str, n: Option<usize>, cx: &mut Ctx, head: usize) -> Step<Span> {
         let mut chars = s.chars();
         let Some(m) = chars.next() else { return Step::Wait };
         let arg = chars.next();
@@ -399,6 +411,11 @@ impl Vim {
                 _ => Step::Bad,
             },
             '{' | '}' => span(cx.paragraph(head, m == '}', k), false, false),
+            ']' | '[' => match arg.map(syntax::target_of) {
+                None => Step::Wait,
+                Some(Some(target)) => (0..k).try_fold(head, |at, _| cx.node(at, target, m == ']')).map_or(Step::Bad, |to| span(to, false, false)),
+                Some(None) => Step::Bad,
+            },
             '%' => match cx.buf.matching_bracket(head) {
                 Some((open, close)) => span(if head == open { close } else { open }, false, true),
                 None => Step::Bad,
@@ -607,6 +624,13 @@ impl Vim {
                     cx.edit(a, b, text);
                     return Step::Got(false);
                 }
+                'a' | 'i' => {
+                    let Some(arg) = rest.chars().nth(1) else { return Step::Wait };
+                    let Some((a, b)) = syntax::target_of(arg).and_then(|target| cx.object(head, target, c == 'i')) else { return Step::Bad };
+                    (self.mode, self.anchor, self.head) = (Mode::Visual, a, b - 1);
+                    self.show(cx);
+                    return Step::Got(false);
+                }
                 _ => {}
             }
             return match self.motion(rest, n, cx, head) {
@@ -738,6 +762,13 @@ impl Vim {
         let k = n.unwrap_or(1);
         let range = match motion.chars().next() {
             None => return Step::Wait,
+            Some(m @ ('a' | 'i')) => match motion.chars().nth(1).map(syntax::target_of) {
+                None => return Step::Wait,
+                Some(target) => match target.and_then(|target| cx.object(head, target, m == 'i')) {
+                    Some((a, b)) => (a, b, false),
+                    None => return Step::Bad,
+                },
+            },
             Some(m) if m == op || (op == 'c' && c == 'S') || (op == 'y' && c == 'Y') => {
                 let last = (line + k - 1).min(cx.buf.lines() - 1);
                 (cx.buf.line_start(line), if last + 1 >= cx.buf.lines() { cx.buf.len() } else { cx.buf.line_start(last + 1) }, true)
@@ -778,6 +809,8 @@ mod tests {
 
     fn run(text: &str, at: usize, keys: &str) -> (String, usize, Vim) {
         let mut buf = Document::from_text(text, "t".into());
+        buf.path = Some("t.rs".into());
+        let mut syntax = Syntax::default();
         let mut sels = vec![Sel::caret(at)];
         let mut vim = Vim::default();
         let mut events: Vec<Event> = keys
@@ -793,7 +826,7 @@ mod tests {
             chunks.push(vec![events.remove(0)]);
         }
         for mut chunk in chunks {
-            vim.keys(&mut chunk, &mut buf, &mut sels, "    ", 4);
+            vim.keys(&mut chunk, &mut buf, &mut syntax, &mut sels, "    ", 4);
             for e in chunk {
                 if let (Mode::Insert, Event::Text(t)) = (vim.mode, &e) {
                     buf.insert_text(&mut sels, t);
@@ -860,5 +893,24 @@ mod tests {
         assert_eq!(run("foo bar foo", 8, "N").1, 8);
         let (_, at, vim) = run("a\nb\nc", 0, ":|3|<cr>");
         assert_eq!((at, vim.line), (4, None));
+    }
+
+    #[test]
+    fn syntax_text_objects_and_motions() {
+        let text = "struct S;\nimpl S {\n    fn f(a: u8, b: u8) {\n        g(a);\n    }\n}\nfn h() {}\n";
+        let at = |s: &str| text.find(s).unwrap();
+        assert_eq!(run(text, at("g(a)"), "dif").0, text.replace("g(a);", ""));
+        assert_eq!(run(text, at("g(a)"), "daf").0, text.replace("fn f(a: u8, b: u8) {\n        g(a);\n    }", ""));
+        assert_eq!(run(text, at("b: u8"), "daa").0, text.replace(", b: u8", ""));
+        assert_eq!(run(text, at("a: u8"), "cia|x: i8|<esc>").0, text.replace("a: u8", "x: i8"));
+        assert_eq!(run(text, at("g(a)"), "vac|y").2.reg, text[at("impl")..at("\nfn h")].to_owned());
+        assert_eq!(run(text, at("g(a)"), "vic|d").0, text.replace("    fn f(a: u8, b: u8) {\n        g(a);\n    }", "    "));
+        assert_eq!(run(text, 0, "]f").1, at("fn f"));
+        assert_eq!(run(text, 0, "2]f").1, at("fn h"));
+        assert_eq!(run(text, at("fn h"), "[c").1, at("impl"));
+        assert_eq!(run(text, at("fn f"), "]a").1, at("a: u8"));
+        assert_eq!(run(text, at("fn h"), "d[f").0, text.replace("fn f(a: u8, b: u8) {\n        g(a);\n    }\n}\n", ""));
+        assert_eq!(run(text, 0, "dif").0, text);
+        assert_eq!(run("plain words", 0, "]f").1, 0);
     }
 }

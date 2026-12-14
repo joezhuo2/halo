@@ -151,6 +151,18 @@ pub enum Command {
     CursorColumnSelectRight,
     CursorColumnSelectUp,
     CursorColumnSelectDown,
+    SelectParentNode,
+    SelectFirstChildNode,
+    SelectNextSiblingNode,
+    SelectPrevSiblingNode,
+    SelectToNextFunction,
+    SelectToPrevFunction,
+    SelectToNextClass,
+    SelectToPrevClass,
+    SelectToNextParameter,
+    SelectToPrevParameter,
+    SelectToNextComment,
+    SelectToPrevComment,
 
     ShowExplorer,
     ShowSourceControl,
@@ -261,6 +273,14 @@ pub enum Command {
     GoToSymbol,
     GoToLine,
     GoToBracket,
+    GoToNextFunction,
+    GoToPrevFunction,
+    GoToNextClass,
+    GoToPrevClass,
+    GoToNextParameter,
+    GoToPrevParameter,
+    GoToNextComment,
+    GoToPrevComment,
     GoTo(usize, usize),
     NextEditor,
     PrevEditor,
@@ -712,6 +732,10 @@ fn defaults() -> Vec<Binding> {
         e(ca, Key::Delete, DeleteWordPartRight),
         e(sa, Key::ArrowRight, ExpandSelection),
         e(sa, Key::ArrowLeft, ShrinkSelection),
+        e(Modifiers::ALT, Key::O, SelectParentNode),
+        e(Modifiers::ALT, Key::I, SelectFirstChildNode),
+        e(Modifiers::ALT, Key::N, SelectNextSiblingNode),
+        e(Modifiers::ALT, Key::P, SelectPrevSiblingNode),
         e(sa, Key::I, AddCursorsToLineEnds),
         e(cs, Key::Pipe, GoToBracket),
         e(cs, Key::Backslash, GoToBracket),
@@ -900,6 +924,8 @@ pub fn all() -> Vec<Command> {
         RenameSymbol, QuickFix, OrganizeImports, FixAll, FormatDocument, FormatSelection, InlineChat, DeleteWordPartLeft, DeleteWordPartRight,
         MarkdownToggleBold, MarkdownToggleItalic, MarkdownToggleStrikethrough, MarkdownToggleCodeSpan, MarkdownFormatTable, MarkdownCreateToc, MarkdownUpdateToc,
         SelectAll, AddCursorAbove, AddCursorBelow, AddCursorsToLineEnds, SelectNextOccurrence, MoveSelectionToNextFindMatch, SelectAllOccurrences, ExpandSelection, ShrinkSelection,
+        SelectParentNode, SelectFirstChildNode, SelectNextSiblingNode, SelectPrevSiblingNode, SelectToNextFunction, SelectToPrevFunction, SelectToNextClass,
+        SelectToPrevClass, SelectToNextParameter, SelectToPrevParameter, SelectToNextComment, SelectToPrevComment,
         CursorWordPartLeftSelect, CursorWordPartRightSelect,
         SelectToBracket, CursorUndo, ToggleColumnSelection, CursorColumnSelectLeft, CursorColumnSelectRight, CursorColumnSelectUp,
         CursorColumnSelectDown, ShowExplorer, ShowSourceControl, ShowRunAndDebug, ShowTesting, ShowDocker, ToggleSidebar, TogglePanel, ToggleAi, SplitEditor, ToggleMinimap, ToggleHideSecrets, ToggleElasticTabstops, ToggleSpellCheck, ToggleWordWrap, ToggleVimMode,
@@ -916,6 +942,7 @@ pub fn all() -> Vec<Command> {
         SetWindowColor, ZoomInEditor, ZoomOutEditor, ZoomResetEditor, SaveLayout, SwitchLayout, DeleteLayout, CloseEditorsToTheRight, CloseSavedEditors, QuickOpenView,
         GoToFile, ShowCommands, FindInFiles, NewSearchEditor, OpenSearchEditor, RerunSearchEditorSearch, ToggleSearchEditorContextLines,
         ToggleSearchEditorCaseSensitive, ToggleSearchEditorWholeWord, ToggleSearchEditorRegex, GoToSymbol, GoToLine, GoToBracket, NextEditor, PrevEditor, GoBack, GoForward, GoToLastEditLocation,
+        GoToNextFunction, GoToPrevFunction, GoToNextClass, GoToPrevClass, GoToNextParameter, GoToPrevParameter, GoToNextComment, GoToPrevComment,
         ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, JumpToVisible, ShowTodos, ReopenClosed,
         KeepEditor, FindInFolder(None), CountLines(None), ShowAllEditors, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
         GoToWorkspaceSymbol, ShowCallHierarchy, ShowTypeHierarchy, CursorWordPartLeft, CursorWordPartRight,
@@ -1178,7 +1205,9 @@ impl Command {
             SelectAll | AddCursorAbove | AddCursorBelow | AddCursorsToLineEnds | SelectNextOccurrence | MoveSelectionToNextFindMatch | SelectAllOccurrences
             | CursorWordPartLeftSelect | CursorWordPartRightSelect
             | ExpandSelection | ShrinkSelection | SelectToBracket | CursorUndo | ToggleColumnSelection | CursorColumnSelectLeft
-            | CursorColumnSelectRight | CursorColumnSelectUp | CursorColumnSelectDown => "Selection",
+            | CursorColumnSelectRight | CursorColumnSelectUp | CursorColumnSelectDown
+            | SelectParentNode | SelectFirstChildNode | SelectNextSiblingNode | SelectPrevSiblingNode | SelectToNextFunction | SelectToPrevFunction
+            | SelectToNextClass | SelectToPrevClass | SelectToNextParameter | SelectToPrevParameter | SelectToNextComment | SelectToPrevComment => "Selection",
             ShowExplorer | ShowSourceControl | ShowRunAndDebug | ShowTesting | ShowDocker | Docker(_) | DockerOn(..) | ToggleSidebar | TogglePanel | ToggleAi | SplitEditor | ToggleMinimap | ToggleHideSecrets | ToggleElasticTabstops | ToggleSpellCheck
             | AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline
             | AiConfigureMcp | AiWriteMcpGemini | AiAddFileToChat | AiAddSelectionToChat | AiAddPathsToChat(_) | AiApplyCodeBlock | AiInsertCodeBlock | AiApplyCode(_) | AiInsertCode(_) | AiNewFile(_)
@@ -1196,7 +1225,8 @@ impl Command {
             GoToFile | ShowCommands | FindInFiles | GoToSymbol | GoToLine | CursorWordPartLeft | CursorWordPartRight | GoToBracket | GoTo(..) | NextEditor | PrevEditor | GoBack
             | GoForward | GoToLastEditLocation | ToggleBookmark | LabelBookmark | NextBookmark | PrevBookmark | ListBookmarks | ClearBookmarks
             | GoToBookmark(..) | JumpToVisible | ShowTodos | ReopenClosed | KeepEditor | NextChange | PrevChange | ShowNextChange | ShowPrevChange | AccessibleDiffViewerNext | AccessibleDiffViewerPrev | GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition
-            | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy | FindInFolder(_) | CountLines(_) | ShowAllEditors => "Go",
+            | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy | FindInFolder(_) | CountLines(_) | ShowAllEditors
+            | GoToNextFunction | GoToPrevFunction | GoToNextClass | GoToPrevClass | GoToNextParameter | GoToPrevParameter | GoToNextComment | GoToPrevComment => "Go",
             NewSearchEditor | OpenSearchEditor | RerunSearchEditorSearch | ToggleSearchEditorContextLines | ToggleSearchEditorCaseSensitive
             | ToggleSearchEditorWholeWord | ToggleSearchEditorRegex => "Go",
             ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers
@@ -1371,6 +1401,26 @@ impl Command {
             CursorColumnSelectRight => "Column Select Right",
             CursorColumnSelectUp => "Column Select Up",
             CursorColumnSelectDown => "Column Select Down",
+            SelectParentNode => "Select Parent Syntax Node",
+            SelectFirstChildNode => "Select First Child Syntax Node",
+            SelectNextSiblingNode => "Select Next Sibling Syntax Node",
+            SelectPrevSiblingNode => "Select Previous Sibling Syntax Node",
+            SelectToNextFunction => "Select to Next Function",
+            SelectToPrevFunction => "Select to Previous Function",
+            SelectToNextClass => "Select to Next Class or Type",
+            SelectToPrevClass => "Select to Previous Class or Type",
+            SelectToNextParameter => "Select to Next Parameter or Argument",
+            SelectToPrevParameter => "Select to Previous Parameter or Argument",
+            SelectToNextComment => "Select to Next Comment",
+            SelectToPrevComment => "Select to Previous Comment",
+            GoToNextFunction => "Go to Next Function",
+            GoToPrevFunction => "Go to Previous Function",
+            GoToNextClass => "Go to Next Class or Type",
+            GoToPrevClass => "Go to Previous Class or Type",
+            GoToNextParameter => "Go to Next Parameter or Argument",
+            GoToPrevParameter => "Go to Previous Parameter or Argument",
+            GoToNextComment => "Go to Next Comment",
+            GoToPrevComment => "Go to Previous Comment",
             ShowExplorer => "Explorer",
             ShowSourceControl => "Source Control",
             ShowRunAndDebug => "Run and Debug",
