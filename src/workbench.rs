@@ -1246,7 +1246,7 @@ mod tests {
     fn views_move_reset_and_round_trip() {
         let mut w = Workbench::default();
         assert_eq!(w.views(Place::Secondary), [Ai]);
-        assert_eq!(w.tops(Place::Primary), [Explorer, Search, SourceControl, RunAndDebug, Testing, Database, Docker, Remote]);
+        assert_eq!(w.tops(Place::Primary), [Explorer, Search, SourceControl, RunAndDebug, Testing, Database, Docker, Remote, LiveShare]);
         assert_eq!(w.shown(Place::Panel), Some(Terminal));
         assert_eq!(w.tops(Place::Panel), [Problems, Output, DebugConsole, Terminal, Ports, TestResults]);
         assert!(!w.move_view(Search, Place::Panel) && !w.move_view(Ports, Place::Primary) && !w.move_view(Ai, Place::Secondary));
@@ -1255,7 +1255,7 @@ mod tests {
         assert_eq!(w.activate(Terminal), Place::Primary);
         assert_eq!(w.shown(Place::Primary), Some(Terminal));
         assert!(w.move_view(Explorer, Place::Panel));
-        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Database, Timeline, Docker, Remote, Terminal]);
+        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Database, Timeline, Docker, Remote, LiveShare, Terminal]);
         assert_eq!(w.activate(Timeline), Place::Primary);
         assert_eq!(w.shown(Place::Primary), Some(Timeline));
         assert!(w.move_view(Explorer, Place::Primary));
@@ -1269,7 +1269,7 @@ mod tests {
         let back: Workbench = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
         assert_eq!(back, w);
         assert!(w.detach(Explorer) && w.detach(Terminal) && !w.detach(Terminal));
-        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Remote]);
+        assert_eq!(w.tops(Place::Primary), [Search, SourceControl, RunAndDebug, Testing, Database, Outline, Timeline, Docker, Remote, LiveShare]);
         assert!(!w.tops(Place::Panel).contains(&Terminal) && w.shown(Place::Panel) != Some(Terminal));
         w.detached[0].1 = Some([10.0, 20.0, 300.0, 400.0]);
         let back: Workbench = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
