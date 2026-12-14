@@ -6,6 +6,21 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.17] - 2026-12-14
+
+### Added
+
+- Notebooks: `.ipynb` files open as cells with Markdown, code and saved
+  outputs (text, errors, images). Run cells with `Ctrl+Enter` or
+  `Shift+Enter` in a plain Python process of the selected interpreter,
+  interrupt or restart it, and add, move, split, merge and convert cells.
+  Saving keeps the Jupyter file format, and Reopen as Text shows the JSON.
+  Cells do not run in Restricted Mode (#9).
+- Python Interactive Window: `# %%` cells in a Python file get Run Cell,
+  Run Above and Run Below rows, `Shift+Enter` runs the cell or selection
+  in a window beside the file, and the session can be exported as a
+  notebook (#9).
+
 ## [0.2.16] - 2026-12-14
 
 ### Added
