@@ -286,7 +286,7 @@ impl Halo {
             true => d.address.trim().parse::<IpAddr>().ok().filter(|ip| !ip.is_unspecified()).ok_or("Enter this computer's address on the network, such as 192.168.1.20.")?,
             false => IpAddr::from([127, 0, 0, 1]),
         };
-        let start = session::Start { folder, bind, read_only: d.read_only, name, exclude: self.settings.files_exclude.clone(), limit: self.settings.large_mb << 20 };
+        let start = session::Start { folder, bind, read_only: d.read_only, name, exclude: self.settings.files_exclude.clone(), limit: (self.settings.large_mb << 20).min(32 << 20) };
         let host = session::Host::start(start, Some(ctx.clone()))?;
         ctx.copy_text(host.code());
         ui::notify_info("Live Share started and the join code is copied. Send it only to the people you invite: anyone who has it can edit the shared files.");
