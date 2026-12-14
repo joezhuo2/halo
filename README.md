@@ -596,6 +596,60 @@ Each of these can be switched off under **Settings > Text Editor**.
   undo step, `Escape` discards it, and another prompt refines it. `Up` and
   `Down` recall earlier prompts.
 
+### Notebooks and the Python Interactive Window
+
+- **Jupyter notebooks:** `.ipynb` files (nbformat 4) open as a column of
+  cells. Markdown cells render like the Markdown preview (double-click or
+  `Enter` edits, `Escape` or running the cell renders again), code cells
+  are highlighted text boxes with their execution count, a run button and
+  their outputs below. Only the cells in view are laid out, and an image
+  output is decoded when it first scrolls into view. Saving keeps every
+  field Halo does not understand (metadata, attachments, cell ids, unknown
+  output types) and writes the file the way Jupyter does, so a notebook that
+  is opened and saved unchanged is byte-identical. Dirty state, save, hot
+  exit, external changes and the close dialog work as for text files; the
+  tab menu has Reopen as Text (and Reopen as Notebook). A notebook that is
+  nbformat 3 or damaged opens as JSON text with a message.
+- **Running cells:** cells run in one plain Python process per notebook,
+  started with the interpreter from Python: Select Interpreter the first
+  time you run something (never when you open the file), with no Jupyter or
+  other package needed. Output streams as it is written, a trailing
+  expression shows its value, errors show their traceback with colors, and
+  `_repr_png_`, `_repr_jpeg_`, `_repr_markdown_` and `_repr_html_` (kept in
+  the file, shown as its plain-text form) and matplotlib figures (drawn with
+  the `Agg` backend, only when your code imported matplotlib) are captured
+  too. `display(x)` adds an output. Long outputs scroll in their own box,
+  with Show all output to expand it; outputs can be selected and copied.
+  Run refuses in a folder that is not trusted, and for a notebook whose
+  kernel language is not Python (it still opens, edits and saves).
+- **Notebook commands:** Notebook: Run Cell (`Ctrl+Enter`), Run Cell and
+  Select Next (`Shift+Enter`), Run All Cells, Run All Cells Above, Run Cell
+  and Below, Interrupt, Restart Kernel, Restart Kernel and Run All Cells,
+  Clear Cell Outputs, Clear All Outputs, Insert Cell Above, Insert Cell
+  Below, Delete Cell, Move Cell Up and Down (`Alt+Up`, `Alt+Down`), Change
+  Cell to Code, Change Cell to Markdown, Split Cell (`Ctrl+Shift+-`, at the
+  caret), Merge Cell with Next, and Select Next and Previous Cell. A toolbar
+  above the cells has the common ones and shows the interpreter and whether
+  it is idle or busy. With a cell selected but not being edited, Jupyter's
+  keys work: `A` and `B` insert above and below, `DD` deletes, `M` and `Y`
+  change the type, `Shift+M` merges, `J`/`K` or the arrows move, `II`
+  interrupts, `00` restarts, `Z` undoes and `Enter` edits. The arrow keys
+  at the first or last line of a cell move to the neighbouring cell, and
+  `Ctrl+F` finds in the cell sources. Cell edits go through the file's undo
+  history, so `Ctrl+Z` undoes a deleted cell.
+- **Python Interactive Window:** in a `.py` file, a line starting `# %%`
+  starts a cell (`# %% [markdown]` makes a Markdown cell). Run Cell, Run
+  Above and Run Below appear above each marker, and `Shift+Enter` in a file
+  with markers runs the cell at the caret (or the selection) and moves to
+  the next one. Results go to an **Interactive** tab beside the file, one
+  per workspace folder: a read-only history of what was run with its
+  outputs, and an input box at the bottom (`Shift+Enter` runs it) that runs
+  more code in the same process. Python Interactive: Open Window, Run Cell,
+  Run Cells Above, Run Cell and Below, Run Cell and Advance and Export as
+  Notebook are in the command palette; the window's toolbar has Interrupt,
+  Restart Kernel, Clear All Outputs and Export. Export as Notebook also
+  works from a `.py` file with markers and writes an `.ipynb`.
+
 ### HTTP client
 
 - `.http` and `.rest` files get a **Send Request** link above each request
@@ -980,6 +1034,15 @@ The sun or moon at the right end of the status bar also switches the theme.
   built-in grammars, and structural search reads files from disk, so
   unsaved edits in other files are not searched. The editor's own find bar
   has no structural mode.
+- Notebook cells are plain text boxes with highlighting, undo and the
+  standard keys: no language server features, completion, multiple cursors
+  or bracket matching, and Find in a notebook searches cell sources only.
+  Cells run in a plain Python process, so there are no Jupyter kernels, no
+  magics (`%` and `!` lines), no widgets and no `input()`; HTML outputs
+  show their plain-text form, and an output is shown only up to 200,000
+  characters (the file keeps all of it). Changing the interpreter does not
+  restart a running notebook process, and the Interactive window's history
+  is not saved.
 - Restored terminals show their old output and start a fresh shell unless
   Keep Alive is on. Keep Alive is tested on Windows only; on Linux and macOS
   it is untested.
@@ -1074,6 +1137,7 @@ src/
   titlebar.rs       menus, search box and window buttons
   statusbar.rs      problems, branch, sync, position and theme switch
   explorer.rs       file tree with git colors and file operations
+  kernel.rs         the Python process behind notebook cells
   editor/           buffer and edits, highlighting, tabs, groups, the view and
                     the language features drawn in it
   lsp.rs            language server processes, messages and result parsing

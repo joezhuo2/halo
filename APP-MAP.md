@@ -163,6 +163,10 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Hex view | Bytes + ASCII | `editor/hex_view.rs` | `HexView::ui` |
 | Image view | Zoomable image | `editor/image_view.rs` | `ImageView::ui` |
 | CSV table view | Grid table | `editor/table_view.rs` | `ui` |
+| Notebook (.ipynb) | Cell column, toolbar, find row, outputs | `editor/notebook_view.rs`, `editor/notebook.rs` (file model) | `Editors::notebook_ui`, `View::ui`, `View::toolbar`, `View::list_ui`, `View::cell_ui`, `View::outputs_cell`, `View::find_ui` |
+| Python Interactive window | History plus input box at the bottom | `editor/notebook_view.rs` | `Editors::interactive_for`, `View::interactive`, `View::input_ui` |
+| `# %%` Run Cell / Run Above / Run Below row | Lens row above each marker in `.py` | `editor/mod.rs` | `CELL_LENS` in `Editors::view`, `Editors::interactive_exec` |
+| Python process behind cells | No UI; JSON lines over a child process | `kernel.rs` | `Kernel`, `DRIVER` |
 | Large file stream view | Streaming viewer | `editor/stream_view.rs` | `StreamView::ui` |
 | Process / remote views | Attach list, remote files | `editor/process_view.rs`, `editor/remote_view.rs` | `ProcessView::ui`, `RemoteView::ui` |
 | Multi-file diff | Changes list | `editor/multi_diff.rs` | `MultiDiff::ui` |
