@@ -74,13 +74,13 @@ fn pad(out: &mut String, depth: usize) {
 }
 
 fn float(f: f64) -> String {
-    let text = serde_json::Number::from_f64(f).map_or_else(|| "NaN".to_owned(), |n| n.to_string());
-    match text.split_once('e') {
-        Some((mantissa, exp)) => {
-            let (sign, digits) = exp.strip_prefix('-').map_or(("+", exp), |d| ("-", d));
-            format!("{mantissa}e{sign}{digits:0>2}")
-        }
-        None => text,
+    let Some(number) = serde_json::Number::from_f64(f) else { return "NaN".to_owned() };
+    let scientific = format!("{f:e}");
+    let Some((mantissa, exp)) = scientific.split_once('e') else { return number.to_string() };
+    let exp: i32 = exp.parse().unwrap_or(0);
+    match (-4..16).contains(&exp) {
+        true => number.to_string(),
+        false => format!("{mantissa}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs()),
     }
 }
 
@@ -542,6 +542,11 @@ mod tests {
         assert_eq!(float(1e-5), "1e-05");
         assert_eq!(float(1.5e300), "1.5e+300");
         assert_eq!(float(0.25), "0.25");
+        assert_eq!(float(1e15), "1000000000000000.0");
+        assert_eq!(float(1e16), "1e+16");
+        assert_eq!(float(-2.5e-7), "-2.5e-07");
+        assert_eq!(float(0.0001), "0.0001");
+        assert_eq!(float(100.0), "100.0");
     }
 
     #[test]
