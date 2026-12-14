@@ -79,6 +79,7 @@ pub struct Halo {
     pub testing: crate::testing::Testing,
     pub(crate) database: crate::database::Database,
     pub docker: crate::docker::Docker,
+    pub(crate) remote: crate::remote::Remote,
     pub(crate) dragging: Option<crate::workbench::View>,
     pub(crate) seen_panel: (crate::terminal::PanelTab, bool),
     last_escape: f64,
@@ -106,6 +107,7 @@ impl Halo {
     pub fn new(cc: &eframe::CreationContext<'_>, mut args: crate::cli::Args, server: Option<crate::ipc::Server>) -> Self {
         let ctx = &cc.egui_ctx;
         let session = Session::load();
+        crate::remote::clear_cache();
         std::thread::spawn(crate::crash::report);
         crate::trust::seed(session.recent.iter().cloned().chain(session.folder.clone()));
         let mut app = Self::build(ctx, Settings::load(), session);
@@ -250,6 +252,7 @@ impl Halo {
             testing: Default::default(),
             database: Default::default(),
             docker: Default::default(),
+            remote: Default::default(),
             dragging: None,
             seen_panel: (crate::terminal::PanelTab::Terminal, false),
             last_escape: f64::NEG_INFINITY,
@@ -614,6 +617,8 @@ impl Halo {
             Database(_) | DatabaseAt(..) => self.database_exec(&cmd, ctx),
             ShowDocker => self.reveal(View::Docker),
             Docker(_) | DockerOn(..) => self.docker_exec(cmd, ctx),
+            ShowRemote => self.reveal(View::Remote),
+            Remote(_) | RemoteAt(..) => self.remote_exec(cmd, ctx),
             RunAllTests | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
             | RunAllTestsWithCoverage | ToggleCoverageDisplay => self.testing_exec(&cmd, ctx),
             StartDebugging | RunWithoutDebugging | StopDebugging | RestartDebugging | PauseDebugging | StepOver | StepInto | StepOut
@@ -1066,6 +1071,12 @@ impl Halo {
         }
     }
 
+    fn saved_files(&mut self, ctx: &egui::Context) {
+        let saved = self.editors.take_saved_files();
+        self.remote_saved(&saved, ctx);
+        self.watchers.update(&saved, &self.settings, &self.session.workspace, &mut self.tasks, &mut self.bottom, ctx);
+    }
+
     fn after_save(&mut self, ctx: &egui::Context) {
         crate::a11y::saved(ctx.input(|i| i.time));
         if let Some(live) = &self.live {
@@ -1305,6 +1316,7 @@ impl Halo {
                 self.confirm_exit = false;
                 if save {
                     self.editors.exec(&Command::SaveAll, &self.settings, ctx);
+                    self.saved_files(ctx);
                 }
                 if !save {
                     self.editors.discard_all();
@@ -1350,7 +1362,7 @@ impl Halo {
         if let Some(startup) = self.startup.take_if(|s| self.reveal_at.is_none() && s.loaded.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)) {
             self.finish_startup(startup, &ctx);
         }
-        if let Some(path) = self.editors.active_path().filter(|p| self.session.recent_files.first() != Some(p)) {
+        if let Some(path) = self.editors.active_path().filter(|p| self.session.recent_files.first() != Some(p) && !self.editors.remote.contains_key(p)) {
             self.session.remember_file(&path);
         }
         if self.jump.as_ref().is_none_or(|(folders, files)| *folders != self.session.recent || *files != self.session.recent_files) {
@@ -1379,8 +1391,7 @@ impl Halo {
             self.git.follow(active.as_deref(), &ctx);
         }
         self.tasks.poll(&mut self.bottom, &ctx);
-        let saved = self.editors.take_saved_files();
-        self.watchers.update(&saved, &self.settings, &self.session.workspace, &mut self.tasks, &mut self.bottom, &ctx);
+        self.saved_files(&ctx);
         if self.editors.history.changed() {
             self.timeline.reload();
         }
@@ -1467,6 +1478,7 @@ impl Halo {
         self.testing_frame(&ctx);
         self.database_frame(&ctx);
         self.docker_frame(&ctx);
+        self.remote_frame(&ctx);
         self.dialogs(&ctx);
         if std::mem::take(&mut self.editors.escaped) && !overlay && self.showing(View::Explorer)
             && let Some(path) = self.editors.active_path()

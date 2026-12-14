@@ -379,6 +379,8 @@ pub struct Editors {
     chat: chat::Chat,
     pub vim: vim::Vim,
     pub sql_names: Vec<String>,
+    pub remote: HashMap<PathBuf, String>,
+    pub held: std::collections::HashSet<PathBuf>,
 }
 
 pub fn clip_history() -> Vec<String> {
@@ -751,6 +753,8 @@ impl Editors {
             jump: None,
             vim: vim::Vim::default(),
             sql_names: vec![],
+            remote: HashMap::new(),
+            held: Default::default(),
             tests: Default::default(),
             root: None,
             intel: Intel::default(),
@@ -1243,7 +1247,9 @@ impl Editors {
     }
 
     pub fn auto_save(&mut self, settings: &Settings, ctx: &egui::Context) {
-        for id in self.dirty_saved() {
+        let held = |doc: &Doc| doc.buf.path.as_ref().is_some_and(|p| self.held.contains(p));
+        let ids: Vec<u64> = self.dirty_saved().into_iter().filter(|id| !self.docs.get(id).is_some_and(held)).collect();
+        for id in ids {
             if !self.save_participants(id, false, settings, ctx) {
                 self.save_doc(id, false);
             }
@@ -1871,7 +1877,7 @@ impl Editors {
     }
 
     pub fn auto_save_due(&mut self, now: f64, delay: f64) -> bool {
-        let due = now - self.last_input > delay && self.docs.values().any(|d| d.buf.is_dirty() && d.buf.path.is_some());
+        let due = now - self.last_input > delay && self.docs.values().any(|d| d.buf.is_dirty() && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)));
         if due {
             self.last_input = now;
         }
@@ -1947,6 +1953,20 @@ impl Editors {
 
     pub fn any_dirty(&self) -> bool {
         self.docs.values().any(Doc::dirty)
+    }
+
+    pub fn hold(&mut self, path: &Path) -> Option<u64> {
+        self.held.insert(path.to_path_buf());
+        let doc = self.docs.values_mut().find(|d| d.buf.path.as_deref() == Some(path))?;
+        doc.buf.mark_dirty();
+        Some(doc.buf.version)
+    }
+
+    pub fn release(&mut self, path: &Path, version: Option<u64>) {
+        self.held.remove(path);
+        if let Some(doc) = self.docs.values_mut().find(|d| d.buf.path.as_deref() == Some(path) && Some(d.buf.version) == version) {
+            doc.buf.mark_clean();
+        }
     }
 
     pub fn dirty_count(&self) -> usize {
@@ -2197,7 +2217,7 @@ impl Editors {
                         (Some(d), _) => d.title.clone(),
                         (_, Some(m)) => m.title.clone(),
                         _ if tab.md.is_some() => format!("Preview {}", doc.buf.title),
-                        _ => doc.buf.title.clone(),
+                        _ => doc.buf.path.as_ref().and_then(|p| self.remote.get(p)).cloned().unwrap_or_else(|| doc.buf.title.clone()),
                     };
                     (title, doc.dirty() && tab.md.is_none())
                 }
@@ -2327,7 +2347,7 @@ impl Editors {
                     let shown = |p: &PathBuf| workspace.relative(p).filter(|_| workspace.folders.len() > 1).unwrap_or_else(|| p.to_string_lossy().into_owned());
                     let tip = match (self.terminals.get(&tab.doc), self.docs.get(&tab.doc)) {
                         (Some(terminal), _) => terminal.cwd().map_or_else(|| terminal.title(), |dir| dir.display().to_string()),
-                        (_, Some(doc)) => doc.buf.path.as_ref().map(shown).unwrap_or_else(|| doc.buf.title.clone()),
+                        (_, Some(doc)) => doc.buf.path.as_ref().map(|p| self.remote.get(p).cloned().unwrap_or_else(|| shown(p))).unwrap_or_else(|| doc.buf.title.clone()),
                         _ => String::new(),
                     };
                     let (preview, has_path) = (tab.preview, self.docs.get(&tab.doc).is_some_and(|d| d.buf.path.is_some()));

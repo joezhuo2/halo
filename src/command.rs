@@ -174,6 +174,9 @@ pub enum Command {
     ShowDocker,
     Docker(crate::docker::Op),
     DockerOn(crate::docker::Op, crate::docker::Target),
+    ShowRemote,
+    Remote(crate::remote::Op),
+    RemoteAt(crate::remote::Op, crate::remote::Node),
     ToggleSidebar,
     TogglePanel,
     ToggleAi,
@@ -968,6 +971,7 @@ pub fn all() -> Vec<Command> {
     commands.splice(at..at, crate::docker::OPS.map(Docker));
     commands.extend(GitCommand::ALL.iter().copied().map(Git));
     commands.extend(std::iter::once(ShowDatabase).chain(crate::database::Op::PALETTE.iter().copied().map(Database)));
+    commands.extend(std::iter::once(ShowRemote).chain(crate::remote::Op::PALETTE.iter().copied().map(Remote)));
     commands.extend([ShowOutput, ShowOutputChannels, ClearOutput, OpenOutputInEditor, ShowNotifications, ClearNotifications, ToggleDoNotDisturb, FocusNotification]);
     commands.extend([FocusNextRegion, FocusPrevRegion, ToggleTabFocus, ShowAccessibilityHelp, AnnounceCursorPosition, ToggleScreenReaderMode]);
     commands.extend([About, InstallInPath, OpenProcessExplorer, ShowReleaseNotes, RestartToUpdate]);
@@ -1129,6 +1133,9 @@ impl Command {
         if let Self::Database(op) | Self::DatabaseAt(op, _) = self {
             return format!("database.{}", op.id());
         }
+        if let Self::Remote(op) | Self::RemoteAt(op, _) = self {
+            return format!("remote.{}", op.id());
+        }
         if let Self::Docker(op) | Self::DockerOn(op, _) = self {
             return format!("docker{op:?}");
         }
@@ -1254,6 +1261,7 @@ impl Command {
             | MergeNextConflict | MergePrevConflict | MergeToggleBase | MergeComplete | ReviewPullRequest(_) | PickPullRequestReview
             | AddReviewComment => "Source Control",
             ShowDatabase | Database(_) | DatabaseAt(..) => "Database",
+            ShowRemote | Remote(_) | RemoteAt(..) => "Remote",
             ShowOutput | ShowOutputChannels | ClearOutput | OpenOutputInEditor | SelectOutputChannel(_) => "Output",
             ShowNotifications | ClearNotifications | ToggleDoNotDisturb | FocusNotification => "Notifications",
             FocusNextRegion | FocusPrevRegion | ToggleTabFocus | ShowAccessibilityHelp | AnnounceCursorPosition | ToggleScreenReaderMode => "Help",
@@ -1429,6 +1437,8 @@ impl Command {
             ShowRunAndDebug => "Run and Debug",
             ShowTesting => "Test: Focus on Test Explorer View",
             ShowDatabase => "View: Show Database",
+            ShowRemote => "View: Show Remote",
+            Remote(op) | RemoteAt(op, _) => op.label(),
             Database(op) | DatabaseAt(op, _) => op.label(),
             ShowDocker => "View: Show Docker",
             Docker(op) | DockerOn(op, _) => op.label(),
@@ -1755,7 +1765,7 @@ mod tests {
     fn commands_are_grouped_in_category_order() {
         let mut groups: Vec<_> = all().iter().map(Command::category).collect();
         groups.dedup();
-        assert_eq!(groups, ["File", "Edit", "Selection", "View", "Go", "Language", "Run", "Terminal", "Source Control", "Database", "Output", "Notifications", "Help"]);
+        assert_eq!(groups, ["File", "Edit", "Selection", "View", "Go", "Language", "Run", "Terminal", "Source Control", "Database", "Remote", "Output", "Notifications", "Help"]);
     }
 
     #[test]
