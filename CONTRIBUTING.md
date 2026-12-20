@@ -40,7 +40,8 @@ cargo test
 5. Add or update a test for new logic, and make sure `cargo test` passes and
    `cargo clippy --all-targets -- -D warnings` is clean, as CI checks.
 6. Describe user-visible changes under **Unreleased** in
-   [CHANGELOG.md](CHANGELOG.md), and update the README when a feature, key
+   [CHANGELOG.md](CHANGELOG.md), and update [features.md](features.md),
+   [hotkeys.md](hotkeys.md) or [settings.md](settings.md) when a feature, key
    or setting changes.
 7. Open a pull request and fill in the template.
 
