@@ -17,6 +17,11 @@ pub fn set_secondary(on: bool) {
 }
 
 #[cfg(windows)]
+static HIDDEN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(vec![]);
+#[cfg(windows)]
+static CONCEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
 pub fn conceal(on: bool) {
     use std::sync::atomic::{AtomicIsize, Ordering};
     #[link(name = "user32")]
@@ -45,7 +50,6 @@ pub fn conceal(on: bool) {
     const CLOAK: u32 = 13;
     static HOOK: AtomicIsize = AtomicIsize::new(0);
     static PENDING: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(vec![]);
-    static HIDDEN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(vec![]);
     fn cloak(hwnd: isize, on: bool) -> bool {
         let on = on as i32;
         unsafe { DwmSetWindowAttribute(hwnd, CLOAK, &on, 4) >= 0 }
@@ -64,6 +68,7 @@ pub fn conceal(on: bool) {
         }
         unsafe { CallNextHookEx(0, code, w, l) }
     }
+    CONCEALED.store(on, Ordering::Relaxed);
     if on {
         if HOOK.load(Ordering::Relaxed) == 0 {
             HOOK.store(unsafe { SetWindowsHookExW(CALLWNDPROC, hook, 0, GetCurrentThreadId()) }, Ordering::Relaxed);
@@ -82,6 +87,140 @@ pub fn conceal(on: bool) {
 
 #[cfg(not(windows))]
 pub fn conceal(_on: bool) {}
+
+#[cfg(windows)]
+pub fn placeholder(color: egui::Color32) {
+    use std::sync::atomic::Ordering;
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, PartialEq)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    struct Class {
+        style: u32,
+        proc: unsafe extern "system" fn(isize, u32, usize, isize) -> isize,
+        class_extra: i32,
+        window_extra: i32,
+        instance: isize,
+        icon: isize,
+        cursor: isize,
+        background: isize,
+        menu: *const u16,
+        name: *const u16,
+    }
+    #[repr(C)]
+    struct Monitor {
+        size: u32,
+        monitor: Rect,
+        work: Rect,
+        flags: u32,
+    }
+    #[repr(C)]
+    struct Message {
+        hwnd: isize,
+        id: u32,
+        w: usize,
+        l: isize,
+        time: u32,
+        point: [i32; 2],
+        private: u32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn RegisterClassW(class: *const Class) -> u16;
+        fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, instance: isize, param: isize) -> isize;
+        fn DefWindowProcW(hwnd: isize, id: u32, w: usize, l: isize) -> isize;
+        fn DestroyWindow(hwnd: isize) -> i32;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+        fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+        fn GetClassNameW(hwnd: isize, name: *mut u16, len: i32) -> i32;
+        fn IsZoomed(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut Monitor) -> i32;
+        fn PeekMessageW(message: *mut Message, hwnd: isize, min: u32, max: u32, remove: u32) -> i32;
+        fn DispatchMessageW(message: *const Message) -> isize;
+        fn LoadCursorW(instance: isize, name: usize) -> isize;
+    }
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateSolidBrush(color: u32) -> isize;
+    }
+    const POPUP: u32 = 0x8000_0000;
+    const TOOL_NO_ACTIVATE: u32 = 0x0800_0080;
+    const NO_ACTIVATE: u32 = 0x10;
+    const SHOW: u32 = 0x40;
+    const NO_Z_ORDER: u32 = 0x4;
+    const KEEP_FRAME: u32 = 0x3;
+    const ARROW: usize = 32512;
+    const STEADY: u32 = 15;
+    fn frame(hwnd: isize) -> Option<Rect> {
+        let mut rect = Rect::default();
+        if unsafe { IsIconic(hwnd) != 0 || GetWindowRect(hwnd, &mut rect) == 0 } {
+            return None;
+        }
+        if unsafe { IsZoomed(hwnd) } != 0 {
+            let mut info = Monitor { size: size_of::<Monitor>() as u32, monitor: rect, work: rect, flags: 0 };
+            if unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut info) } != 0 {
+                rect = info.work;
+            }
+        }
+        (rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
+    }
+    fn main_window(hwnd: isize) -> bool {
+        let mut name = [0u16; 32];
+        let len = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&name[..len]) == "Window Class"
+    }
+    let [r, g, b, _] = color.to_array();
+    std::thread::spawn(move || unsafe {
+        let name: Vec<u16> = "Halo Starting\0".encode_utf16().collect();
+        let class = Class {
+            style: 0,
+            proc: DefWindowProcW,
+            class_extra: 0,
+            window_extra: 0,
+            instance: 0,
+            icon: 0,
+            cursor: LoadCursorW(0, ARROW),
+            background: CreateSolidBrush(r as u32 | (g as u32) << 8 | (b as u32) << 16),
+            menu: std::ptr::null(),
+            name: name.as_ptr(),
+        };
+        RegisterClassW(&class);
+        let (mut shown, mut at, mut steady) = (0, Rect::default(), 0);
+        while CONCEALED.load(Ordering::Relaxed) {
+            let hidden = HIDDEN.lock().unwrap().clone();
+            let target = hidden.iter().position(|hwnd| main_window(*hwnd));
+            if let Some((index, rect)) = target.and_then(|index| Some((index, frame(hidden[index])?))) {
+                steady = if rect == at { steady + 1 } else { 0 };
+                at = rect;
+                let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+                if shown == 0 && (index + 1 < hidden.len() || steady >= STEADY) {
+                    shown = CreateWindowExW(TOOL_NO_ACTIVATE, name.as_ptr(), name.as_ptr(), POPUP, rect.left, rect.top, w, h, 0, 0, 0, 0);
+                    SetWindowPos(shown, 0, 0, 0, 0, 0, NO_ACTIVATE | SHOW | KEEP_FRAME);
+                } else if shown != 0 && steady == 0 {
+                    SetWindowPos(shown, 0, rect.left, rect.top, w, h, NO_ACTIVATE | NO_Z_ORDER);
+                }
+            }
+            let mut message = std::mem::zeroed::<Message>();
+            while PeekMessageW(&mut message, 0, 0, 0, 1) != 0 {
+                DispatchMessageW(&message);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        if shown != 0 {
+            DestroyWindow(shown);
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn placeholder(_color: egui::Color32) {}
 
 fn spawn(folder: Option<&Path>) {
     let started = std::env::current_exe().and_then(|exe| {
