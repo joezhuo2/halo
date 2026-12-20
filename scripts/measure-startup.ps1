@@ -7,18 +7,22 @@ param(
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class HaloWindow {
     public delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int s);
-    public static bool Shown(uint target) {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    public static bool Shown(uint target, bool main) {
         bool found = false;
         EnumWindows((h, l) => {
             uint pid; GetWindowThreadProcessId(h, out pid);
             int cloaked = 1;
-            if (pid == target && IsWindowVisible(h) && DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked == 0) { found = true; return false; }
+            var name = new StringBuilder(64);
+            GetClassName(h, name, 64);
+            if (pid == target && IsWindowVisible(h) && DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked == 0 && (!main || name.ToString() == "Window Class")) { found = true; return false; }
             return true;
         }, IntPtr.Zero);
         return found;
@@ -30,7 +34,7 @@ $exe = (Resolve-Path $Exe).Path
 $saved = "$env:APPDATA\halo\session.json"
 $backup = "$env:TEMP\halo-session-backup.json"
 if (Test-Path $saved) { Copy-Item $saved $backup -Force }
-$shown = @(); $settled = @(); $ws = @(); $priv = @()
+$shown = @(); $drawn = @(); $settled = @(); $ws = @(); $priv = @()
 try {
     for ($i = 1; $i -le $Runs; $i++) {
         if ($Session) { Copy-Item $Session $saved -Force }
@@ -39,10 +43,12 @@ try {
         $psi.EnvironmentVariables["HALO_COMMANDS"] = "none"
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         $p = [System.Diagnostics.Process]::Start($psi)
-        while (-not [HaloWindow]::Shown([uint32]$p.Id) -and $clock.ElapsedMilliseconds -lt 15000) { Start-Sleep -Milliseconds 2 }
+        while (-not [HaloWindow]::Shown([uint32]$p.Id, $false) -and $clock.ElapsedMilliseconds -lt 15000) { Start-Sleep -Milliseconds 2 }
         $tShown = $clock.ElapsedMilliseconds
+        while (-not [HaloWindow]::Shown([uint32]$p.Id, $true) -and $clock.ElapsedMilliseconds -lt 15000) { Start-Sleep -Milliseconds 2 }
+        $tDrawn = $clock.ElapsedMilliseconds
         $samples = New-Object System.Collections.Generic.List[double[]]
-        $busy = $tShown
+        $busy = $tDrawn
         while ($clock.ElapsedMilliseconds - $busy -lt 1500 -and $clock.ElapsedMilliseconds -lt 20000) {
             Start-Sleep -Milliseconds 20
             $p.Refresh()
@@ -56,11 +62,11 @@ try {
         $w = [math]::Round($p.WorkingSet64 / 1MB, 1); $pr = [math]::Round($p.PrivateMemorySize64 / 1MB, 1)
         taskkill /T /F /PID $p.Id 2>$null | Out-Null
         $p.WaitForExit()
-        "run ${i}: shown $tShown ms, settled $busy ms, working set $w MB, private $pr MB"
-        $shown += $tShown; $settled += $busy; $ws += $w; $priv += $pr
+        "run ${i}: shown $tShown ms, drawn $tDrawn ms, settled $busy ms, working set $w MB, private $pr MB"
+        $shown += $tShown; $drawn += $tDrawn; $settled += $busy; $ws += $w; $priv += $pr
         Start-Sleep -Milliseconds 500
     }
 } finally {
     if (Test-Path $backup) { Copy-Item $backup $saved -Force; Remove-Item $backup }
 }
-"median: shown $(Median $shown) ms, settled $(Median $settled) ms, working set $(Median $ws) MB, private $(Median $priv) MB"
+"median: shown $(Median $shown) ms, drawn $(Median $drawn) ms, settled $(Median $settled) ms, working set $(Median $ws) MB, private $(Median $priv) MB"
