@@ -106,7 +106,7 @@ pub(crate) struct Startup {
 }
 
 impl Halo {
-    pub fn new(cc: &eframe::CreationContext<'_>, mut args: crate::cli::Args, server: Option<crate::ipc::Server>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, mut args: crate::cli::Args, server: Option<crate::ipc::Server>, settings: Settings) -> Self {
         let ctx = &cc.egui_ctx;
         let session = Session::load();
         if server.is_some() {
@@ -114,7 +114,7 @@ impl Halo {
         }
         std::thread::spawn(crate::crash::report);
         crate::trust::seed(session.recent.iter().cloned().chain(session.folder.clone()));
-        let mut app = Self::build(ctx, Settings::load(), session);
+        let mut app = Self::build(ctx, settings, session);
         app.reveal_at = Some(ctx.cumulative_frame_nr() + 3);
         if app.session.layout.zen.is_some() && !app.settings.zen_restore {
             app.toggle_zen();

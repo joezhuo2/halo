@@ -33,6 +33,7 @@ Frame order (`Halo::frame` in `app.rs`): `titlebar` -> `statusbar` -> `workbench
 | Window border + resize edges | 1px outline, invisible resize zones | `app.rs` | `resize_edges` (called at end of `Halo::frame`) |
 | Theme change fade | Fullscreen colour fade | `app.rs` | `Halo::frame` (`theme_fade`) |
 | Secondary windows / detached views | Extra OS windows | `windows.rs` | `Halo::floating`, `spawn` |
+| Startup placeholder (Windows) | Plain window in the theme background, over the main window's frame until its first frames are drawn | `windows.rs` | `placeholder`, `conceal` |
 
 ## 2. Title bar
 

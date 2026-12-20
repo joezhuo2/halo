@@ -98,11 +98,20 @@ impl Theme {
     }
 
     pub fn of(settings: &Settings) -> Self {
+        let (theme, error) = Self::read(settings);
+        if let Some(error) = error {
+            crate::ui::notify(error);
+        }
+        theme
+    }
+
+    pub fn read(settings: &Settings) -> (Self, Option<String>) {
         let name = crate::a11y::theme_name(settings);
+        let mut failed = None;
         let mut theme = match name {
             "dark" | "light" | "hc-dark" | "hc-light" => Self::named(name),
             name => crate::theme_import::load(&crate::settings::dir(), name).unwrap_or_else(|error| {
-                crate::ui::notify(format!("The theme {name} could not be loaded, Dark is in use: {error}"));
+                failed = Some(format!("The theme {name} could not be loaded, Dark is in use: {error}"));
                 Self::dark()
             }),
         };
@@ -113,7 +122,7 @@ impl Theme {
                 }
             }
         }
-        theme
+        (theme, failed)
     }
 
     pub fn danger(&self) -> Color32 {
