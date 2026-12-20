@@ -179,8 +179,9 @@ Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If your
 - **Copy with syntax highlighting:** on Windows, copied code pastes into
   Word, Outlook or OneNote with its colors.
 - **Snippets** with tab stops from `snippets.json` and from language servers,
-  **word completion** in files without a server, and **Emmet**: `Tab` expands
-  an abbreviation such as `ul>li*3` in HTML, Vue, Svelte and PHP files.
+  **word completion** in files without a server and until a slow server
+  answers, and **Emmet**: `Tab` expands an abbreviation such as `ul>li*3` in
+  HTML, Vue, Svelte and PHP files.
 - **Status bar pickers** for the language, indentation (detect and convert),
   encoding and line ending of the file. An untitled file whose text looks
   like code gets an offer to switch to that language
@@ -1264,7 +1265,9 @@ Median of 5 runs per row, v0.1.7 against v0.1.8:
   startup change measured 126.5, 130.1 and 107.0 MB working set for the
   three sessions.
 - About 400 ms of every start is eframe creating the window and the OpenGL
-  context, before any Halo code runs.
+  context, before any Halo code runs. Since v0.2.19 a plain window in the
+  theme's background colour is on screen during that time, about 100 ms after
+  the process starts (Windows); the figures here are for the drawn workbench.
 - **Idle CPU:** in v0.2.0 Halo used 0 ms of CPU over 30 s of idle in every
   session measured (no folder, a folder with files, a terminal, the AI
   panel, source control, and a focused editor in a background window).
