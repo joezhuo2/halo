@@ -6,6 +6,8 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.19] - 2026-12-20
+
 ### Fixed
 
 - Startup on Windows: a window in the theme's background colour is on screen
