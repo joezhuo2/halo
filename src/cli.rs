@@ -102,8 +102,9 @@ fn target(arg: &str, exists: &dyn Fn(&Path) -> bool) -> Target {
 
 pub fn resolve(args: &mut Args) {
     let abs = |p: &Path| {
-        let p = p.canonicalize().or_else(|_| std::path::absolute(p)).unwrap_or_else(|_| p.to_path_buf());
-        crate::app::strip_unc(p)
+        let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let network = full.to_str().is_some_and(|s| s.starts_with(r"\\") && !s.starts_with(r"\\?\"));
+        crate::app::strip_unc(if network { full } else { p.canonicalize().unwrap_or(full) })
     };
     args.paths.iter_mut().for_each(|t| t.path = abs(&t.path));
     args.add.iter_mut().for_each(|p| *p = abs(p));
