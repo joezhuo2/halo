@@ -6,6 +6,26 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Startup on Windows: a window in the theme's background colour is on screen
+  about 0.1 s after Halo starts, and the workbench replaces it once its first
+  frames are drawn. Before, nothing was on screen for about half a second
+  while the graphics driver loaded, and for as long as WSL took to start when
+  the folder being opened is in WSL (#86).
+- A WSL or network path opened from Explorer, the jump list or the command
+  line is no longer looked up on disk before the window is created, so a
+  stopped WSL does not hold the window back (#86).
+- Suggestions: when the language server has not answered 0.15 s after you
+  start typing a word, the list opens with the words of the file, and the
+  server's suggestions replace them when they arrive. Before, nothing showed
+  until a slow server answered (#87).
+- Language servers: requests made for text that has since changed are
+  cancelled, so a slow server is not kept working on old versions of the
+  file. clangd needs about 2 s for each parse of a CUDA file, so member
+  suggestions after `.` and squiggles in those files still take that long
+  (#87).
+
 ## [0.2.18] - 2026-12-14
 
 ### Added
