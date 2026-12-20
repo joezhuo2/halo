@@ -1088,6 +1088,12 @@ impl Lsp {
         Some(self.next_id)
     }
 
+    pub fn cancel(&mut self, path: &Path, id: u64) {
+        if let Some(index) = self.index_of(path) {
+            self.servers[index].notify("$/cancelRequest", json!({"id": id}));
+        }
+    }
+
     pub fn workspace_symbols(&mut self, query: &str) -> Vec<u64> {
         let mut ids = vec![];
         for server in self.servers.iter_mut().filter(|s| s.can("workspace/symbol")) {

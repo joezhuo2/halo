@@ -399,7 +399,7 @@ fn hierarchy_title(call: bool, outgoing: bool) -> &'static str {
 }
 
 pub(super) enum Want {
-    Completion { doc: u64, start: usize, dot: bool },
+    Completion { doc: u64, start: usize, dot: bool, words_at: f64 },
     Signature { doc: u64 },
     Hover { doc: u64, word: (usize, usize) },
     Locations { doc: u64, pos: usize, title: &'static str, peek: bool },
@@ -425,6 +425,17 @@ pub(super) enum Want {
     Linked { doc: u64, version: u64, head: usize },
 }
 
+fn outdated(want: &Want, docs: &HashMap<u64, super::Doc>) -> Option<u64> {
+    let (doc, version) = match want {
+        Want::Symbols { doc, version } | Want::Tokens { doc, version } | Want::Hints { doc, version } | Want::Colors { doc, version } | Want::Folding { doc, version } | Want::CodeLens { doc, version }
+        | Want::Marks { doc, version, .. } | Want::Bulb { doc, version, .. } => (*doc, Some(*version)),
+        Want::Lens { doc, .. } => (*doc, None),
+        _ => return None,
+    };
+    let current = docs.get(&doc)?;
+    (version.unwrap_or(current.lang.requested) != current.buf.version).then_some(doc)
+}
+
 pub(super) enum Queued {
     Jump(PathBuf, Pos),
     Peek(u64, usize, &'static str, Vec<Location>),
@@ -440,6 +451,8 @@ pub(super) enum LensClick {
     Http(usize),
     Cell(usize, u8),
 }
+
+const WORDS_AFTER: f64 = 0.15;
 
 const LENS_COMMANDS: [&str; 5] =
     ["rust-analyzer.runSingle", "rust-analyzer.debugSingle", "rust-analyzer.showReferences", "editor.action.showReferences", "rust-analyzer.gotoLocation"];
@@ -638,9 +651,38 @@ impl Editors {
             self.apply_workspace_edit(lsp::workspace_edit(&edit));
         }
         for (id, want) in std::mem::take(&mut self.intel.wants) {
+            let Some(doc) = outdated(&want, &self.docs).and_then(|doc| self.docs.get_mut(&doc)) else {
+                self.intel.wants.push((id, want));
+                continue;
+            };
+            match want {
+                Want::Hints { .. } => doc.lang.hinted = (0, 0, 0),
+                Want::CodeLens { .. } => doc.lang.lensed = 0,
+                Want::Marks { .. } => doc.lang.marked = None,
+                Want::Bulb { .. } => doc.lang.bulb_at = None,
+                Want::Lens { .. } => {}
+                _ => doc.lang.requested = 0,
+            }
+            if let Some(path) = doc.buf.path.as_deref() {
+                self.lsp.cancel(path, id);
+            }
+        }
+        for (id, want) in std::mem::take(&mut self.intel.wants) {
             match self.lsp.take(id) {
                 Some(reply) => self.reply(want, reply, now),
                 None => self.intel.wants.push((id, want)),
+            }
+        }
+        let typing = self.active_tab().map(|(g, t)| &self.groups[g].tabs[t]).filter(|tab| tab.sels.len() == 1 && tab.snippet.is_none()).map(|tab| tab.doc);
+        for (_, want) in &mut self.intel.wants {
+            let Want::Completion { doc, start, words_at, .. } = want else { continue };
+            if now < *words_at {
+                continue;
+            }
+            *words_at = f64::INFINITY;
+            if let Some(d) = self.docs.get(doc).filter(|_| self.intel.suggest.is_none() && typing == Some(*doc)) {
+                let items = local_items(&d.buf, true);
+                self.intel.suggest = Some(Suggest { doc: *doc, start: *start, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true });
             }
         }
         if self.intel.wants.len() > 600 {
@@ -876,7 +918,7 @@ impl Editors {
                     lens.refs = Some(lsp::locations(&value));
                 }
             }
-            Want::Completion { doc, start, dot } => {
+            Want::Completion { doc, start, dot, .. } => {
                 let (mut items, incomplete) = lsp::completions(&value);
                 if let Some(d) = self.docs.get(&doc).filter(|_| !dot) {
                     items.extend(local_items(&d.buf, items.is_empty()));
@@ -1403,7 +1445,7 @@ impl Editors {
             TriggerSuggest => {
                 let mut params = here;
                 params["context"] = json!({"triggerKind": 1});
-                ("textDocument/completion", params, Want::Completion { doc: id, start: buf.word_at(head).0.min(head), dot: true })
+                ("textDocument/completion", params, Want::Completion { doc: id, start: buf.word_at(head).0.min(head), dot: true, words_at: f64::INFINITY })
             }
             TriggerParameterHints => ("textDocument/signatureHelp", here, Want::Signature { doc: id }),
             ShowHover => {
@@ -1489,7 +1531,9 @@ impl Editors {
                 let mut params = lsp::at(&path, to_lsp(buf, head));
                 params["context"] = if word { json!({"triggerKind": 1}) } else { json!({"triggerKind": 2, "triggerCharacter": c.to_string()}) };
                 if let Some(request) = self.lsp.request(&path, "textDocument/completion", params) {
-                    self.intel.wants.push((request, Want::Completion { doc: id, start, dot: !word }));
+                    let words_at = if word && !prose { ctx.input(|i| i.time) + WORDS_AFTER } else { f64::INFINITY };
+                    ctx.request_repaint_after(Duration::from_secs_f64(WORDS_AFTER + 0.01));
+                    self.intel.wants.push((request, Want::Completion { doc: id, start, dot: !word, words_at }));
                 }
                 if !word && !pathy {
                     self.intel.suggest = None;
@@ -2246,6 +2290,42 @@ mod tests {
         }
         run(&ctx, &mut editors, &settings, vec![], t);
         assert_eq!(editors.lsp.diagnostics(&path).len(), 1);
+        drop(editors);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn an_edit_cancels_what_was_asked_for_the_older_text_and_words_fill_in_for_a_slow_server() {
+        let path = std::env::temp_dir().join(format!("halo-cancel-test-{}.py", std::process::id()));
+        std::fs::write(&path, "alpha_value = 1\n").unwrap();
+        let ctx = egui::Context::default();
+        let settings = Settings { servers: [("py".to_owned(), "fake".to_owned())].into(), ..Settings::default() };
+        let mut editors = Editors::new();
+        editors.lsp.configure(&settings, None);
+        let (out, back) = editors.lsp.fake(&path, json!({"documentSymbolProvider": true, "completionProvider": {}}));
+        editors.open(&path);
+        editors.finish_loads();
+        run(&ctx, &mut editors, &settings, vec![], 1.0);
+        run(&ctx, &mut editors, &settings, vec![], 2.0);
+        let sent = || -> Vec<Value> { out.try_iter().filter_map(|frame| serde_json::from_str(frame.split("\r\n\r\n").nth(1)?).ok()).collect() };
+        let id_of = |messages: &[Value], method: &str| messages.iter().find(|m| m["method"] == method).unwrap_or_else(|| panic!("{method} in {messages:?}"))["id"].clone();
+        let symbols = id_of(&sent(), "textDocument/documentSymbol");
+        run(&ctx, &mut editors, &settings, vec![Event::Text("a".into())], 2.1);
+        run(&ctx, &mut editors, &settings, vec![], 2.15);
+        let after = sent();
+        let cancelled: Vec<&Value> = after.iter().filter(|m| m["method"] == "$/cancelRequest").map(|m| &m["params"]["id"]).collect();
+        assert_eq!(cancelled, [&symbols], "{after:?}");
+        let completion = id_of(&after, "textDocument/completion");
+        assert!(editors.intel.suggest.is_none(), "a quick server answers before the words are shown");
+        run(&ctx, &mut editors, &settings, vec![], 2.3);
+        let labels = |editors: &Editors| editors.intel.suggest.as_ref().map(|s| s.shown.iter().map(|i| s.items[*i].label.clone()).collect::<Vec<_>>());
+        assert_eq!(labels(&editors), Some(vec!["aalpha_value".to_owned()]));
+        back.send(json!({"id": completion, "result": [{"label": "abs"}]})).unwrap();
+        run(&ctx, &mut editors, &settings, vec![], 2.4);
+        run(&ctx, &mut editors, &settings, vec![], 2.45);
+        assert_eq!(labels(&editors), Some(vec!["abs".to_owned()]));
+        run(&ctx, &mut editors, &settings, vec![], 3.0);
+        assert_eq!(id_of(&sent(), "textDocument/documentSymbol").as_u64().map(|id| id > symbols.as_u64().unwrap()), Some(true));
         drop(editors);
         std::fs::remove_file(path).unwrap();
     }
