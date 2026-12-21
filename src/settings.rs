@@ -284,6 +284,8 @@ impl Default for Settings {
                 ("cpp", "clangd"),
                 ("hpp", "clangd"),
                 ("cc", "clangd"),
+                ("cu", "clangd"),
+                ("cuh", "clangd"),
                 ("cs", "csharp-ls"),
                 ("java", "jdtls"),
                 ("lua", "lua-language-server"),

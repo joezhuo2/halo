@@ -308,7 +308,8 @@ Halo starts the language server of a file when you open it, if that server is
 on `PATH`. Nothing is bundled and nothing is downloaded. The defaults cover
 `rust-analyzer`, `pyright-langserver`, `typescript-language-server`, `gopls`,
 `clangd`, `csharp-ls`, `jdtls`, `lua-language-server`, `zls` and the VS Code
-JSON, HTML and CSS servers; **Settings > Languages** sets the command for each
+JSON, HTML and CSS servers; `clangd` also covers CUDA (`.cu`, `.cuh`), which
+is coloured as C++. **Settings > Languages** sets the command for each
 file extension.
 
 > [!NOTE]
@@ -847,7 +848,10 @@ what it searches:
 
 - **Switch to WSL** in the activity bar reopens the folder in a WSL distro.
   Terminals, Run, language servers and the AI panel then run inside it, so a
-  server such as `clangd` must be installed in the distro.
+  server such as `clangd` must be installed in the distro. Language servers
+  there run without the Windows folders WSL adds to `PATH`, so a server
+  cannot start a Windows program, but `clangd` no longer searches those
+  slow folders for CUDA on every parse.
 
 ## Window layout
 

@@ -164,6 +164,7 @@ pub fn language_id(path: &Path) -> String {
         "js" | "mjs" | "cjs" => "javascript",
         "jsx" => "javascriptreact",
         "h" | "hpp" | "hh" | "cc" | "cxx" => "cpp",
+        "cu" | "cuh" => "cuda-cpp",
         "cs" => "csharp",
         "rb" => "ruby",
         "htm" => "html",
@@ -852,6 +853,9 @@ fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 's
     (tx, rx, in_tx)
 }
 
+const LINUX_PATH_ONLY: &str =
+    r#"p=$(command -v "$0") || p=$0; k=; IFS=:; for d in $PATH; do case $d in /mnt/*) ;; *) k=${k:+$k:}$d ;; esac; done; unset IFS; export PATH="$k"; exec "$p" "$@""#;
+
 fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, String> {
     let mut parts = command.split_whitespace();
     let name = parts.next().ok_or("the command is empty")?;
@@ -859,7 +863,7 @@ fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, Stri
     let mut process = match &wsl {
         // a login shell so servers installed under ~/.local/bin or by version managers are on PATH
         Some(_) => {
-            let args: Vec<String> = ["-lc", "exec \"$0\" \"$@\"", name].into_iter().chain(parts).map(str::to_owned).collect();
+            let args: Vec<String> = ["-lc", LINUX_PATH_ONLY, name].into_iter().chain(parts).map(str::to_owned).collect();
             let (program, args) = crate::wsl::wrap(Some(root), "sh", &args);
             let mut process = crate::terminal::hidden_command(&program);
             process.args(args);
@@ -1557,6 +1561,33 @@ mod tests {
         };
         let size = reply["items"].as_array().unwrap().iter().find(|i| i["filterText"] == "size").unwrap_or_else(|| panic!("{reply}")).clone();
         assert!(size["textEdit"]["newText"].as_str().unwrap().starts_with("size("), "{size}");
+    }
+
+    #[test]
+    #[ignore = "needs clangd inside the Ubuntu-24.04 WSL distro"]
+    fn clangd_in_wsl_reparses_a_cuda_file_quickly() {
+        let root = PathBuf::from(r"\\wsl.localhost\Ubuntu-24.04\tmp\halo-lsp-cuda");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("k.cu");
+        let text = "__global__ void k(int *p) { p[0] = undefined_name; }\n".to_owned();
+        std::fs::write(&path, &text).unwrap();
+        let mut lsp = Lsp::default();
+        let settings = Settings { servers: [("cu".to_owned(), "clangd".to_owned())].into(), ..Settings::default() };
+        lsp.configure(&settings, Some(&root));
+        assert!(lsp.open(&path, || text.clone(), &egui::Context::default()));
+        let wait = |lsp: &mut Lsp, bad: bool| {
+            let started = std::time::Instant::now();
+            while lsp.diagnostics(&path).iter().any(|d| d.message.contains("undefined_name")) != bad {
+                assert!(started.elapsed().as_secs() < 30, "no diagnostics: {:?}", lsp.log);
+                lsp.poll();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            started.elapsed()
+        };
+        wait(&mut lsp, true);
+        lsp.change(&path, "__global__ void k(int *p) { p[0] = 1; }\n".into());
+        let took = wait(&mut lsp, false);
+        assert!(took.as_millis() < 1000, "a reparse took {took:?}");
     }
 
     #[test]

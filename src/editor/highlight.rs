@@ -294,7 +294,7 @@ fn find_syntax(path: Option<&Path>, first_line: &str) -> Option<&'static SyntaxR
     let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
     let alias = match ext.as_str() {
         "ts" | "tsx" | "jsx" | "mjs" | "cjs" => "js",
-        "ino" | "h" | "hpp" | "hh" | "cc" | "cxx" => "cpp",
+        "ino" | "h" | "hpp" | "hh" | "cc" | "cxx" | "cu" | "cuh" => "cpp",
         "jsonc" | "json5" => "json",
         "ps1" | "zsh" | "bashrc" | "env" => "sh",
         "htm" | "vue" | "svelte" => "html",
@@ -501,6 +501,15 @@ mod tests {
         let plain = painted("a.rs", "// TODO: x\n// ! y\n");
         comments(true, true);
         assert!(plain.iter().flatten().all(|s| s.1 == t.syntax.comment), "{plain:?}");
+    }
+
+    #[test]
+    fn cuda_files_get_cpp_colors() {
+        for name in ["k.cu", "k.cuh"] {
+            assert_eq!(Highlighter::new(Some(Path::new(name)), &Rope::from_str("int x;\n")).language, "C++");
+        }
+        let cu = painted("k.cu", "static_cast<int>(x);\n");
+        assert!(cu[0].iter().any(|s| s.0.starts_with("static_cast") && s.1 != Theme::dark().text), "{cu:?}");
     }
 
     #[test]
