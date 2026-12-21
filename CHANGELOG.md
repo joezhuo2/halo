@@ -6,6 +6,8 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.21] - 2026-12-21
+
 ### Changed
 
 - Change marks in the gutter follow the text as you type, instead of waiting
