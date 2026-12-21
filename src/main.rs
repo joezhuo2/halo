@@ -157,6 +157,7 @@ fn main() -> eframe::Result {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(5));
         windows::conceal(false);
+        windows::uncover();
     });
     eframe::run_native(
         "Halo",

@@ -88,6 +88,7 @@ pub struct Halo {
     pub inbox: Option<std::sync::mpsc::Receiver<crate::ipc::Request>>,
     pub waits: Vec<crate::ipc::Wait>,
     reveal_at: Option<u64>,
+    uncover_at: Option<(u64, std::time::Instant)>,
     jump: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
     pub(crate) startup: Option<Startup>,
     pub(crate) live: Option<crate::live_server::Server>,
@@ -265,6 +266,7 @@ impl Halo {
             inbox: None,
             waits: vec![],
             reveal_at: None,
+            uncover_at: None,
             jump: None,
             startup: None,
             live: None,
@@ -1365,8 +1367,17 @@ impl Halo {
             if ctx.cumulative_frame_nr() >= at {
                 crate::windows::conceal(false);
                 self.reveal_at = None;
+                self.uncover_at = Some((ctx.cumulative_frame_nr() + 3, std::time::Instant::now() + std::time::Duration::from_millis(60)));
             }
             ctx.request_repaint();
+        }
+        if let Some((frame, time)) = self.uncover_at {
+            if ctx.cumulative_frame_nr() >= frame && std::time::Instant::now() >= time {
+                crate::windows::uncover();
+                self.uncover_at = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
         }
         if let Some(startup) = self.startup.take_if(|s| self.reveal_at.is_none() && s.loaded.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)) {
             self.finish_startup(startup, &ctx);
