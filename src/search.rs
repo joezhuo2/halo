@@ -427,8 +427,8 @@ impl Search {
 
         ui.painter().rect(rect, CornerRadius::same(6), theme.raised, Stroke::new(1.0, theme.accent), StrokeKind::Inside);
         let hint = self.pick.as_ref().map_or("Search files (> commands, % text, @ symbols, # workspace symbols, : line, ? more)", |p| p.0.as_str());
-        let edit = TextEdit::singleline(&mut self.query).hint_text(hint).frame(Frame::NONE).desired_width(f32::INFINITY);
-        let resp = ui.put(rect.shrink2(vec2(8.0, 3.0)), edit);
+        let edit = TextEdit::singleline(&mut self.query).hint_text(hint).frame(Frame::NONE).margin(egui::Margin::symmetric(8, 0)).vertical_align(egui::Align::Center).desired_width(f32::INFINITY);
+        let resp = ui.put(rect.shrink2(vec2(6.0, 2.0)), edit);
         if std::mem::take(&mut self.focus) {
             resp.request_focus();
         }
@@ -446,7 +446,7 @@ impl Search {
             Frame::new().fill(theme.raised).stroke(Stroke::new(1.0, theme.border)).corner_radius(CornerRadius::same(6)).show(ui, |ui| {
                 ui.set_width(rect.width());
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                ScrollArea::vertical().max_height(ROW * 14.0).show(ui, |ui| {
+                ScrollArea::vertical().max_height((ROW * 28.0).min(ctx.content_rect().bottom() - rect.bottom() - 16.0)).show(ui, |ui| {
                     for (index, item) in self.items.1.iter().enumerate() {
                         let (icon, label, detail) = match item {
                             Item::Searching => {

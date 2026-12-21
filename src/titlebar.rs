@@ -85,7 +85,7 @@ impl Halo {
                 search.min.x = search.min.x.max(menus_right + 12.0);
                 search.max.x = search.max.x.min(bar.right() - if NATIVE_BUTTONS { 0.0 } else { 44.0 * 3.0 } - 12.0);
                 if self.search.is_open() {
-                    let rect = Rect::from_center_size(bar.center(), vec2((bar.width() - 24.0).min(600.0), 26.0));
+                    let rect = Rect::from_center_size(bar.center(), vec2((bar.width() - 24.0).min(600.0), 30.0));
                     let roots = self.session.workspace.prefixed();
                     self.search.set_breakpoint_commands(self.debug.breakpoint_commands(!roots.is_empty()));
                     if let Some(prefix) = self.search.wants() {
