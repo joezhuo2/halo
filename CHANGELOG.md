@@ -6,6 +6,8 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.20] - 2026-12-20
+
 ### Fixed
 
 - Squiggles, suggestions and colours from `clangd` in CUDA files in WSL now
