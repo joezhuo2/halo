@@ -410,6 +410,9 @@ Each of these can be switched off under **Settings > Text Editor**.
   `Ctrl+Enter`. Amend, or undo the last commit. Shift-click selects a range
   of files and Ctrl-click adds one, so they stage or discard together. A
   click on a changed file opens its diff in the preview tab.
+- Change marks in the gutter update as you type. Changes made outside Halo
+  show up by themselves within about a second or two; a minimized window does
+  not check.
 - Switch or create branches, push, pull, fetch, and synchronize from the
   status bar. Merge, rebase and cherry-pick, with Continue, Abort and Skip
   while one is in progress. **Interactive rebase** to reorder, reword,
@@ -455,6 +458,9 @@ Each of these can be switched off under **Settings > Text Editor**.
   its own row in the list, and the focused one is highlighted.
 - `Ctrl+Click` opens a URL or a file path, at the line and column when the
   output names them. `Ctrl+F` finds in the terminal.
+- In a shell with shell integration, `Ctrl+A` selects the typed command and a
+  second press selects the whole terminal, and `Down` on the newest command
+  moves the caret to its end. While a program runs, `Ctrl+A` goes to it.
 - **Shell integration** for PowerShell, bash and zsh marks each command with
   its exit status; `Ctrl+Up` and `Ctrl+Down` move between commands.
 - **Suggestions** as you type: commands from PATH and history, subcommands

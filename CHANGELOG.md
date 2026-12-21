@@ -6,6 +6,30 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Change marks in the gutter follow the text as you type, instead of waiting
+  for a save and a round of Git commands (#96).
+- Source Control notices changes made outside Halo, or by an agent in the AI
+  panel, within about a second or two while the window is in use, without a
+  refresh (#96).
+- Staging, unstaging and committing move the rows at once, and several files
+  can be staged in a row without waiting for the first. The list of changes no
+  longer waits for the commit list and the stashes to load (#96).
+- Git in WSL folders runs in shells that stay open, so a command no longer
+  pays for starting `wsl.exe` each time (#96).
+
+### Fixed
+
+- Terminal: `Down` moves the caret to the end of the typed command when there
+  is no newer command to go to (#97).
+- Terminal: `Ctrl+A` selects the typed command. Typing, `Backspace` and
+  `Ctrl+X` then replace, delete or cut it, and a second `Ctrl+A` selects the
+  whole terminal (#97).
+- Terminal: `Ctrl+C` with the caret inside a command no longer prints `^C`
+  over the rest of it; the command stays whole and the prompt starts on a new
+  line (#97).
+
 ## [0.2.20] - 2026-12-20
 
 ### Fixed
