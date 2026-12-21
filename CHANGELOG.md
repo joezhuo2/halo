@@ -6,6 +6,31 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Squiggles, suggestions and colours from `clangd` in CUDA files in WSL now
+  arrive in about 0.1 s instead of 2 to 3 s. Language servers in WSL run
+  without the Windows folders on `PATH`, which `clangd` searched for a CUDA
+  install on every parse (#89, #87).
+- CUDA files (`.cu`, `.cuh`) are coloured as C++ as you type, and use
+  `clangd` by default. Before, keywords stayed plain until the language
+  server sent its colours (#91).
+- Suggestions: the list no longer opens with the words of the file while the
+  language server is still answering, so accepting an item always inserts
+  the server's version, such as `static_cast<>()` with its placeholders
+  (#92). An answer the server marks incomplete that arrives after you typed
+  more is asked for again instead of opening a list that closes at once
+  (#94).
+- Revert Change keeps a removed block above the function that follows it.
+  Diffs now line up lines that appear once in both versions first, so a
+  blank line added at the top of a function is no longer matched with the
+  blank line after a deleted function, which made the change swallow the
+  function's first line (#93).
+- The title-bar search has more room around the text, which is centred in
+  the field, and its results list shows up to 28 rows (#90).
+- Startup on Windows: the background-coloured window stays until the
+  workbench has drawn a few frames, so there is no gap between the two.
+
 ## [0.2.19] - 2026-12-20
 
 ### Fixed
