@@ -3,7 +3,6 @@ use super::diff::{self, Hunk};
 use super::highlight::Highlighter;
 use super::{Doc, Editors, MAX_COLS, Tab, job, notice, typography};
 use crate::command::{self, Command};
-use crate::git::LineChanges;
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
@@ -363,7 +362,7 @@ pub(super) struct Diffs {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     bases: HashMap<u64, Option<Base>>,
-    gutter: HashMap<u64, LineChanges>,
+    gutter: HashMap<u64, Arc<crate::git::Base>>,
     waiting: Option<(u64, Wait)>,
     peek: Option<(u64, usize, usize)>,
     at: Option<usize>,
@@ -1047,11 +1046,11 @@ impl Editors {
         }
     }
 
-    pub(super) fn watch_changes(&mut self, doc: u64, path: &Path, changes: Option<&LineChanges>, ctx: &egui::Context) {
-        match changes {
-            Some(c) if c.is_empty() => drop(self.diffs.gutter.remove(&doc)),
-            Some(c) if !self.diffs.gutter.get(&doc).is_some_and(|seen| Arc::ptr_eq(seen, c)) => {
-                self.diffs.gutter.insert(doc, c.clone());
+    pub(super) fn watch_changes(&mut self, doc: u64, path: &Path, unchanged: Option<bool>, base: Option<Arc<crate::git::Base>>, ctx: &egui::Context) {
+        match (unchanged, base) {
+            (Some(true), _) => drop(self.diffs.gutter.remove(&doc)),
+            (Some(false), Some(base)) if !self.diffs.gutter.get(&doc).is_some_and(|seen| Arc::ptr_eq(seen, &base)) => {
+                self.diffs.gutter.insert(doc, base);
                 self.diffs.load_base(doc, path, ctx);
             }
             _ => {}
@@ -1411,8 +1410,7 @@ mod tests {
         editors.open(&dir.join("a.txt"));
         editors.finish_loads();
         let id = editors.find_doc(&dir.join("a.txt")).unwrap();
-        let changes: LineChanges = Arc::new(vec![(1, crate::git::LineChange::Modified, false)]);
-        editors.watch_changes(id, &dir.join("a.txt"), Some(&changes), ctx);
+        editors.watch_changes(id, &dir.join("a.txt"), Some(false), Some(Arc::new(crate::git::Base::Untracked)), ctx);
         settle(ctx, &mut editors, "the prefetched base", |e| e.diffs.bases.get(&id).is_some_and(Option::is_some));
         (editors, id)
     }

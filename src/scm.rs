@@ -162,13 +162,13 @@ impl Scm {
             }
         }
 
-        let busy = git.busy();
+        let (busy, blocked) = (git.busy(), git.blocked());
         git.load_prs();
         toolbar(ui, theme, git, &mut action, cmds);
         ops::in_progress(ui, theme, git, cmds);
         Frame::new().inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
             let id = Id::new("scm_message");
-            let can_commit = !busy && !(git.changes(true).is_empty() && git.changes(false).is_empty()) && !self.message.trim().is_empty();
+            let can_commit = !blocked && !(git.changes(true).is_empty() && git.changes(false).is_empty()) && !self.message.trim().is_empty();
             let submit = ui.memory(|m| m.has_focus(id))
                 && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
             let hint = format!("Message (Ctrl+Enter to commit on \"{}\")", git.branch().unwrap_or_default());
@@ -232,14 +232,14 @@ impl Scm {
                 if i == 0 {
                     let mut end = rect;
                     if !unstaged.is_empty() {
-                        match buttons(ui, theme, rect, !busy, &UNSTAGED_ALL) {
+                        match buttons(ui, theme, rect, !blocked, &UNSTAGED_ALL) {
                             Some(0) => action = Some(Action::Stage(vec![])),
                             Some(_) => action = Some(Action::Discard(vec![])),
                             None => {}
                         }
                         end.max.x -= 40.0;
                     }
-                    if !staged.is_empty() && buttons(ui, theme, end, !busy, &STAGED_ALL).is_some() {
+                    if !staged.is_empty() && buttons(ui, theme, end, !blocked, &STAGED_ALL).is_some() {
                         action = Some(Action::Unstage(vec![]));
                     }
                 } else if i == 1 && buttons(ui, theme, rect, !busy, &[(icons::PLUS, "Create Pull Request")]).is_some() {
@@ -745,7 +745,7 @@ fn changes(ui: &mut Ui, theme: &Theme, git: &Git, top: &Path, picked: &mut Picke
             let name = if staged { "STAGED CHANGES" } else { "CHANGES" };
             ui::section_header(ui, theme, &format!("{name}  {}", changes.len()));
         }
-        group(ui, theme, top, changes, staged, git.busy(), picked, action, cmds);
+        group(ui, theme, top, changes, staged, git.blocked(), picked, action, cmds);
     }
 }
 

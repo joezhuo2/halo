@@ -73,6 +73,140 @@ pub fn wrap(dir: Option<&Path>, program: &str, args: &[String]) -> (String, Vec<
     ("wsl.exe".to_owned(), head.into_iter().chain(args.iter().cloned()).collect())
 }
 
+#[cfg(windows)]
+pub mod pool {
+    use std::io::{BufRead, BufReader, Error, Result, Write};
+    use std::os::windows::process::ExitStatusExt;
+    use std::path::Path;
+    use std::process::{Child, ChildStdin, ExitStatus, Output, Stdio};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    const LIMIT: usize = 3;
+    const LOOP: &str = r#"t=$(mktemp -d) || exit 1
+trap 'rm -rf "$t"' EXIT
+export GIT_TERMINAL_PROMPT=0
+while IFS= read -r line; do
+eval "$line" >"$t/o" 2>"$t/e" </dev/null
+c=$?
+echo "$c" $(wc -c <"$t/o") $(wc -c <"$t/e")
+cat "$t/o" "$t/e"
+done"#;
+
+    struct Shell {
+        distro: String,
+        child: Child,
+        stdin: ChildStdin,
+        replies: Receiver<Result<Output>>,
+    }
+
+    #[derive(Default)]
+    struct Pool {
+        idle: Vec<Shell>,
+        live: usize,
+    }
+
+    static POOL: Mutex<Pool> = Mutex::new(Pool { idle: vec![], live: 0 });
+    static FREED: Condvar = Condvar::new();
+
+    impl Drop for Shell {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            POOL.lock().unwrap().live -= 1;
+            FREED.notify_one();
+        }
+    }
+
+    fn reply(out: &mut impl BufRead) -> Result<Output> {
+        let mut head = String::new();
+        out.read_line(&mut head)?;
+        let parts: Vec<usize> = head.split_whitespace().filter_map(|p| p.parse().ok()).collect();
+        let [code, stdout, stderr] = parts[..] else { return Err(Error::other("the WSL shell stopped")) };
+        let (mut stdout, mut stderr) = (vec![0; stdout], vec![0; stderr]);
+        out.read_exact(&mut stdout)?;
+        out.read_exact(&mut stderr)?;
+        Ok(Output { status: ExitStatus::from_raw(code as u32), stdout, stderr })
+    }
+
+    fn spawn(distro: &str) -> Result<Shell> {
+        let mut child = crate::terminal::hidden_command("wsl.exe")
+            .args(["-d", distro, "-e", "sh", "-c", LOOP])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let (stdin, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
+        let (tx, replies) = channel();
+        std::thread::spawn(move || {
+            let mut out = BufReader::new(stdout);
+            loop {
+                let reply = reply(&mut out);
+                let failed = reply.is_err();
+                if tx.send(reply).is_err() || failed {
+                    return;
+                }
+            }
+        });
+        Ok(Shell { distro: distro.to_owned(), child, stdin, replies })
+    }
+
+    fn take(distro: &str, wait: bool) -> Option<Shell> {
+        let mut dropped = vec![];
+        let mut pool = POOL.lock().unwrap();
+        loop {
+            while let Some(at) = pool.idle.iter().position(|s| s.distro == distro) {
+                let mut shell = pool.idle.swap_remove(at);
+                if matches!(shell.child.try_wait(), Ok(None)) {
+                    drop(pool);
+                    return Some(shell);
+                }
+                dropped.push(shell);
+            }
+            if pool.live < LIMIT + dropped.len() {
+                pool.live += 1;
+                drop(pool);
+                drop(dropped);
+                return spawn(distro).inspect_err(|_| POOL.lock().unwrap().live -= 1).ok();
+            }
+            if let Some(shell) = pool.idle.pop() {
+                dropped.push(shell);
+            } else if wait {
+                pool = FREED.wait(pool).unwrap();
+            } else {
+                drop(pool);
+                return None;
+            }
+        }
+    }
+
+    pub fn quote(text: &str) -> String {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+
+    pub fn run(dir: &Path, program: &str, args: &[String], limit: Option<Duration>) -> Option<Result<Option<Output>>> {
+        let (distro, linux) = super::parse(dir)?;
+        let words: Vec<String> = std::iter::once(program).chain(args.iter().map(String::as_str)).map(quote).collect();
+        let line = format!("(cd {} && exec {})\n", quote(&linux), words.join(" "));
+        if line.matches('\n').count() > 1 {
+            return None;
+        }
+        let mut shell = take(&distro, limit.is_some())?;
+        shell.stdin.write_all(line.as_bytes()).ok()?;
+        let reply = match limit {
+            Some(limit) => shell.replies.recv_timeout(limit),
+            None => shell.replies.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match reply {
+            Ok(Ok(output)) => {
+                POOL.lock().unwrap().idle.push(shell);
+                FREED.notify_one();
+                Some(Ok(Some(output)))
+            }
+            Err(RecvTimeoutError::Timeout) => Some(Ok(None)),
+            _ if limit.is_some() => None,
+            _ => Some(Err(Error::other("WSL stopped while the command was running"))),
+        }
+    }
+}
+
 pub fn mount(distro: &str, path: &Path) -> Option<PathBuf> {
     let (drive, rest) = path.to_str()?.split_once(":\\")?;
     (drive.len() == 1).then(|| to_windows(distro, &format!("/mnt/{}/{}", drive.to_lowercase(), rest.replace('\\', "/"))))
@@ -163,6 +297,33 @@ impl Wsl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires a running WSL distribution"]
+    fn runs_commands_in_pooled_shells() {
+        use std::time::{Duration, Instant};
+        let dir = to_windows("Ubuntu-24.04", "/tmp");
+        let run = |program: &str, args: &[&str], limit| pool::run(&dir, program, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), limit);
+        let second = Some(Duration::from_secs(10));
+        let odd = "it's \"$HOME\" `x` \\ é";
+        let out = run("printf", &["%s\\0%s", odd, "b"], second).unwrap().unwrap().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{odd}\0b"));
+        let started = Instant::now();
+        let failed = run("sh", &["-c", "pwd; echo oops >&2; exit 3"], second).unwrap().unwrap().unwrap();
+        assert!(started.elapsed() < Duration::from_millis(150), "{:?}", started.elapsed());
+        assert_eq!((failed.status.code(), &failed.stdout[..], &failed.stderr[..]), (Some(3), &b"/tmp\n"[..], &b"oops\n"[..]));
+        assert!(run("sleep", &["5"], Some(Duration::from_millis(200))).unwrap().unwrap().is_none());
+        std::thread::scope(|s| {
+            for n in 0..12 {
+                s.spawn(move || {
+                    let out = pool::run(&to_windows("Ubuntu-24.04", "/tmp"), "echo", &[n.to_string()], second).unwrap().unwrap().unwrap();
+                    assert_eq!(out.stdout, format!("{n}\n").into_bytes());
+                });
+            }
+        });
+        assert!(run("echo", &["two\nlines"], second).is_none());
+    }
 
     #[test]
     #[cfg(windows)]

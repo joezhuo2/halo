@@ -1155,7 +1155,7 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            panic!("timed out waiting for {what}: loading {}, error {:?}, top {:?}, active {:?}, changes {:?}", app.git.loading(), app.git.error(), app.git.top(), app.editors.active_path(), app.editors.active_path().and_then(|p| app.git.line_changes(&p)));
+            panic!("timed out waiting for {what}: loading {}, error {:?}, top {:?}, active {:?}, changes {:?}", app.git.loading(), app.git.error(), app.git.top(), app.editors.active_path(), app.editors.active_path().and_then(|p| app.git.line_changes(&p, &ropey::Rope::from_str(&std::fs::read_to_string(&p).unwrap()))));
         };
         settle(&mut app, "the repository", &|app| app.git.top().is_some() && !app.git.loading() && app.editors.active_path().is_some());
         app.git.request_details(&ctx);
@@ -1163,7 +1163,8 @@ mod tests {
         app.cmds.push(Command::Save);
         settle(&mut app, "the saved edit", &|_| std::fs::read_to_string(&file).unwrap().starts_with('X'));
         let path = app.editors.active_path().unwrap();
-        settle(&mut app, "the gutter marks", &|app| !app.git.loading() && app.git.line_changes(&path).is_some_and(|c| !c.is_empty()));
+        let saved = ropey::Rope::from_str(&std::fs::read_to_string(&file).unwrap());
+        settle(&mut app, "the gutter marks", &|app| !app.git.loading() && app.git.line_changes(&path, &saved).is_some_and(|c| !c.is_empty()));
         assert_eq!(app.git.changes(false).len(), 1);
         assert_eq!(app.git.state(&path), Some(crate::git::FileState::Modified));
         for _ in 0..20 {

@@ -1403,6 +1403,11 @@ impl Halo {
             self.editors.refresh_blame();
             self.timeline.reload();
         }
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        self.git.watch((!minimized).then_some(std::time::Duration::from_secs(if self.focused { 1 } else { 3 })), &ctx);
+        if self.git.take_outside() {
+            self.explorer.refresh();
+        }
         if self.editors.watch_disk(&ctx) {
             self.git.refresh(&ctx);
         }

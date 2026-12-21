@@ -2,10 +2,11 @@
 pub mod ops;
 
 use eframe::egui;
+use ropey::Rope;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -38,6 +39,23 @@ pub enum LineChange {
 }
 
 pub type LineChanges = Arc<Vec<(usize, LineChange, bool)>>;
+
+#[derive(PartialEq, Debug)]
+pub enum Base {
+    Untracked,
+    Text { head: String, index: String },
+    Fixed(LineChanges),
+}
+
+#[derive(Default)]
+struct Marks {
+    fresh: bool,
+    asked: u64,
+    idle: u8,
+    running: bool,
+    base: Option<Arc<Base>>,
+    shown: Option<(Rope, LineChanges)>,
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Change {
@@ -82,6 +100,15 @@ struct Entry {
     unstaged: Option<FileState>,
 }
 
+struct Tree {
+    branch: Option<String>,
+    tracking: Option<(usize, usize)>,
+    staged: Vec<Change>,
+    unstaged: Vec<Change>,
+    files: HashMap<String, FileState>,
+    folders: HashMap<String, FileState>,
+}
+
 struct Status {
     details: Option<Result<ops::Details, String>>,
     top: PathBuf,
@@ -100,8 +127,11 @@ struct Status {
 
 #[allow(clippy::large_enum_variant)]
 enum Msg {
-    Status(PathBuf, Result<Status, String>),
-    Diff(PathBuf, Vec<(usize, LineChange, bool)>),
+    Status(PathBuf, u64, Result<Status, String>),
+    Tree(PathBuf, u64, Tree),
+    Outside(PathBuf),
+    Base(PathBuf, u64, Base),
+    Marks(PathBuf, Rope, Arc<Base>, LineChanges),
     Done(Option<PathBuf>, Result<Option<PathBuf>, String>),
     Repos(PathBuf, Vec<PathBuf>, bool),
     Files(String, Vec<Change>),
@@ -134,9 +164,14 @@ pub struct Git {
     cloned: Option<PathBuf>,
     busy: bool,
     shifted: bool,
+    queue: Vec<Vec<String>>,
+    epoch: u64,
+    outside: bool,
+    watched: Watched,
+    watching: bool,
     error: Option<String>,
     status_error: Option<String>,
-    diffs: RefCell<HashMap<PathBuf, (Option<LineChanges>, bool)>>,
+    marks: RefCell<HashMap<PathBuf, Marks>>,
     page: u64,
     paging: bool,
 }
@@ -205,23 +240,38 @@ pub fn exec_env(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Result<Strin
     command_within("git", dir, args, None, env)
 }
 
-fn command_within(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> Result<String, String> {
+fn output(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> (String, std::io::Result<Option<std::process::Output>>) {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let (program, args) = crate::wsl::wrap(Some(dir), program, &args);
-    let shown = format!("{program} {}", args.join(" ").replace('\n', " "));
-    let mut command = std::process::Command::new(&program);
+    let (wrapped, wrapped_args) = crate::wsl::wrap(Some(dir), program, &args);
+    let shown = format!("{wrapped} {}", wrapped_args.join(" ").replace('\n', " "));
+    #[cfg(windows)]
+    if let Some(output) = env.is_empty().then(|| crate::wsl::pool::run(dir, program, &args, limit)).flatten() {
+        return (shown, output);
+    }
+    let mut command = std::process::Command::new(&wrapped);
     let shared: String = env.iter().map(|(name, _)| format!(":{name}")).collect();
-    command.args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").envs(env.iter().copied()).env("WSLENV", format!("GIT_TERMINAL_PROMPT{shared}"));
+    command.args(wrapped_args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").envs(env.iter().copied()).env("WSLENV", format!("GIT_TERMINAL_PROMPT{shared}"));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    let started = std::time::Instant::now();
     let output = match limit {
         Some(limit) => output_within(command, limit),
         None => command.output().map(Some),
     };
+    (shown, output)
+}
+
+fn quiet(dir: &Path, args: &[&str]) -> Option<String> {
+    let output = output("git", dir, args, Some(READ_LIMIT), &[]).1.ok()??;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn command_within(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> Result<String, String> {
+    let started = std::time::Instant::now();
+    let (shown, output) = output(program, dir, args, limit, env);
+    let program = shown.split(' ').next().unwrap_or_default();
     let output = output.map_err(|e| {
         crate::output::log("Git", format!("$ {shown} could not run: {e}"));
         format!("Could not run {program}: {e}")
@@ -240,6 +290,79 @@ fn command_within(program: &str, dir: &Path, args: &[&str], limit: Option<Durati
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     crate::output::log("Git", &stderr);
     Err(if stderr.is_empty() { stdout.trim().to_owned() } else { stderr })
+}
+
+type Watched = Arc<Mutex<Option<(PathBuf, Duration)>>>;
+
+fn watch(watched: Weak<Mutex<Option<(PathBuf, Duration)>>>, tx: Sender<Msg>, ctx: egui::Context) {
+    const IDLE: Duration = Duration::from_secs(1);
+    let mut last: Option<(PathBuf, String)> = None;
+    let mut wait = IDLE;
+    loop {
+        std::thread::sleep(wait);
+        let Some(target) = watched.upgrade().map(|w| w.lock().unwrap().clone()) else { return };
+        wait = IDLE;
+        let Some((top, gap)) = target else { continue };
+        let started = std::time::Instant::now();
+        let Some(text) = quiet(&top, &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch"]) else { continue };
+        wait = gap.max(started.elapsed() * 20);
+        let now = Some((top, text));
+        if now != last {
+            let same = now.as_ref().zip(last.as_ref()).is_some_and(|(now, last)| now.0 == last.0);
+            last = now;
+            if let Some((top, _)) = last.as_ref().filter(|_| same) {
+                let _ = tx.send(Msg::Outside(top.clone()));
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+fn load_base(top: &Path, path: &Path) -> Base {
+    let dir = path.parent().unwrap_or(top);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let blob = |rev: &str| quiet(dir, &["cat-file", "blob", &format!("{rev}:./{name}")]);
+    let (head, index) = std::thread::scope(|s| {
+        let head = s.spawn(|| blob("HEAD"));
+        let index = blob("");
+        (head.join().unwrap_or_default(), index)
+    });
+    let index = match index.or_else(|| head.clone()) {
+        Some(index) => index,
+        None => return Base::Untracked,
+    };
+    let head = head.unwrap_or_default();
+    if [&head, &index].iter().any(|t| t.contains(['\u{fffd}', '\0']) || t.starts_with("version https://git-lfs")) {
+        let file = crate::wsl::shell_path(path);
+        let [all, unstaged] =
+            exec_all(top, [&["diff", "--no-color", "-U0", "HEAD", "--", &file], &["diff", "--no-color", "-U0", "--", &file]]).map(Result::unwrap_or_default);
+        return Base::Fixed(Arc::new(mark_staged(parse_diff(&all), &parse_diff(&unstaged))));
+    }
+    let plain = |text: String| text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    Base::Text { head: plain(head), index: plain(index) }
+}
+
+fn mark(base: &Base, text: &str) -> LineChanges {
+    let (head, index) = match base {
+        Base::Untracked => return LineChanges::default(),
+        Base::Fixed(changes) => return changes.clone(),
+        Base::Text { head, index } => (head, index),
+    };
+    let against = |old: &str| {
+        let mut out = vec![];
+        for hunk in crate::editor::diff::lines_with(old, text, false) {
+            if hunk.right.is_empty() {
+                out.push((hunk.right.start, LineChange::Deleted));
+            } else {
+                let kind = if hunk.left.is_empty() { LineChange::Added } else { LineChange::Modified };
+                out.extend(hunk.right.map(|line| (line, kind)));
+            }
+        }
+        out
+    };
+    let all = against(head);
+    let unstaged = if head == index { all.clone() } else { against(index) };
+    Arc::new(mark_staged(all, &unstaged))
 }
 
 fn key(path: &Path) -> String {
@@ -452,25 +575,9 @@ fn find_repos(folder: &Path) -> (Vec<PathBuf>, bool) {
     (repos, own)
 }
 
-fn load_status(root: &Path, details: bool, count: usize) -> Result<Status, String> {
-    let status = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch", "--ignored"];
-    let n = count.to_string();
-    let log = ["log", "--topo-order", "-n", &n, LOG_FORMAT, "HEAD", "@{upstream}"];
-    let refs = ["for-each-ref", "--format=%(refname:short)", "refs/heads"];
-    let sides = ["rev-list", "--left-right", "--max-count=2000", "HEAD...@{upstream}"];
-    let [top, text, branches, upstream_log, head_log, short, sides] =
-        exec_all(root, [&["rev-parse", "--show-toplevel", "--show-prefix"], &status, &refs, &log, &log[..6], &["rev-parse", "--short", "HEAD"], &sides]);
-    let top = top?;
-    let mut lines = top.lines();
-    let top = crate::wsl::local(root, lines.next().unwrap_or_default().trim());
-    let nested = lines.next().is_some_and(|p| !p.trim().is_empty());
-    let (branch, tracking, entries) = parse_status(&text?);
-    let branches = branches.unwrap_or_default().lines().map(str::to_owned).collect();
-    let log = parse_log(&tracking.and(upstream_log.ok()).or(head_log.ok()).unwrap_or_default());
-    let more = log.len() >= count;
-    let unsynced = tracking.and(sides.ok()).map(|s| parse_sides(&s)).unwrap_or_default();
-    let branch = branch.or_else(|| short.ok().map(|s| s.trim().to_owned())).unwrap_or_default();
-    let top_key = key(&top);
+fn tree(top: &Path, text: &str) -> Tree {
+    let (branch, tracking, entries) = parse_status(text);
+    let top_key = key(top);
     let mut files = HashMap::new();
     let mut folders: HashMap<String, FileState> = HashMap::new();
     let (mut staged, mut unstaged) = (vec![], vec![]);
@@ -497,7 +604,36 @@ fn load_status(root: &Path, details: bool, count: usize) -> Result<Status, Strin
         }
         files.insert(full, state);
     }
-    let details = details.then(|| ops::load(&top));
+    Tree { branch, tracking, staged, unstaged, files, folders }
+}
+
+fn load_status(root: &Path, known: Option<&Path>, details: bool, count: usize, early: &dyn Fn(Tree)) -> Result<Status, String> {
+    let status = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch", "--ignored"];
+    let n = count.to_string();
+    let log = ["log", "--topo-order", "-n", &n, LOG_FORMAT, "HEAD", "@{upstream}"];
+    let refs = ["for-each-ref", "--format=%(refname:short)", "refs/heads"];
+    let sides = ["rev-list", "--left-right", "--max-count=2000", "HEAD...@{upstream}"];
+    let (text, rest, loaded) = std::thread::scope(|s| {
+        let rest = s.spawn(|| exec_all(root, [&["rev-parse", "--show-toplevel", "--show-prefix"], &refs, &log, &log[..6], &["rev-parse", "--short", "HEAD"], &sides]));
+        let loaded = known.filter(|_| details).map(|top| s.spawn(move || ops::load(top)));
+        let text = read(root, &status);
+        if let (Some(top), Ok(text)) = (known, &text) {
+            early(tree(top, text));
+        }
+        (text, rest.join(), loaded.and_then(|l| l.join().ok()))
+    });
+    let [top, branches, upstream_log, head_log, short, sides] = rest.map_err(|_| "Git stopped unexpectedly.")?;
+    let top = top?;
+    let mut lines = top.lines();
+    let top = crate::wsl::local(root, lines.next().unwrap_or_default().trim());
+    let nested = lines.next().is_some_and(|p| !p.trim().is_empty());
+    let Tree { branch, tracking, staged, unstaged, files, folders } = tree(&top, &text?);
+    let branches = branches.unwrap_or_default().lines().map(str::to_owned).collect();
+    let log = parse_log(&tracking.and(upstream_log.ok()).or(head_log.ok()).unwrap_or_default());
+    let more = log.len() >= count;
+    let unsynced = tracking.and(sides.ok()).map(|s| parse_sides(&s)).unwrap_or_default();
+    let branch = branch.or_else(|| short.ok().map(|s| s.trim().to_owned())).unwrap_or_default();
+    let details = details.then(|| loaded.unwrap_or_else(|| ops::load(&top)));
     Ok(Status { details, top, branch, tracking, branches, log, unsynced, more, staged, unstaged, files, folders, nested })
 }
 
@@ -528,9 +664,14 @@ impl Git {
             cloned: None,
             busy: false,
             shifted: false,
+            queue: vec![],
+            epoch: 0,
+            outside: false,
+            watched: Watched::default(),
+            watching: false,
             error: None,
             status_error: None,
-            diffs: RefCell::new(HashMap::new()),
+            marks: RefCell::new(HashMap::new()),
             page: 0,
             paging: false,
         }
@@ -577,7 +718,8 @@ impl Git {
         self.prs = None;
         self.error = None;
         self.status_error = None;
-        self.diffs.borrow_mut().clear();
+        self.marks.borrow_mut().clear();
+        self.queue.clear();
         self.refresh(ctx);
     }
 
@@ -728,19 +870,54 @@ impl Git {
         self.running = true;
         let details = self.details_requested;
         let count = self.log().len().max(LOG_FIRST);
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let (tx, ctx, epoch, known) = (self.tx.clone(), ctx.clone(), self.epoch, self.top().map(Path::to_path_buf));
         std::thread::spawn(move || {
-            let status = std::panic::catch_unwind(|| load_status(&root, details, count)).unwrap_or_else(|_| Err("Git status stopped unexpectedly.".into()));
-            let _ = tx.send(Msg::Status(root, status));
+            let early = |tree| {
+                let _ = tx.send(Msg::Tree(root.clone(), epoch, tree));
+                ctx.request_repaint();
+            };
+            let work = std::panic::AssertUnwindSafe(|| load_status(&root, known.as_deref(), details, count, &early));
+            let status = std::panic::catch_unwind(work).unwrap_or_else(|_| Err("Git status stopped unexpectedly.".into()));
+            let _ = tx.send(Msg::Status(root.clone(), epoch, status));
             ctx.request_repaint();
         });
+    }
+
+    pub fn watch(&mut self, gap: Option<Duration>, ctx: &egui::Context) {
+        *self.watched.lock().unwrap() = gap.and_then(|gap| Some((self.top()?.to_path_buf(), gap)));
+        if !std::mem::replace(&mut self.watching, true) {
+            let (watched, tx, ctx) = (Arc::downgrade(&self.watched), self.tx.clone(), ctx.clone());
+            std::thread::spawn(move || watch(watched, tx, ctx));
+        }
+    }
+
+    pub fn take_outside(&mut self) -> bool {
+        std::mem::take(&mut self.outside)
     }
 
     pub fn poll(&mut self) -> bool {
         let mut acted = false;
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Msg::Status(root, status) => {
+                Msg::Tree(root, epoch, tree) => {
+                    let keep = self.shifted || epoch != self.epoch;
+                    if let Some(status) = self.status.as_mut().filter(|_| self.root.as_ref() == Some(&root)) {
+                        if !keep {
+                            (status.staged, status.unstaged) = (tree.staged, tree.unstaged);
+                        }
+                        (status.files, status.folders, status.tracking) = (tree.files, tree.folders, tree.tracking);
+                        status.branch = tree.branch.unwrap_or(std::mem::take(&mut status.branch));
+                    }
+                }
+                Msg::Outside(top) => {
+                    if self.top() == Some(top.as_path())
+                        && let Some(ctx) = self.ctx.clone()
+                    {
+                        self.outside = true;
+                        self.refresh(&ctx);
+                    }
+                }
+                Msg::Status(root, epoch, status) => {
                     self.running = false;
                     let current = self.root.as_ref() == Some(&root);
                     let status = match status {
@@ -756,7 +933,7 @@ impl Git {
                     if current && self.status_error.is_none() {
                         let mut status = status.ok();
                         // a status read before the stage or unstage finished would move the rows back
-                        if let (true, Some(new), Some(old)) = (self.shifted, status.as_mut(), self.status.as_mut()) {
+                        if let (true, Some(new), Some(old)) = (self.shifted || epoch != self.epoch, status.as_mut(), self.status.as_mut()) {
                             new.staged = std::mem::take(&mut old.staged);
                             new.unstaged = std::mem::take(&mut old.unstaged);
                         }
@@ -767,7 +944,7 @@ impl Git {
                         self.status = status;
                         (self.page, self.paging) = (self.page + 1, false);
                         // keep the old marks on screen until the new diff arrives so the gutter does not flash
-                        self.diffs.borrow_mut().values_mut().for_each(|d| d.1 = false);
+                        self.stale_marks();
                     }
                     if (self.pending || !current)
                         && let Some(ctx) = self.ctx.clone()
@@ -776,8 +953,18 @@ impl Git {
                         self.refresh(&ctx);
                     }
                 }
-                Msg::Diff(path, changes) => {
-                    self.diffs.borrow_mut().insert(path, (Some(Arc::new(changes)), true));
+                Msg::Base(path, asked, base) => {
+                    if let Some(marks) = self.marks.borrow_mut().get_mut(&path).filter(|m| m.asked == asked && m.base.as_deref() != Some(&base)) {
+                        (marks.base, marks.shown) = (Some(Arc::new(base)), None);
+                    }
+                }
+                Msg::Marks(path, rope, base, changes) => {
+                    if let Some(marks) = self.marks.borrow_mut().get_mut(&path) {
+                        marks.running = false;
+                        if marks.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, &base)) {
+                            marks.shown = Some((rope, changes));
+                        }
+                    }
                 }
                 Msg::Repos(folder, repos, own) => {
                     if self.folder.as_ref() == Some(&folder) {
@@ -812,7 +999,14 @@ impl Git {
                 Msg::Done(root, result) => {
                     acted = true;
                     self.busy = false;
+                    self.stale_marks();
+                    let queued = std::mem::take(&mut self.queue);
+                    if result.is_ok() && !queued.is_empty() {
+                        self.start(queued);
+                        continue;
+                    }
                     self.shifted = false;
+                    self.epoch += 1;
                     if std::mem::take(&mut self.prs_stale) {
                         self.prs = None;
                     }
@@ -872,20 +1066,26 @@ impl Git {
     }
 
     pub fn stage(&mut self, paths: &[String]) {
-        self.shift(paths, true);
-        self.act_on(&["add", "-A", "--"], paths);
-        self.shifted &= self.busy;
+        if !self.blocked() {
+            self.shift(paths, true);
+            self.act_on(&["add", "-A", "--"], paths);
+        }
     }
 
     pub fn unstage(&mut self, paths: &[String]) {
-        self.shift(paths, false);
-        self.act_on(&["reset", "-q", "--"], paths);
-        self.shifted &= self.busy;
+        if !self.blocked() {
+            self.shift(paths, false);
+            self.act_on(&["reset", "-q", "--"], paths);
+        }
+    }
+
+    pub fn blocked(&self) -> bool {
+        self.busy && !self.shifted
     }
 
     // the rows move at once; the status read after the command replaces them
     fn shift(&mut self, paths: &[String], staged: bool) {
-        let Some(status) = self.status.as_mut().filter(|_| !self.busy) else { return };
+        let Some(status) = self.status.as_mut() else { return };
         let (from, to) = match staged {
             true => (&mut status.unstaged, &mut status.staged),
             false => (&mut status.staged, &mut status.unstaged),
@@ -912,13 +1112,27 @@ impl Git {
             true => args.push("."),
             false => args.extend(paths.iter().map(String::as_str)),
         }
-        self.act(&[args.as_slice()]);
+        self.enqueue(&[args.as_slice()]);
+    }
+
+    fn enqueue(&mut self, steps: &[&[&str]]) {
+        match self.busy && self.shifted {
+            true => self.queue.extend(steps.iter().map(|s| s.iter().map(|a| a.to_string()).collect::<Vec<_>>())),
+            false => self.act(steps),
+        }
     }
 
     pub fn commit(&mut self, message: &str) {
-        match self.changes(true).is_empty() {
-            true => self.act(&[&["add", "-A", "--", "."], &["commit", "-q", "-m", message]]),
-            false => self.act(&[&["commit", "-q", "-m", message]]),
+        let Some(status) = self.status.as_mut().filter(|_| !self.busy || self.shifted) else { return };
+        let all = status.staged.is_empty();
+        status.staged.clear();
+        if all {
+            status.unstaged.clear();
+        }
+        self.shifted = true;
+        match all {
+            true => self.enqueue(&[&["add", "-A", "--", "."], &["commit", "-q", "-m", message]]),
+            false => self.enqueue(&[&["commit", "-q", "-m", message]]),
         }
     }
 
@@ -977,12 +1191,14 @@ impl Git {
     }
 
     pub fn act(&mut self, steps: &[&[&str]]) {
-        let Some(top) = self.top().map(Path::to_path_buf) else { return };
-        if self.busy {
-            return;
+        if !self.busy {
+            self.start(steps.iter().map(|s| s.iter().map(|a| a.to_string()).collect()).collect());
         }
-        self.prs_stale = steps.iter().any(|s| ["gh", "push", "pull", "fetch"].contains(&s[0]));
-        let steps: Vec<Vec<String>> = steps.iter().map(|s| s.iter().map(|a| a.to_string()).collect()).collect();
+    }
+
+    fn start(&mut self, steps: Vec<Vec<String>>) {
+        let Some(top) = self.top().map(Path::to_path_buf) else { return };
+        self.prs_stale = steps.iter().any(|s| ["gh", "push", "pull", "fetch"].contains(&s[0].as_str()));
         let names: Vec<&str> = steps.iter().filter_map(|s| s.first().map(String::as_str)).filter(|n| ["fetch", "pull", "push"].contains(n)).collect();
         let title = (!names.is_empty()).then(|| format!("Git {}", names.join(" + ")));
         self.job(move || tracked(title, |step| {
@@ -1030,23 +1246,44 @@ impl Git {
         None
     }
 
-    pub fn line_changes(&self, path: &Path) -> Option<LineChanges> {
-        let mut diffs = self.diffs.borrow_mut();
-        let (shown, fresh) = diffs.entry(path.to_path_buf()).or_insert((None, false));
-        if std::mem::replace(fresh, true) {
-            return shown.clone();
+    fn stale_marks(&self) {
+        let mut marks = self.marks.borrow_mut();
+        marks.retain(|_, m| m.idle < 20);
+        marks.values_mut().for_each(|m| (m.fresh, m.idle) = (false, m.idle + 1));
+    }
+
+    pub fn line_base(&self, path: &Path) -> Option<Arc<Base>> {
+        self.marks.borrow().get(path)?.base.clone()
+    }
+
+    pub fn line_changes(&self, path: &Path, text: &Rope) -> Option<LineChanges> {
+        let mut all = self.marks.borrow_mut();
+        let marks = all.entry(path.to_path_buf()).or_default();
+        marks.idle = 0;
+        let ctx = self.ctx.as_ref()?;
+        if let Some(status) = self.status.as_ref().filter(|_| !marks.fresh) {
+            (marks.fresh, marks.asked) = (true, marks.asked + 1);
+            let (top, tx, ctx, path, asked) = (status.top.clone(), self.tx.clone(), ctx.clone(), path.to_path_buf(), marks.asked);
+            std::thread::spawn(move || {
+                let base = load_base(&top, &path);
+                let _ = tx.send(Msg::Base(path, asked, base));
+                ctx.request_repaint();
+            });
         }
-        let shown = shown.clone();
-        let (Some(status), Some(ctx)) = (&self.status, &self.ctx) else { return shown };
-        let (top, tx, ctx, path) = (status.top.clone(), self.tx.clone(), ctx.clone(), path.to_path_buf());
-        std::thread::spawn(move || {
-            let file = crate::wsl::shell_path(&path);
-            let [all, unstaged] =
-                exec_all(&top, [&["diff", "--no-color", "-U0", "HEAD", "--", &file], &["diff", "--no-color", "-U0", "--", &file]]).map(Result::unwrap_or_default);
-            let _ = tx.send(Msg::Diff(path, mark_staged(parse_diff(&all), &parse_diff(&unstaged))));
-            ctx.request_repaint();
-        });
-        shown
+        let base = marks.base.clone()?;
+        if !marks.shown.as_ref().is_some_and(|(seen, _)| seen.is_instance(text)) {
+            if text.len_bytes() < 400_000 {
+                marks.shown = Some((text.clone(), mark(&base, &text.to_string())));
+            } else if !std::mem::replace(&mut marks.running, true) {
+                let (tx, ctx, path, text) = (self.tx.clone(), ctx.clone(), path.to_path_buf(), text.clone());
+                std::thread::spawn(move || {
+                    let changes = mark(&base, &text.to_string());
+                    let _ = tx.send(Msg::Marks(path, text, base, changes));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        marks.shown.as_ref().map(|(_, changes)| changes.clone())
     }
 }
 
@@ -1113,14 +1350,14 @@ mod tests {
         std::fs::create_dir_all(dir.join("out")).unwrap();
         std::fs::write(dir.join("out/o.bin"), "x").unwrap();
 
-        let status = load_status(&dir.join("sub"), false, 10).unwrap();
+        let status = load_status(&dir.join("sub"), None, false, 10, &|_| {}).unwrap();
         assert_eq!(status.branch, "trunk");
         assert!(status.nested);
         let paths = |list: &[Change]| list.iter().map(|c| c.path.clone()).collect::<Vec<_>>();
         assert!(status.staged.is_empty());
         assert_eq!(paths(&status.unstaged), ["sub/a.txt", "new.txt"]);
         git(&["add", "-A", "--", "new.txt"]);
-        let staged = load_status(&dir, false, 10).unwrap();
+        let staged = load_status(&dir, None, false, 10, &|_| {}).unwrap();
         assert!(!staged.nested);
         assert_eq!(staged.staged, [Change { path: "new.txt".into(), state: FileState::Added }]);
         assert_eq!(paths(&staged.unstaged), ["sub/a.txt"]);
@@ -1138,7 +1375,7 @@ mod tests {
         assert_eq!(parse_diff(&diff), vec![(1, LineChange::Modified), (2, LineChange::Modified)]);
         let marked = mark_staged(parse_diff(&diff), &[(2, LineChange::Modified)]);
         assert_eq!(marked, vec![(1, LineChange::Modified, true), (2, LineChange::Modified, false)]);
-        assert!(load_status(&std::env::temp_dir(), false, 10).is_err() || std::env::temp_dir().join(".git").exists());
+        assert!(load_status(&std::env::temp_dir(), None, false, 10, &|_| {}).is_err() || std::env::temp_dir().join(".git").exists());
 
         let ctx = egui::Context::default();
         let mut g = Git::new();
@@ -1173,6 +1410,75 @@ mod tests {
     }
 
     #[test]
+    fn marks_follow_the_buffer_queued_stages_all_land_and_outside_changes_are_seen() {
+        let dir = std::env::temp_dir().join(format!("halo-git-live-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| exec(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "trunk"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        let file = dir.join("a.txt");
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(name), "one\ntwo\nthree\n").unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        let ctx = egui::Context::default();
+        let mut g = Git::new();
+        g.set_roots(vec![dir.clone()], &ctx);
+        g.wait(|g| !g.loading() && g.top().is_some());
+
+        let mut text = Rope::from_str("one\ntwo\nthree\n");
+        g.wait(|g| g.line_changes(&file, &text).is_some());
+        assert!(g.line_changes(&file, &text).unwrap().is_empty());
+        text.insert(4, "new\n");
+        assert_eq!(*g.line_changes(&file, &text).unwrap(), [(1, LineChange::Added, false)], "marks change in the frame of the edit, before a save");
+        text.remove(8..12);
+        assert_eq!(*g.line_changes(&file, &text).unwrap(), [(1, LineChange::Modified, false)]);
+        let fresh = Rope::from_str("x\n");
+        g.wait(|g| g.line_changes(&dir.join("untracked.txt"), &fresh).is_some_and(|c| c.is_empty()));
+
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(name), "one\nnew\nthree\n").unwrap();
+        }
+        g.refresh(&ctx);
+        g.wait(|g| !g.loading() && g.changes(false).len() == 3);
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            g.stage(&[name.into()]);
+        }
+        assert_eq!((g.changes(true).len(), g.changes(false).len()), (3, 0));
+        g.wait(|g| !g.busy() && !g.loading());
+        assert_eq!((g.changes(true).len(), g.changes(false).len()), (3, 0));
+        g.wait(|g| *g.line_changes(&file, &text).unwrap() == [(1, LineChange::Modified, true)]);
+        g.commit("all three");
+        assert!(g.changes(true).is_empty(), "the rows leave before git answers");
+        g.wait(|g| !g.busy() && !g.loading());
+        assert_eq!((g.error(), g.log()[0].subject.as_str()), (None, "all three"));
+        g.wait(|g| g.line_changes(&file, &text).unwrap().is_empty());
+
+        std::fs::write(dir.join("b.txt"), "again\n").unwrap();
+        g.refresh(&ctx);
+        g.wait(|g| !g.loading() && g.changes(false).len() == 1);
+        std::fs::write(dir.join(".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(dir.join(".git/hooks/pre-commit"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        g.commit("refused");
+        g.wait(|g| !g.busy() && !g.loading());
+        assert_eq!(g.changes(true).len() + g.changes(false).len(), 1, "a refused commit brings the rows back");
+
+        g.watch(Some(Duration::from_millis(200)), &ctx);
+        std::thread::sleep(Duration::from_millis(2500));
+        g.poll();
+        g.take_outside();
+        std::fs::write(dir.join("outside.txt"), "x").unwrap();
+        g.wait(|g| g.changes(false).iter().any(|c| c.path == "outside.txt"));
+        assert!(g.take_outside());
+        drop(g);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn pages_the_commit_log() {
         let dir = std::env::temp_dir().join(format!("halo-git-page-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1186,7 +1492,7 @@ mod tests {
         }
         let subjects = |log: &[Commit]| log.iter().map(|c| c.subject.clone()).collect::<Vec<_>>();
         let names = |range: std::ops::Range<usize>| range.rev().map(|n| format!("c{n}")).collect::<Vec<_>>();
-        let status = load_status(&dir, false, LOG_FIRST).unwrap();
+        let status = load_status(&dir, None, false, LOG_FIRST, &|_| {}).unwrap();
         assert_eq!((subjects(&status.log), status.more), (names(15..25), true));
         let next = log_page(&dir, false, LOG_FIRST, LOG_PAGE);
         assert_eq!(subjects(&next), names(0..15));
@@ -1244,13 +1550,13 @@ mod tests {
         git(&["config", "user.name", "t"]);
         git(&["remote", "add", "origin", remote.to_str().unwrap()]);
         git(&["commit", "-q", "--allow-empty", "-m", "base"]);
-        assert!(load_status(&dir, false, 10).unwrap().unsynced.is_empty());
+        assert!(load_status(&dir, None, false, 10, &|_| {}).unwrap().unsynced.is_empty());
         git(&["push", "-q", "-u", "origin", "trunk"]);
         git(&["commit", "-q", "--allow-empty", "-m", "remote only"]);
         git(&["push", "-q"]);
         git(&["reset", "-q", "--hard", "HEAD~1"]);
         git(&["commit", "-q", "--allow-empty", "-m", "local only"]);
-        let status = load_status(&dir, false, 10).unwrap();
+        let status = load_status(&dir, None, false, 10, &|_| {}).unwrap();
         assert_eq!(status.tracking, Some((1, 1)));
         let side = |subject: &str| status.log.iter().find(|c| c.subject == subject).and_then(|c| status.unsynced.get(&c.hash).copied());
         assert_eq!((side("remote only"), side("local only"), side("base")), (Some(true), Some(false), None));
@@ -1288,7 +1594,7 @@ mod tests {
         assert_eq!(exec(&remote, &["log", "--format=%s", "trunk"]).unwrap(), "second\ninit\n");
 
         g.switch("feature", true);
-        g.wait(|g| g.branch() == Some("feature"));
+        g.wait(|g| g.branch() == Some("feature") && !g.loading());
         assert_eq!(g.branches(), ["feature", "trunk"]);
         g.switch("trunk", false);
         g.wait(|g| g.branch() == Some("trunk"));

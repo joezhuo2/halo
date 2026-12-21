@@ -2945,7 +2945,7 @@ impl Editors {
         }
         let ranges: &[lsp::FoldRange] = if diffed { &[] } else { folding::cached(buf, lang, ranges) };
         let opens = |line: usize| ranges.binary_search_by_key(&line, |r| r.0).ok();
-        let changes = path.as_deref().and_then(|p| git.line_changes(p)).filter(|_| !diffed && !buf.large);
+        let changes = path.as_deref().filter(|_| !diffed && !buf.large).and_then(|p| git.line_changes(p, &buf.rope));
         let mut change_click = None;
         let mut visible = (0, 0);
         let jumping = self.jump.as_ref().filter(|j| j.0 == doc_id && is_active).map(|j| j.1.clone());
@@ -3999,7 +3999,7 @@ impl Editors {
             self.intel.dismiss();
         }
         if let Some(path) = &buf.path {
-            self.watch_changes(doc_id, path, changes.as_ref(), &ctx);
+            self.watch_changes(doc_id, path, changes.as_ref().map(|c| c.is_empty()), git.line_base(path), &ctx);
         }
         if let Some(line) = change_click {
             self.open_change_peek(doc_id, buf, tab, line, &ctx);
