@@ -24,19 +24,60 @@ pub fn lines(left: &str, right: &str) -> Vec<Hunk> {
 }
 
 pub fn lines_with(left: &str, right: &str, trim: bool) -> Vec<Hunk> {
+    let (a, b) = (split(left), split(right));
     if !trim {
-        return lines(left, right);
+        let mut hunks = diff_by(&a, &b, true);
+        slide(&mut hunks, &a, &b, &a, &b);
+        return hunks;
     }
     let key = |line: &str| {
         let (body, nl) = line.strip_suffix('\n').map_or((line, false), |b| (b, true));
         let (body, cr) = body.strip_suffix('\r').map_or((body, false), |b| (b, true));
         (body.trim().to_owned(), cr, nl)
     };
-    let keys = |text: &str| split(text).into_iter().map(key).collect::<Vec<_>>();
-    diff(&keys(left), &keys(right))
+    let (ka, kb): (Vec<_>, Vec<_>) = (a.iter().map(|l| key(l)).collect(), b.iter().map(|l| key(l)).collect());
+    let mut hunks = diff_by(&ka, &kb, true);
+    slide(&mut hunks, &ka, &kb, &a, &b);
+    hunks
+}
+
+fn boundary(text: &[&str], at: usize) -> usize {
+    let indent = |line: &str| if line.trim().is_empty() { 0 } else { line.chars().take_while(|c| *c == ' ' || *c == '\t').map(|c| if c == '\t' { 4 } else { 1 }).sum() };
+    let before = at.checked_sub(1).map_or(0, |i| indent(text[i]));
+    let after = text.get(at).map_or(0, |line| indent(line));
+    1000usize.saturating_sub(before + after)
+}
+
+fn slide<T: PartialEq>(hunks: &mut [Hunk], a: &[T], b: &[T], a_text: &[&str], b_text: &[&str]) {
+    for index in 0..hunks.len() {
+        let (left, right) = (hunks[index].left.clone(), hunks[index].right.clone());
+        let (lines, text, span, floor, ceiling) = match (left.is_empty(), right.is_empty()) {
+            (false, true) => (a, a_text, left.clone(), index.checked_sub(1).map_or(0, |p| hunks[p].left.end + 1), hunks.get(index + 1).map_or(a.len(), |n| n.left.start - 1)),
+            (true, false) => (b, b_text, right.clone(), index.checked_sub(1).map_or(0, |p| hunks[p].right.end + 1), hunks.get(index + 1).map_or(b.len(), |n| n.right.start - 1)),
+            _ => continue,
+        };
+        let (mut up, mut down) = (0, 0);
+        while up < 100 && span.start - up > floor && lines[span.start - up - 1] == lines[span.end - up - 1] {
+            up += 1;
+        }
+        while down < 100 && span.end + down < ceiling && lines[span.start + down] == lines[span.end + down] {
+            down += 1;
+        }
+        let score = |shift: isize| {
+            let start = (span.start as isize + shift) as usize;
+            boundary(text, start) + boundary(text, start + span.len())
+        };
+        let best = (-(up as isize)..=down as isize).max_by_key(|shift| (score(*shift), -shift.abs())).unwrap_or(0);
+        let moved = |r: &Range<usize>| (r.start as isize + best) as usize..(r.end as isize + best) as usize;
+        hunks[index] = Hunk { left: moved(&left), right: moved(&right) };
+    }
 }
 
 pub fn diff<T: Hash + Eq>(a: &[T], b: &[T]) -> Vec<Hunk> {
+    diff_by(a, b, false)
+}
+
+fn diff_by<T: Hash + Eq>(a: &[T], b: &[T], anchored: bool) -> Vec<Hunk> {
     let mut ids: HashMap<&T, u32> = HashMap::new();
     let mut id = |item| {
         let next = ids.len() as u32;
@@ -45,7 +86,10 @@ pub fn diff<T: Hash + Eq>(a: &[T], b: &[T]) -> Vec<Hunk> {
     let a: Vec<u32> = a.iter().map(&mut id).collect();
     let b: Vec<u32> = b.iter().map(&mut id).collect();
     let mut matches = Vec::with_capacity(a.len().min(b.len()));
-    conquer(&a, &b, (0, a.len()), (0, b.len()), &mut matches);
+    match anchored {
+        true => anchor(&a, &b, (0, a.len()), (0, b.len()), &mut matches),
+        false => conquer(&a, &b, (0, a.len()), (0, b.len()), &mut matches),
+    }
     let (mut out, mut i, mut j) = (vec![], 0, 0);
     for (x, y) in matches.into_iter().chain([(a.len(), b.len())]) {
         if x > i || y > j {
@@ -54,6 +98,53 @@ pub fn diff<T: Hash + Eq>(a: &[T], b: &[T]) -> Vec<Hunk> {
         (i, j) = (x + 1, y + 1);
     }
     out
+}
+
+fn anchor(a: &[u32], b: &[u32], (mut a0, mut a1): (usize, usize), (mut b0, mut b1): (usize, usize), out: &mut Vec<(usize, usize)>) {
+    while a0 < a1 && b0 < b1 && a[a0] == b[b0] {
+        out.push((a0, b0));
+        (a0, b0) = (a0 + 1, b0 + 1);
+    }
+    let mut tail = 0;
+    while a1 > a0 && b1 > b0 && a[a1 - 1] == b[b1 - 1] {
+        (a1, b1, tail) = (a1 - 1, b1 - 1, tail + 1);
+    }
+    let mut seen: HashMap<u32, (u32, u32, usize, usize)> = HashMap::new();
+    for (i, id) in a.iter().enumerate().take(a1).skip(a0) {
+        let entry = seen.entry(*id).or_default();
+        (entry.0, entry.2) = (entry.0 + 1, i);
+    }
+    for (j, id) in b.iter().enumerate().take(b1).skip(b0) {
+        if let Some(entry) = seen.get_mut(id) {
+            (entry.1, entry.3) = (entry.1 + 1, j);
+        }
+    }
+    let mut pairs: Vec<(usize, usize)> = seen.into_values().filter(|e| e.0 == 1 && e.1 == 1).map(|e| (e.2, e.3)).collect();
+    pairs.sort_unstable();
+    let (mut tails, mut prev): (Vec<usize>, Vec<Option<usize>>) = (vec![], vec![None; pairs.len()]);
+    for (k, pair) in pairs.iter().enumerate() {
+        let at = tails.partition_point(|t| pairs[*t].1 < pair.1);
+        prev[k] = at.checked_sub(1).map(|p| tails[p]);
+        if at == tails.len() { tails.push(k) } else { tails[at] = k }
+    }
+    let mut chain = vec![];
+    let mut k = tails.last().copied();
+    while let Some(i) = k {
+        chain.push(pairs[i]);
+        k = prev[i];
+    }
+    if chain.is_empty() {
+        conquer(a, b, (a0, a1), (b0, b1), out);
+    } else {
+        let (mut i, mut j) = (a0, b0);
+        for (x, y) in chain.into_iter().rev() {
+            anchor(a, b, (i, x), (j, y), out);
+            out.push((x, y));
+            (i, j) = (x + 1, y + 1);
+        }
+        anchor(a, b, (i, a1), (j, b1), out);
+    }
+    out.extend((0..tail).map(|k| (a1 + k, b1 + k)));
 }
 
 fn conquer(a: &[u32], b: &[u32], (mut a0, mut a1): (usize, usize), (mut b0, mut b1): (usize, usize), out: &mut Vec<(usize, usize)>) {
@@ -328,6 +419,94 @@ mod tests {
             let widest: usize = hunks.iter().map(|h| h.left.len().max(h.right.len())).sum();
             assert_eq!(align(&hunks, a.len(), b.len()).len(), lcs(&a, &b) + widest);
         }
+    }
+
+    #[test]
+    fn line_hunks_rebuild_both_sides_and_put_blocks_on_blank_line_boundaries() {
+        let mut seed = 11u64;
+        let mut next = |limit: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % limit
+        };
+        let text = |chars: &[char]| chars.iter().map(|c| ["}\n", "\n", "    x();\n", "fn f() {\n", "\ty();\n"][(*c as u8 - b'a') as usize]).collect::<String>();
+        for _ in 0..600 {
+            let make = |next: &mut dyn FnMut(u64) -> u64| (0..next(30)).map(|_| (b'a' + next(5) as u8) as char).collect::<Vec<_>>();
+            let (a, b) = (make(&mut next), make(&mut next));
+            let (ta, tb) = (text(&a), text(&b));
+            for trim in [false, true] {
+                let hunks = lines_with(&ta, &tb, trim);
+                assert!(hunks.iter().all(|h| !h.left.is_empty() || !h.right.is_empty()), "{hunks:?}");
+                assert!(hunks.windows(2).all(|w| w[0].left.end < w[1].left.start && w[0].right.end < w[1].right.start), "{hunks:?}");
+                let (ra, rb) = (split(&ta), split(&tb));
+                assert_eq!(splice(&ra, &rb, &hunks, |_| false, |_| true, false), tb);
+                assert_eq!(splice(&ra, &rb, &hunks, |_| true, |_| false, true), ta);
+            }
+        }
+        let old = "fn a() {\n    one();\n}\n\nfn b() {\n    two();\n}\n\nfn c() {\n    three();\n}\n";
+        let new = "fn a() {\n    one();\n}\n\nfn c() {\n    three();\n}\n";
+        let hunks = lines_with(old, new, false);
+        assert_eq!(hunks.len(), 1);
+        assert!(hunks[0].left.start >= 3, "the removed function starts after the end of a(): {hunks:?}");
+        let old = "int helper() {\n    return 1;\n}\n\nint f() {\n    int a = 1;\n    return a;\n}\n";
+        let new = "int f() {\n    int a = 1;\n    int b = 2;\n    return a;\n}\n";
+        let (a, b) = (split(old), split(new));
+        let hunks = lines_with(old, new, false);
+        let gone = hunks.iter().find(|h| h.left.contains(&0)).unwrap();
+        let reverted = [b[..gone.right.start].concat(), hunk_text(&a, &b, gone, |_| true, |_| false), b[gone.right.end..].concat()].concat();
+        assert!(reverted.find("int helper").unwrap() < reverted.find("int f").unwrap(), "{hunks:?}\n{reverted}");
+    }
+
+    #[test]
+    fn reverting_the_hunk_of_a_removed_function_puts_it_back_above_the_next_one() {
+        let mut seed = 5u64;
+        let mut next = |limit: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % limit
+        };
+        let body = ["    x();\n", "    y();\n", "    return 0;\n", "\n", "    }\n", "    if (a) {\n"];
+        let (mut bad, mut total) = ([0, 0], 0);
+        for _ in 0..1500 {
+            let count = 2 + next(3) as usize;
+            let funcs: Vec<Vec<String>> = (0..count)
+                .map(|f| {
+                    let mut lines = vec![format!("int f{f}() {{\n")];
+                    lines.extend((0..1 + next(5)).map(|_| body[next(6) as usize].to_owned()));
+                    lines.push("}\n".into());
+                    lines.push("\n".into());
+                    lines
+                })
+                .collect();
+            let k = next(count as u64 - 1) as usize;
+            let old: String = funcs.concat().concat();
+            let mut changed = funcs.clone();
+            let target = &mut changed[k + 1];
+            for _ in 0..1 + next(3) {
+                let at = 1 + next(target.len() as u64 - 2) as usize;
+                match next(2) {
+                    0 => target.insert(at, body[next(6) as usize].to_owned()),
+                    _ => target[at] = body[next(6) as usize].to_owned(),
+                }
+            }
+            changed.remove(k);
+            let new: String = changed.concat().concat();
+            let header = format!("int f{k}() {{\n");
+            let after = format!("int f{}() {{\n", k + 1);
+            let (a, b) = (split(&old), split(&new));
+            let at = a.iter().position(|l| *l == header).unwrap();
+            for (which, hunks) in [lines_with(&old, &new, false), diff(&a, &b)].into_iter().enumerate() {
+                let Some(h) = hunks.iter().find(|h| h.left.contains(&at)) else { continue };
+                total += usize::from(which == 0);
+                let reverted = [b[..h.right.start].concat(), hunk_text(&a, &b, h, |_| true, |_| false), b[h.right.end..].concat()].concat();
+                if reverted.find(&after).is_none_or(|x| reverted.find(&header).unwrap() > x) || h.right.start > b.iter().position(|l| *l == after).unwrap() {
+                    bad[which] += 1;
+                }
+            }
+        }
+        assert!(bad[0] * 20 < total && bad[0] * 5 < bad[1], "{bad:?} of {total}");
+        let old = "int helper() {\n    x();\n}\n\nint f() {\n    y();\n}\n";
+        let new = "int f() {\n\n    y();\n}\n";
+        let hunks = lines_with(old, new, false);
+        assert_eq!(hunks, [Hunk { left: 0..4, right: 0..0 }, Hunk { left: 5..5, right: 1..2 }]);
     }
 
     #[test]
