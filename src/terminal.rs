@@ -340,6 +340,18 @@ pub struct Terminal {
     fixes: (i64, Vec<(String, Fix)>),
     pub hit: Option<(egui::Response, egui::Vec2)>,
     host: Option<crate::termhost::Hosted>,
+    recalled: usize,
+    all: Option<Input>,
+    interrupt: Option<(f64, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Input {
+    start: Point,
+    end: Point,
+    before: usize,
+    after: usize,
+    last: bool,
 }
 
 enum Backend<'a> {
@@ -483,6 +495,9 @@ impl Terminal {
             fixes: (i64::MIN, vec![]),
             hit: None,
             host,
+            recalled: 0,
+            all: None,
+            interrupt: None,
         })
     }
 
@@ -619,6 +634,7 @@ impl Terminal {
     }
 
     fn clear_key_selection(&mut self) {
+        self.all = None;
         if self.key_sel.take().is_some() {
             self.term.lock().selection = None;
         }
@@ -736,18 +752,93 @@ impl Terminal {
         self.output_of(&record)
     }
 
-    fn typed(&self) -> Option<String> {
-        let term = self.term.lock();
-        if term.mode().contains(TermMode::ALT_SCREEN) || term.grid().display_offset() != 0 {
+    fn input_start(&self, term: &Term<Proxy>) -> Option<Point> {
+        if term.mode().contains(TermMode::ALT_SCREEN) {
             return None;
         }
         let integration = self.integration.lock().unwrap();
         let record = integration.commands.last().filter(|r| r.output.is_none() && r.end.is_none())?;
         let start = Point::new(Line((record.command? - integration.dropped - term.history_size() as i64) as i32), Column(record.column));
         let cursor = term.grid().cursor.point;
-        if cursor < start || start.line < term.topmost_line() || cursor.line.0 - start.line.0 > 20 {
+        (cursor >= start && start.line >= term.topmost_line() && cursor.line.0 - start.line.0 <= 20).then_some(start)
+    }
+
+    fn input(&self) -> Option<Input> {
+        let term = self.term.lock();
+        let start = self.input_start(&term)?;
+        let cursor = term.grid().cursor.point;
+        let bottom = term.bottommost_line();
+        let mut last = cursor.line;
+        while last < bottom && term.grid()[last][term.last_column()].flags.contains(Flags::WRAPLINE) {
+            last += 1;
+        }
+        let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        let (mut before, mut cells, mut gap, mut after, mut end, mut ghost) = (0, 0, 0, 0, cursor, true);
+        for line in start.line.0..=last.0 {
+            for column in 0..term.columns() {
+                let at = Point::new(Line(line), Column(column));
+                let cell = &term.grid()[at.line][at.column];
+                if at < start || cell.flags.intersects(spacer) {
+                    continue;
+                }
+                if at < cursor {
+                    before += 1;
+                    continue;
+                }
+                cells += 1;
+                if cell.c != ' ' {
+                    if after == 0 {
+                        gap = cells - 1;
+                    }
+                    (after, end) = (cells, at);
+                    ghost &= cell.flags.contains(Flags::DIM) || matches!(cell.fg, AnsiColor::Named(NamedColor::BrightBlack) | AnsiColor::Indexed(8 | 232..=245));
+                }
+            }
+        }
+        let blank = |line: Line| (0..term.columns()).all(|c| term.grid()[line][Column(c)].c == ' ');
+        let right_prompt = gap > 1 && last == cursor.line && end.column + 2 > term.last_column();
+        if ghost || right_prompt {
+            (after, end) = (0, cursor);
+        }
+        Some(Input { start, end, before, after, last: last == bottom || blank(last + 1) })
+    }
+
+    fn select_all(&mut self) {
+        let input = self.input().filter(|i| i.before + i.after > 0 && self.all.is_none());
+        let mut term = self.term.lock();
+        let (from, to, side) = match input {
+            Some(i) if i.after > 0 => (i.start, i.end, Side::Right),
+            Some(i) => (i.start, i.end, Side::Left),
+            None => (Point::new(term.topmost_line(), Column(0)), Point::new(term.bottommost_line(), term.last_column()), Side::Right),
+        };
+        let mut selection = Selection::new(SelectionType::Simple, from, Side::Left);
+        selection.update(to, side);
+        term.selection = Some(selection);
+        self.key_sel = Some(to);
+        self.all = input;
+    }
+
+    fn caret_to_end(&self, when: impl Fn(&Input) -> bool) -> bool {
+        let after = self.input().filter(when).map_or(0, |i| i.after);
+        if after > 0 {
+            self.write("\x1b[C".repeat(after));
+        }
+        after > 0
+    }
+
+    fn erase_all(&mut self) -> bool {
+        let Some(input) = self.all.take() else { return false };
+        self.write(format!("{}{}", "\x1b[C".repeat(input.after), "\x7f".repeat(input.before + input.after)));
+        true
+    }
+
+    fn typed(&self) -> Option<String> {
+        let term = self.term.lock();
+        if term.grid().display_offset() != 0 {
             return None;
         }
+        let start = self.input_start(&term)?;
+        let cursor = term.grid().cursor.point;
         let rows = grid_rows(&term, start.line.0, cursor.line.0);
         let last = rows.len() - 1;
         let mut text = String::new();
@@ -883,7 +974,27 @@ impl Terminal {
             });
             let events = ui.input(|i| i.events.clone());
             for event in events {
+                if matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut) && self.interrupt.take().is_some() {
+                    self.write([3u8]);
+                }
                 match &event {
+                    Event::Key { key: Key::A, pressed: true, modifiers, .. }
+                        if modifiers.command && !modifiers.shift && !modifiers.alt && self.input().is_some() =>
+                    {
+                        self.select_all();
+                        continue;
+                    }
+                    Event::Key { key: Key::Backspace | Key::Delete, pressed: true, .. } if self.erase_all() => {
+                        self.clear_key_selection();
+                        continue;
+                    }
+                    Event::Cut if self.all.is_some() => {
+                        ctx.copy_text(self.selection().unwrap_or_default());
+                        self.erase_all();
+                        self.clear_key_selection();
+                        continue;
+                    }
+                    Event::Text(_) | Event::Paste(_) if self.erase_all() => self.clear_key_selection(),
                     Event::Key { key: key @ (Key::ArrowLeft | Key::ArrowRight), pressed: true, modifiers, .. }
                         if modifiers.shift && !modifiers.alt && !self.shell_selects() =>
                     {
@@ -936,12 +1047,14 @@ impl Terminal {
                     Event::Paste(text) => self.paste(&text),
                     Event::Copy => {
                         let selection = self.selection();
+                        self.recalled = 0;
                         self.clear_key_selection();
                         match selection {
                             Some(text) => {
                                 ctx.copy_text(text);
                                 self.term.lock().selection = None;
                             }
+                            None if !self.shell_selects() && self.caret_to_end(|_| true) => self.interrupt = Some((now + 1.0, usize::MAX)),
                             None => self.write([3u8]),
                         }
                     }
@@ -960,7 +1073,19 @@ impl Terminal {
                         step = if modifiers.shift { -1 } else { 1 };
                         continue;
                     }
+                    Event::Key { key: Key::ArrowDown, pressed: true, modifiers, .. }
+                        if modifiers.is_none() && self.recalled == 0 && self.caret_to_end(|i| i.last) =>
+                    {
+                        self.term.lock().scroll_display(Scroll::Bottom);
+                    }
                     Event::Key { key, pressed: true, modifiers, .. } => {
+                        match key {
+                            Key::ArrowUp => self.recalled += 1,
+                            Key::ArrowDown => self.recalled = self.recalled.saturating_sub(1),
+                            Key::Enter => self.recalled = 0,
+                            _ if self.shell_selects() => self.recalled = 0,
+                            _ => {}
+                        }
                         if let Some(bytes) = encode_key(key, modifiers, mode.contains(TermMode::APP_CURSOR), self.windows_word_erase) {
                             self.write(bytes);
                             self.term.lock().scroll_display(Scroll::Bottom);
@@ -970,6 +1095,22 @@ impl Terminal {
                 }
                 self.last_input = now;
             }
+        }
+
+        if let Some((due, left)) = self.interrupt {
+            let after = self.input().map_or(0, |i| i.after);
+            if after == left && now >= due {
+                self.interrupt = None;
+                self.write([3u8]);
+            } else {
+                if after != left {
+                    self.interrupt = Some((now + if after == 0 { 0.05 } else { 1.0 }, after));
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(15));
+            }
+        }
+        if self.recalled > 0 && self.input().is_none() {
+            self.recalled = 0;
         }
 
         if look.suggest && self.focused && !self.pick.as_ref().is_some_and(|p| p.fixes) {
@@ -2454,7 +2595,8 @@ mod tests {
     }
 
     fn integrated(program: &str, base: &[&str], lines: &[&str]) -> (Terminal, Vec<Record>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("halo-shell-{}-{}", std::process::id(), base.len()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("halo-shell-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         assert!(crate::shell_integration::write_scripts(&dir));
         let base: Vec<String> = base.iter().map(|s| s.to_string()).collect();
         let (args, env) = crate::shell_integration::inject(program, &base, &dir).unwrap();
@@ -2497,6 +2639,109 @@ mod tests {
         if cfg!(windows) && git_bash.is_file() {
             check_shell(&git_bash.to_string_lossy(), &["--login", "-i"], "false", 1);
         }
+    }
+
+    fn edit_keys(program: &str, base: &[&str]) {
+        let (mut terminal, _, dir) = integrated(program, base, &["echo first"]);
+        terminal.profile = Some(ShellProfile { name: "test".into(), program: program.into(), args: vec![] });
+        let ctx = egui::Context::default();
+        let theme = Theme::dark();
+        let frame = |terminal: &mut Terminal, events: Vec<Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700.0, 400.0))), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| terminal.ui(ui, &theme, 14.0, &mut vec![]));
+            out.textures_delta.clear();
+            out.platform_output
+        };
+        let until = |terminal: &mut Terminal, what: &str, done: &dyn Fn(&Terminal) -> bool| {
+            let started = std::time::Instant::now();
+            while !done(terminal) {
+                assert!(started.elapsed().as_secs() < 15, "{program}: timed out waiting for {what}: {:?}\n{}", terminal.input(), terminal.text());
+                frame(terminal, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+        let at = |before, after| move |t: &Terminal| t.input().is_some_and(|i| (i.before, i.after) == (before, after));
+        let long = format!("echo {}", "0123456789".repeat(16));
+
+        until(&mut terminal, "the prompt", &at(0, 0));
+        frame(&mut terminal, vec![Event::Text(long.clone())]);
+        until(&mut terminal, "the typed line", &at(165, 0));
+        terminal.pick = None;
+        frame(&mut terminal, vec![key(Key::ArrowLeft, Modifiers::NONE); 150]);
+        until(&mut terminal, "the caret to move left", &at(15, 150));
+        terminal.pick = None;
+        frame(&mut terminal, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+        until(&mut terminal, "Down to reach the end", &at(165, 0));
+
+        frame(&mut terminal, vec![key(Key::ArrowLeft, Modifiers::NONE); 150]);
+        until(&mut terminal, "the caret to move left again", &at(15, 150));
+        frame(&mut terminal, vec![Event::Copy]);
+        until(&mut terminal, "a new prompt", &at(0, 0));
+        let text = terminal.text().replace('\n', "");
+        assert!(text.contains(&format!("{long}^C")), "{program}: the cancelled line stays whole\n{}", terminal.text());
+
+        frame(&mut terminal, vec![Event::Text("echo one two".into())]);
+        until(&mut terminal, "the second line", &at(12, 0));
+        frame(&mut terminal, vec![key(Key::ArrowLeft, Modifiers::NONE); 3]);
+        until(&mut terminal, "the caret inside the line", &at(9, 3));
+        frame(&mut terminal, vec![key(Key::A, ctrl)]);
+        assert_eq!(terminal.selection().as_deref(), Some("echo one two"));
+        frame(&mut terminal, vec![Event::Text("ls".into())]);
+        until(&mut terminal, "typing to replace the selection", &|t| t.typed().as_deref() == Some("ls"));
+        assert_eq!((terminal.typed().as_deref(), terminal.selection()), (Some("ls"), None));
+        frame(&mut terminal, vec![key(Key::A, ctrl)]);
+        frame(&mut terminal, vec![key(Key::A, ctrl)]);
+        assert!(terminal.selection().is_some_and(|s| s.contains("echo first") && s.contains("ls")), "a second press selects everything");
+        frame(&mut terminal, vec![key(Key::Backspace, Modifiers::NONE)]);
+        until(&mut terminal, "a plain backspace", &at(1, 0));
+        frame(&mut terminal, vec![key(Key::A, ctrl)]);
+        let cut = frame(&mut terminal, vec![Event::Cut]);
+        assert!(cut.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == "l")));
+        until(&mut terminal, "the cut", &at(0, 0));
+
+        terminal.pick = None;
+        frame(&mut terminal, vec![key(Key::ArrowUp, Modifiers::NONE)]);
+        until(&mut terminal, "the last command", &|t| t.typed().is_some_and(|t| t == "echo first"));
+        terminal.pick = None;
+        frame(&mut terminal, vec![key(Key::ArrowLeft, Modifiers::NONE)]);
+        until(&mut terminal, "the caret inside the recalled line", &at(9, 1));
+        terminal.pick = None;
+        frame(&mut terminal, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+        if terminal.shell_selects() {
+            until(&mut terminal, "Down to reach the end of the recalled line", &at(10, 0));
+        } else {
+            until(&mut terminal, "Down to leave the history", &at(0, 0));
+            frame(&mut terminal, vec![Event::Text("PS1+='\\[\\e7\\e[999C\\e[2Drp\\e8\\]'\r".into())]);
+            until(&mut terminal, "a right-hand prompt", &|t| t.text().ends_with(" rp") && at(0, 0)(t));
+            frame(&mut terminal, vec![Event::Text("ls".into())]);
+            until(&mut terminal, "typing beside the right-hand prompt", &at(2, 0));
+        }
+        drop(terminal);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn down_ctrl_a_and_ctrl_c_edit_the_typed_line() {
+        let git_bash = Path::new(r"C:\Program Files\Git\bin\bash.exe");
+        if !cfg!(windows) {
+            edit_keys("bash", &[]);
+        } else if git_bash.is_file() {
+            edit_keys(&git_bash.to_string_lossy(), &["--login", "-i"]);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn down_ctrl_a_and_ctrl_c_edit_the_typed_line_in_powershell() {
+        edit_keys("powershell.exe", &["-NoLogo", "-NoProfile"]);
+    }
+
+    #[test]
+    #[ignore = "needs the Ubuntu-24.04 WSL distro"]
+    fn down_ctrl_a_and_ctrl_c_edit_the_typed_line_in_wsl() {
+        edit_keys("wsl.exe", &["-d", "Ubuntu-24.04"]);
     }
 
     #[test]
