@@ -20,6 +20,16 @@ pub fn set_secondary(on: bool) {
 static HIDDEN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(vec![]);
 #[cfg(windows)]
 static CONCEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static COVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+pub fn uncover() {
+    COVERED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(not(windows))]
+pub fn uncover() {}
 
 #[cfg(windows)]
 pub fn conceal(on: bool) {
@@ -177,6 +187,7 @@ pub fn placeholder(color: egui::Color32) {
         String::from_utf16_lossy(&name[..len]) == "Window Class"
     }
     let [r, g, b, _] = color.to_array();
+    COVERED.store(true, Ordering::Relaxed);
     std::thread::spawn(move || unsafe {
         let name: Vec<u16> = "Halo Starting\0".encode_utf16().collect();
         let class = Class {
@@ -193,7 +204,7 @@ pub fn placeholder(color: egui::Color32) {
         };
         RegisterClassW(&class);
         let (mut shown, mut at, mut steady) = (0, Rect::default(), 0);
-        while CONCEALED.load(Ordering::Relaxed) {
+        while COVERED.load(Ordering::Relaxed) {
             let hidden = HIDDEN.lock().unwrap().clone();
             let target = hidden.iter().position(|hwnd| main_window(*hwnd));
             if let Some((index, rect)) = target.and_then(|index| Some((index, frame(hidden[index])?))) {
