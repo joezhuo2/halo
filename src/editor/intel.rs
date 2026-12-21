@@ -399,7 +399,7 @@ fn hierarchy_title(call: bool, outgoing: bool) -> &'static str {
 }
 
 pub(super) enum Want {
-    Completion { doc: u64, start: usize, dot: bool, words_at: f64 },
+    Completion { doc: u64, start: usize, dot: bool, version: u64 },
     Signature { doc: u64 },
     Hover { doc: u64, word: (usize, usize) },
     Locations { doc: u64, pos: usize, title: &'static str, peek: bool },
@@ -451,8 +451,6 @@ pub(super) enum LensClick {
     Http(usize),
     Cell(usize, u8),
 }
-
-const WORDS_AFTER: f64 = 0.15;
 
 const LENS_COMMANDS: [&str; 5] =
     ["rust-analyzer.runSingle", "rust-analyzer.debugSingle", "rust-analyzer.showReferences", "editor.action.showReferences", "rust-analyzer.gotoLocation"];
@@ -671,18 +669,6 @@ impl Editors {
             match self.lsp.take(id) {
                 Some(reply) => self.reply(want, reply, now),
                 None => self.intel.wants.push((id, want)),
-            }
-        }
-        let typing = self.active_tab().map(|(g, t)| &self.groups[g].tabs[t]).filter(|tab| tab.sels.len() == 1 && tab.snippet.is_none()).map(|tab| tab.doc);
-        for (_, want) in &mut self.intel.wants {
-            let Want::Completion { doc, start, words_at, .. } = want else { continue };
-            if now < *words_at {
-                continue;
-            }
-            *words_at = f64::INFINITY;
-            if let Some(d) = self.docs.get(doc).filter(|_| self.intel.suggest.is_none() && typing == Some(*doc)) {
-                let items = local_items(&d.buf, true);
-                self.intel.suggest = Some(Suggest { doc: *doc, start: *start, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true });
             }
         }
         if self.intel.wants.len() > 600 {
@@ -918,8 +904,11 @@ impl Editors {
                     lens.refs = Some(lsp::locations(&value));
                 }
             }
-            Want::Completion { doc, start, dot, .. } => {
+            Want::Completion { doc, start, dot, version } => {
                 let (mut items, incomplete) = lsp::completions(&value);
+                if incomplete && self.docs.get(&doc).is_some_and(|d| d.buf.version != version) && self.ask_again(doc, start, dot) {
+                    return;
+                }
                 if let Some(d) = self.docs.get(&doc).filter(|_| !dot) {
                     items.extend(local_items(&d.buf, items.is_empty()));
                 }
@@ -1445,7 +1434,7 @@ impl Editors {
             TriggerSuggest => {
                 let mut params = here;
                 params["context"] = json!({"triggerKind": 1});
-                ("textDocument/completion", params, Want::Completion { doc: id, start: buf.word_at(head).0.min(head), dot: true, words_at: f64::INFINITY })
+                ("textDocument/completion", params, Want::Completion { doc: id, start: buf.word_at(head).0.min(head), dot: true, version: buf.version })
             }
             TriggerParameterHints => ("textDocument/signatureHelp", here, Want::Signature { doc: id }),
             ShowHover => {
@@ -1531,9 +1520,7 @@ impl Editors {
                 let mut params = lsp::at(&path, to_lsp(buf, head));
                 params["context"] = if word { json!({"triggerKind": 1}) } else { json!({"triggerKind": 2, "triggerCharacter": c.to_string()}) };
                 if let Some(request) = self.lsp.request(&path, "textDocument/completion", params) {
-                    let words_at = if word && !prose { ctx.input(|i| i.time) + WORDS_AFTER } else { f64::INFINITY };
-                    ctx.request_repaint_after(Duration::from_secs_f64(WORDS_AFTER + 0.01));
-                    self.intel.wants.push((request, Want::Completion { doc: id, start, dot: !word, words_at }));
+                    self.intel.wants.push((request, Want::Completion { doc: id, start, dot: !word, version: buf.version }));
                 }
                 if !word && !pathy {
                     self.intel.suggest = None;
@@ -1548,6 +1535,23 @@ impl Editors {
                 self.intel.wants.push((request, Want::Signature { doc: id }));
             }
         }
+    }
+
+    fn ask_again(&mut self, doc: u64, start: usize, dot: bool) -> bool {
+        let Some(head) = self.active_tab().map(|(g, t)| &self.groups[g].tabs[t]).filter(|tab| tab.doc == doc && tab.sels.len() == 1 && tab.snippet.is_none()).map(|tab| tab.sels[0].head) else {
+            return false;
+        };
+        let Some(d) = self.docs.get(&doc).filter(|d| d.lang.attached) else { return false };
+        let buf = &d.buf;
+        let Some(path) = buf.path.as_deref() else { return false };
+        if head < start || buf.line_of(start) != buf.line_of(head) || !buf.text_of(start, head).chars().all(is_word) {
+            return false;
+        }
+        let mut params = lsp::at(path, to_lsp(buf, head));
+        params["context"] = json!({"triggerKind": 3});
+        let Some(request) = self.lsp.request(path, "textDocument/completion", params) else { return false };
+        self.intel.wants.push((request, Want::Completion { doc, start, dot, version: buf.version }));
+        true
     }
 
     pub(super) fn popup_keys(&mut self, events: &mut Vec<Event>, id: u64, buf: &mut Document, tab: &mut Tab) {
@@ -2295,7 +2299,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_cancels_what_was_asked_for_the_older_text_and_words_fill_in_for_a_slow_server() {
+    fn an_edit_cancels_what_was_asked_for_the_older_text_and_only_the_server_fills_the_list() {
         let path = std::env::temp_dir().join(format!("halo-cancel-test-{}.py", std::process::id()));
         std::fs::write(&path, "alpha_value = 1\n").unwrap();
         let ctx = egui::Context::default();
@@ -2316,16 +2320,53 @@ mod tests {
         let cancelled: Vec<&Value> = after.iter().filter(|m| m["method"] == "$/cancelRequest").map(|m| &m["params"]["id"]).collect();
         assert_eq!(cancelled, [&symbols], "{after:?}");
         let completion = id_of(&after, "textDocument/completion");
-        assert!(editors.intel.suggest.is_none(), "a quick server answers before the words are shown");
         run(&ctx, &mut editors, &settings, vec![], 2.3);
+        assert!(editors.intel.suggest.is_none(), "words of the file are not offered while the server is still answering");
         let labels = |editors: &Editors| editors.intel.suggest.as_ref().map(|s| s.shown.iter().map(|i| s.items[*i].label.clone()).collect::<Vec<_>>());
-        assert_eq!(labels(&editors), Some(vec!["aalpha_value".to_owned()]));
         back.send(json!({"id": completion, "result": [{"label": "abs"}]})).unwrap();
         run(&ctx, &mut editors, &settings, vec![], 2.4);
         run(&ctx, &mut editors, &settings, vec![], 2.45);
         assert_eq!(labels(&editors), Some(vec!["abs".to_owned()]));
         run(&ctx, &mut editors, &settings, vec![], 3.0);
         assert_eq!(id_of(&sent(), "textDocument/documentSymbol").as_u64().map(|id| id > symbols.as_u64().unwrap()), Some(true));
+        drop(editors);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn an_incomplete_answer_for_older_text_asks_again_and_keeps_the_list() {
+        let path = std::env::temp_dir().join(format!("halo-incomplete-test-{}.py", std::process::id()));
+        std::fs::write(&path, "\n").unwrap();
+        let ctx = egui::Context::default();
+        let settings = Settings { servers: [("py".to_owned(), "fake".to_owned())].into(), ..Settings::default() };
+        let mut editors = Editors::new();
+        editors.lsp.configure(&settings, None);
+        let (out, back) = editors.lsp.fake(&path, json!({"completionProvider": {}}));
+        editors.open(&path);
+        editors.finish_loads();
+        run(&ctx, &mut editors, &settings, vec![], 1.0);
+        let sent = || -> Vec<Value> { out.try_iter().filter_map(|frame| serde_json::from_str(frame.split("\r\n\r\n").nth(1)?).ok()).collect() };
+        let asked = |messages: &[Value]| messages.iter().filter(|m| m["method"] == "textDocument/completion").cloned().collect::<Vec<_>>();
+        sent();
+        run(&ctx, &mut editors, &settings, vec![Event::Text("s".into())], 1.1);
+        run(&ctx, &mut editors, &settings, vec![Event::Text("t".into())], 1.15);
+        let first = asked(&sent());
+        assert_eq!(first.len(), 1, "one request while the first is unanswered");
+        let stale = json!({"isIncomplete": true, "items": [{"label": "sizeof"}]});
+        back.send(json!({"id": first[0]["id"], "result": stale})).unwrap();
+        run(&ctx, &mut editors, &settings, vec![], 1.2);
+        run(&ctx, &mut editors, &settings, vec![], 1.25);
+        let again = asked(&sent());
+        assert_eq!(again.len(), 1, "an incomplete answer for older text asks again");
+        assert_eq!(again[0]["params"]["context"]["triggerKind"], 3);
+        assert_eq!(again[0]["params"]["position"]["character"], 2);
+        assert!(editors.intel.suggest.is_none(), "the old answer does not flash a list that closes at once");
+        let fresh = json!({"isIncomplete": true, "items": [{"label": "static_cast", "insertTextFormat": 2, "textEdit": {"newText": "static_cast<$1>($2)", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}}}}]});
+        back.send(json!({"id": again[0]["id"], "result": fresh})).unwrap();
+        run(&ctx, &mut editors, &settings, vec![], 1.3);
+        run(&ctx, &mut editors, &settings, vec![], 1.35);
+        let labels = editors.intel.suggest.as_ref().map(|s| s.shown.iter().map(|i| s.items[*i].label.clone()).collect::<Vec<_>>());
+        assert_eq!(labels, Some(vec!["static_cast".to_owned()]));
         drop(editors);
         std::fs::remove_file(path).unwrap();
     }
