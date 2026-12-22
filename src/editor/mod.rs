@@ -22,6 +22,7 @@ mod intel;
 mod jump;
 mod layout;
 mod prefs;
+pub(crate) use prefs::{caret_alpha, caret_wait};
 mod load;
 mod http;
 mod markdown;
@@ -2891,8 +2892,8 @@ impl Editors {
         let idle = now - self.last_input;
         let blinking = if ctx.input(|i| i.focused) { crate::a11y::blinking(&settings.cursor_blinking) } else { "solid" };
         let caret_alpha = if has_focus { prefs::caret_alpha(blinking, idle) } else { 0.35 };
-        if has_focus && idle <= 30.0 && blinking != "solid" {
-            ctx.request_repaint_after(Duration::from_millis(50));
+        if has_focus && let Some(wait) = prefs::caret_wait(blinking, idle) {
+            ctx.request_repaint_after(wait);
         }
 
         let matches: &[(usize, usize)] = if find_open { &self.find.matches } else { &[] };
