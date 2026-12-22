@@ -109,6 +109,9 @@ pub(crate) struct Startup {
 impl Halo {
     pub fn new(cc: &eframe::CreationContext<'_>, mut args: crate::cli::Args, server: Option<crate::ipc::Server>, settings: Settings) -> Self {
         let ctx = &cc.egui_ctx;
+        if cc.storage.and_then(|s| s.get_string(EGUI_MEMORY)).is_some_and(|text| text.contains(SCROLLING)) {
+            ctx.memory_mut(|m| m.data = Default::default());
+        }
         let session = Session::load();
         if server.is_some() {
             crate::remote::clear_cache();
@@ -1341,6 +1344,19 @@ impl Halo {
     }
 }
 
+const EGUI_MEMORY: &str = "egui";
+const SCROLLING: &str = "Some((animation_time_span:";
+
+fn settled(memory: &str) -> String {
+    let mut parts = memory.split(SCROLLING);
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        text.push_str("None");
+        text.push_str(part.split_once("))").map_or(part, |p| p.1));
+    }
+    text
+}
+
 impl eframe::App for Halo {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
@@ -1355,7 +1371,10 @@ impl eframe::App for Halo {
         crate::ui::direct_wheel(&mut raw_input.events, line, self.settings.smooth_scrolling && !crate::a11y::reduced());
     }
 
-    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Some(text) = storage.get_string(EGUI_MEMORY).filter(|text| text.contains(SCROLLING)) {
+            storage.set_string(EGUI_MEMORY, settled(&text));
+        }
         self.save_session();
     }
 }
@@ -1713,6 +1732,40 @@ fn resize_edges(ctx: &egui::Context, window: egui::Rect) {
 
 #[cfg(test)]
 mod tests {
+    #[derive(Default)]
+    struct Saved(std::collections::HashMap<String, String>);
+
+    impl eframe::Storage for Saved {
+        fn get_string(&self, key: &str) -> Option<String> { self.0.get(key).cloned() }
+        fn set_string(&mut self, key: &str, value: String) { self.0.insert(key.into(), value); }
+        fn remove_string(&mut self, key: &str) { self.0.remove(key); }
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn a_half_finished_scroll_is_not_saved_for_the_next_start() {
+        use eframe::{Storage, egui};
+        let ctx = egui::Context::default();
+        for frame in 0..3 {
+            let input = egui::RawInput { time: Some(100.0 + frame as f64 * 0.01), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical().max_height(50.0).show(ui, |ui| {
+                    ui.allocate_space(egui::vec2(10.0, 5000.0));
+                    let last = ui.label("last");
+                    if frame == 1 { last.scroll_to_me(None); }
+                });
+            });
+            out.textures_delta.clear();
+        }
+        let mut storage = Saved::default();
+        ctx.memory(|m| eframe::set_value(&mut storage, super::EGUI_MEMORY, m));
+        let text = storage.get_string(super::EGUI_MEMORY).unwrap();
+        assert!(text.contains(super::SCROLLING), "egui names its saved scroll animation differently now");
+        storage.set_string(super::EGUI_MEMORY, super::settled(&text));
+        assert!(!storage.get_string(super::EGUI_MEMORY).unwrap().contains("animation_time_span"));
+        assert!(eframe::get_value::<egui::Memory>(&storage, super::EGUI_MEMORY).is_some());
+    }
+
     #[test]
     fn sorts_outline_siblings_inside_their_parents() {
         let symbol = |name: &str, kind, depth| crate::lsp::Symbol { name: name.into(), kind, line: 0, col: 0, end_line: 0, depth, container: String::new(), path: None };
