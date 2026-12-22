@@ -294,17 +294,87 @@ fn command_within(program: &str, dir: &Path, args: &[&str], limit: Option<Durati
 
 type Watched = Arc<Mutex<Option<(PathBuf, Duration)>>>;
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn FindFirstChangeNotificationW(path: *const u16, subtree: i32, filter: u32) -> isize;
+    fn FindNextChangeNotification(handle: isize) -> i32;
+    fn FindCloseChangeNotification(handle: isize) -> i32;
+    fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
+}
+
+struct Changes(#[cfg(windows)] isize);
+
+#[cfg(windows)]
+impl Changes {
+    fn open(dir: &Path) -> Option<Self> {
+        const NAMES_SIZES_AND_WRITES: u32 = 0x1 | 0x2 | 0x8 | 0x10;
+        let name: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(dir.as_os_str()).chain([0]).collect();
+        if name.starts_with(&[92, 92]) {
+            return None;
+        }
+        let handle = unsafe { FindFirstChangeNotificationW(name.as_ptr(), 1, NAMES_SIZES_AND_WRITES) };
+        (handle != -1).then_some(Self(handle))
+    }
+
+    fn wait(&self, limit: Duration) -> bool {
+        let hit = unsafe { WaitForSingleObject(self.0, limit.as_millis() as u32) } == 0;
+        if hit {
+            unsafe { FindNextChangeNotification(self.0) };
+        }
+        hit
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Changes {
+    fn drop(&mut self) {
+        unsafe { FindCloseChangeNotification(self.0) };
+    }
+}
+
+#[cfg(not(windows))]
+impl Changes {
+    fn open(_dir: &Path) -> Option<Self> {
+        None
+    }
+
+    fn wait(&self, _limit: Duration) -> bool {
+        true
+    }
+}
+
 fn watch(watched: Weak<Mutex<Option<(PathBuf, Duration)>>>, tx: Sender<Msg>, ctx: egui::Context) {
     const IDLE: Duration = Duration::from_secs(1);
+    const UNSEEN: Duration = Duration::from_secs(10);
     let mut last: Option<(PathBuf, String)> = None;
     let mut wait = IDLE;
+    let mut changes: Option<(PathBuf, Changes)> = None;
+    let mut checked = std::time::Instant::now();
     loop {
         std::thread::sleep(wait);
         let Some(target) = watched.upgrade().map(|w| w.lock().unwrap().clone()) else { return };
         wait = IDLE;
-        let Some((top, gap)) = target else { continue };
+        let Some((top, gap)) = target else {
+            changes = None;
+            continue;
+        };
+        match changes.as_ref().filter(|c| c.0 == top) {
+            Some((_, changes)) => {
+                let limit = if top.join(".git").is_dir() { UNSEEN } else { gap };
+                if !changes.wait(IDLE) && checked.elapsed() < limit {
+                    wait = Duration::ZERO;
+                    continue;
+                }
+            }
+            None => changes = Changes::open(&top).map(|c| (top.clone(), c)),
+        }
         let started = std::time::Instant::now();
-        let Some(text) = quiet(&top, &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch"]) else { continue };
+        checked = started;
+        let Some(text) = quiet(&top, &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch"]) else {
+            changes = None;
+            continue;
+        };
         wait = gap.max(started.elapsed() * 20);
         let now = Some((top, text));
         if now != last {
