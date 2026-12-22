@@ -32,7 +32,7 @@
 > Codex CLIs, and a settings page for fonts, colors, languages and key
 > bindings.
 
-<p align="center"><b>A window in 92 ms, the editor drawn in 530 ms, 137.1 MB at idle</b> (v0.2.19 with a folder, two files and a terminal restored, Windows 11; see <a href="performance.md">performance.md</a>)</p>
+<p align="center"><b>A window in 59 ms, the editor drawn in 322 ms, 128.9 MB ten seconds after start and less once idle</b> (v0.2.22 with a folder, two files and a terminal restored, Windows 11; see <a href="performance.md">performance.md</a>)</p>
 
 <p align="center"><img src="assets/halo-demo.gif" alt="Halo tour: the editor with explorer and terminal, a split editor, the command list, source control with the commit graph, the AI panel, the settings pages for the editor, colors and keyboard shortcuts, and the light theme" width="100%"></p>
 

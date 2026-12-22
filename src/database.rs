@@ -167,6 +167,7 @@ enum Dialog {
 pub struct Database {
     roots: Vec<PathBuf>,
     env_sig: Vec<Option<SystemTime>>,
+    checked: Option<Instant>,
     env: Vec<Entry>,
     files: Option<Vec<PathBuf>>,
     files_rx: Option<Receiver<Vec<PathBuf>>>,
@@ -187,6 +188,7 @@ impl Default for Database {
         Self {
             roots: vec![],
             env_sig: vec![],
+            checked: None,
             env: vec![],
             files: None,
             files_rx: None,
@@ -258,6 +260,10 @@ impl Database {
             *self = Database { passwords: std::mem::take(&mut self.passwords), channel: std::mem::replace(&mut self.channel, channel()), running: std::mem::take(&mut self.running), ..Default::default() };
             self.roots = roots;
         }
+        if self.checked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.checked = Some(Instant::now());
         let files: Vec<PathBuf> = self.roots.iter().flat_map(|r| env::FILES.map(|f| r.join(f))).collect();
         let sig: Vec<Option<SystemTime>> = files.iter().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect();
         if sig == self.env_sig {
@@ -924,7 +930,7 @@ impl Halo {
             }
             (Op::Refresh, ..) => {
                 self.database.catalogs.clear();
-                (self.database.env_sig, self.database.files) = (vec![], None);
+                (self.database.env_sig, self.database.checked, self.database.files) = (vec![], None, None);
                 self.database.open.retain(|k| !k.contains('\n'));
                 let open: Vec<&Entry> = entries.iter().filter(|e| self.database.open.contains(&e.id)).collect();
                 for entry in open {
@@ -1020,6 +1026,9 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!((entries[0].label.as_str(), entries[0].conn.display(), entries[0].conn.password.clone()), ("DATABASE_URL (.env)", "me@db:5432/app".to_owned(), None));
         std::fs::write(dir.join(".env.local"), "PGHOST=local\nPGDATABASE=dev\n").unwrap();
+        db.sync(vec![dir.clone()]);
+        assert_eq!(db.entries(&Settings::default()).len(), 1, "the files are looked at once a second, not in every frame");
+        db.checked = None;
         db.sync(vec![dir.clone()]);
         assert_eq!(db.entries(&Settings::default()).len(), 2);
         let ctx = egui::Context::default();

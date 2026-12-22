@@ -1339,7 +1339,7 @@ impl Terminal {
                 }
                 let texture = picture
                     .texture
-                    .get_or_insert_with(|| ctx.load_texture(format!("terminal-image-{}-{n}", self.id), picture.image.take().unwrap_or_default(), egui::TextureOptions::LINEAR));
+                    .get_or_insert_with(|| ui::texture(&ctx, format!("terminal-image-{}-{n}", self.id), picture.image.take().unwrap_or_default()));
                 let area = Rect::from_min_size(cell_pos(row as i32, picture.column), vec2(picture.size.0, picture.size.1));
                 painter.image(texture.id(), area, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), ui::with_alpha(Color32::WHITE, fade));
             }
@@ -1350,8 +1350,8 @@ impl Terminal {
             let min = cell_pos(point.line.0 + offset, point.column.0);
             let block = Rect::from_min_size(min, cell);
             let idle = now - self.last_input;
-            let blinks = look.blink && ctx.input(|i| i.focused);
-            let blink = if !blinks || idle < 0.5 || idle > 30.0 { 1.0 } else { 0.55 + 0.45 * ((idle - 0.5) * std::f64::consts::TAU / 1.2).cos() as f32 };
+            let blinking = if look.blink && ctx.input(|i| i.focused) { "smooth" } else { "solid" };
+            let blink = 0.1 + 0.9 * crate::editor::caret_alpha(blinking, idle);
             if !self.focused {
                 painter.rect_stroke(block, CornerRadius::ZERO, Stroke::new(1.0, theme.text_dim), StrokeKind::Inside);
             } else {
@@ -1362,8 +1362,8 @@ impl Terminal {
                 };
                 let strength = if shape == block { 0.55 } else { 1.0 };
                 painter.rect_filled(shape, CornerRadius::ZERO, ui::with_alpha(theme.accent, blink * strength));
-                if idle <= 30.0 && blinks {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                if let Some(wait) = crate::editor::caret_wait(blinking, idle) {
+                    ctx.request_repaint_after(wait);
                 }
             }
         }

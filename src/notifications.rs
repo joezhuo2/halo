@@ -390,8 +390,8 @@ fn toasts_ui(ctx: &egui::Context, theme: &Theme, cmds: &mut Vec<Command>, store:
             ui.add_space(4.0);
         }
     });
-    if notes.iter().any(|n| n.timeout().is_some()) {
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    if let Some(wait) = notes.iter().filter(|n| n.timeout().is_some()).map(|n| (n.left - FADE).clamp(0.05, 0.4)).reduce(f32::min) {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(wait));
     }
     let mut s = lock(store);
     s.hovered = hovered;

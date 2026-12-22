@@ -337,6 +337,23 @@ pub fn logo_image(size: usize, dark: bool) -> egui::ColorImage {
     egui::ColorImage::new([size, size], (0..size * size).map(pixel).collect())
 }
 
+#[derive(Default)]
+pub struct AtlasLimit;
+
+impl egui::Plugin for AtlasLimit {
+    fn debug_name(&self) -> &'static str { "Halo font atlas limit" }
+
+    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        input.max_texture_side = input.max_texture_side.map(|side| side.min(4096));
+    }
+}
+
+pub fn texture(ctx: &egui::Context, name: impl Into<String>, image: egui::ColorImage) -> egui::TextureHandle {
+    let manager = ctx.tex_manager();
+    let id = manager.write().alloc(name.into(), image.into(), egui::TextureOptions::LINEAR);
+    egui::TextureHandle::new(manager, id)
+}
+
 pub fn logo(ui: &mut Ui, size: f32, dark: bool) -> Response {
     let pixels = (size * ui.ctx().pixels_per_point()).round() as usize;
     let id = Id::new(("logo", pixels, dark));
@@ -1061,6 +1078,15 @@ pub(crate) mod tests {
         }
         assert_eq!(sizes, [None; 3]);
         assert_eq!(rest(&ctx, &mut open, &mut sizes), start);
+    }
+
+    #[test]
+    fn font_atlas_stays_small_on_a_driver_with_huge_textures() {
+        let ctx = egui::Context::default();
+        ctx.plugin_or_default::<AtlasLimit>();
+        let input = egui::RawInput { max_texture_side: Some(16384), ..Default::default() };
+        ctx.run_ui(input, |ui| { ui.label("text"); }).textures_delta.clear();
+        assert_eq!(ctx.fonts(|f| f.font_image_size()[0]), 4096);
     }
 
     #[test]

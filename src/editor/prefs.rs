@@ -41,12 +41,35 @@ pub fn show_whitespace(mode: &str, line: &[char], column: usize, selected: bool)
     }
 }
 
+const CARET_HALF: f64 = 0.6;
+const CARET_HOLD: f64 = 0.4;
+
+pub fn caret_wait(mode: &str, idle: f64) -> Option<std::time::Duration> {
+    if mode == "solid" || idle > 30.0 {
+        return None;
+    }
+    let half = (idle - 0.5) % CARET_HALF;
+    let wait = match mode {
+        _ if idle < 0.5 => 0.5 - idle,
+        "blink" => CARET_HALF - half,
+        "smooth" if half < CARET_HOLD => CARET_HOLD - half,
+        _ => 0.05,
+    };
+    Some(std::time::Duration::from_secs_f64(wait.min(30.01 - idle).clamp(0.01, 0.5)))
+}
+
 pub fn caret_alpha(mode: &str, idle: f64) -> f32 {
     match mode {
         "solid" => 1.0,
         _ if !(0.5..=30.0).contains(&idle) => 1.0,
         "blink" => ((idle - 0.5) % 1.2 < 0.6) as u8 as f32,
-        "phase" | "expand" | "smooth" => 0.5 + 0.5 * ((idle - 0.5) * std::f64::consts::TAU / 1.2).cos() as f32,
+        "smooth" => {
+            let phase = (idle - 0.5) % 1.2;
+            let fade = ((phase % CARET_HALF - CARET_HOLD) / (CARET_HALF - CARET_HOLD)).clamp(0.0, 1.0) as f32;
+            let eased = fade * fade * (3.0 - 2.0 * fade);
+            if phase < CARET_HALF { 1.0 - eased } else { eased }
+        }
+        "phase" | "expand" => 0.5 + 0.5 * ((idle - 0.5) * std::f64::consts::TAU / 1.2).cos() as f32,
         _ => 1.0,
     }
 }
@@ -93,6 +116,18 @@ mod tests {
         assert!(shown("none").is_empty());
         assert_eq!(caret_alpha("solid", 5.0), 1.0);
         assert_eq!((caret_alpha("blink", 0.6), caret_alpha("blink", 1.2)), (1.0, 0.0));
+        assert_eq!((caret_alpha("smooth", 0.8), caret_alpha("smooth", 1.3)), (1.0, 0.0));
+        assert_eq!((caret_wait("solid", 1.0), caret_wait("smooth", 31.0)), (None, None));
+        for mode in ["blink", "smooth"] {
+            let (mut idle, mut frames) = (0.0, 0);
+            while let Some(wait) = caret_wait(mode, idle) {
+                let next = idle + wait.as_secs_f64();
+                let steady = (1..10).map(|i| caret_alpha(mode, idle + (next - idle) * i as f64 / 10.0));
+                assert!(wait.as_secs_f64() <= 0.051 || steady.into_iter().all(|a| (a - caret_alpha(mode, idle)).abs() < 0.01), "{mode} {idle}");
+                (idle, frames) = (next, frames + 1);
+            }
+            assert!(frames < 320, "{mode} drew {frames} frames in 30 s");
+        }
         assert_eq!(caret_rect("block", 10.0, 0.0, 20.0, 8.0).0.width(), 8.0);
         assert!(!caret_rect("block-outline", 10.0, 0.0, 20.0, 8.0).1);
         assert_eq!(caret_rect("underline", 10.0, 0.0, 20.0, 8.0).0.height(), 2.0);

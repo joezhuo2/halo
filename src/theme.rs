@@ -57,6 +57,13 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
+fn math_font() -> Option<&'static (Vec<u8>, u32)> {
+    static FONT: std::sync::OnceLock<Option<(Vec<u8>, u32)>> = std::sync::OnceLock::new();
+    let files = [("C:\\Windows\\Fonts\\cambria.ttc", 1), ("/System/Library/Fonts/Supplemental/STIXTwoMath.otf", 0), ("/Library/Fonts/STIXTwoMath-Regular.otf", 0), ("/usr/share/fonts/opentype/stix/STIXTwoMath-Regular.otf", 0), ("/usr/share/fonts/stix-two/STIXTwoMath-Regular.otf", 0), ("/usr/share/fonts/opentype/stix/STIXMath-Regular.otf", 0), ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0)];
+    let load = |(path, index): &(&str, u32)| std::fs::read(path).ok().filter(|b| skrifa::FontRef::from_index(b, *index).is_ok()).map(|b| (b, *index));
+    FONT.get_or_init(|| files.iter().find_map(load)).as_ref()
+}
+
 pub fn fonts(file: &str, terminal: &str) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
@@ -72,10 +79,9 @@ pub fn fonts(file: &str, terminal: &str) -> egui::FontDefinitions {
             Err(error) => crate::ui::notify(format!("Could not read the font {file}: {error}")),
         }
     }
-    let math = [("C:\\Windows\\Fonts\\cambria.ttc", 1), ("/System/Library/Fonts/Supplemental/STIXTwoMath.otf", 0), ("/Library/Fonts/STIXTwoMath-Regular.otf", 0), ("/usr/share/fonts/opentype/stix/STIXTwoMath-Regular.otf", 0), ("/usr/share/fonts/stix-two/STIXTwoMath-Regular.otf", 0), ("/usr/share/fonts/opentype/stix/STIXMath-Regular.otf", 0), ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0)];
-    if let Some((bytes, index)) = math.iter().find_map(|(path, index)| std::fs::read(path).ok().filter(|b| skrifa::FontRef::from_index(b, *index).is_ok()).map(|b| (b, *index))) {
-        let mut data = egui::FontData::from_owned(bytes);
-        data.index = index;
+    if let Some((bytes, index)) = math_font() {
+        let mut data = egui::FontData::from_static(bytes);
+        data.index = *index;
         fonts.font_data.insert("math".into(), std::sync::Arc::new(data));
         fonts.families.entry(egui::FontFamily::Proportional).or_default().push("math".into());
     }
