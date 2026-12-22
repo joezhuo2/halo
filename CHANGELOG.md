@@ -6,6 +6,27 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.22] - 2026-12-21
+
+### Changed
+
+- Halo uses less memory: the font atlas no longer grows with the largest
+  texture the graphics card supports, and the maths font is held once.
+- On Windows, Halo gives unused memory back to the system 10 seconds after it
+  starts and 10 seconds after its window goes to the background. The first
+  moments after returning to it read that memory back in.
+- The blinking caret, in the editor and the terminal, redraws the window only
+  while it fades. Pop-up notifications redraw it less often as well.
+- On Windows, Source Control runs `git status` after a file in the folder has
+  changed, and otherwise every 10 seconds, not once a second. Folders in WSL
+  and on network shares are still checked as before.
+
+### Fixed
+
+- Halo could redraw nonstop after a start, using most of a processor core,
+  when its last save happened while a list or an editor was scrolling. It
+  lasted as long as the earlier session had been open.
+
 ## [0.2.21] - 2026-12-21
 
 ### Changed
