@@ -19,6 +19,26 @@ open files and the terminals have loaded, which happens right after the window
 appears; the folder check and the syntax definitions load on a background
 thread. The session file is not written until the restore has finished.
 
+Median of 5 or 6 runs per row, v0.2.21 against v0.2.22, both built on the same
+PC and measured back to back on 2026-12-21:
+
+| Session | Window on screen | Workbench drawn | Settled | Working set | Private bytes |
+| --- | --- | --- | --- | --- | --- |
+| Folder, 2 files, terminal: v0.2.21 | 77 ms | 310 ms | 838 ms | 138.5 MB | 151.7 MB |
+| Folder, 2 files, terminal: v0.2.22 | 59 ms | 322 ms | 847 ms | 128.9 MB | 143.6 MB |
+
+- **After the first 10 seconds:** v0.2.22 hands unused memory back to Windows.
+  In one run with three files and a terminal the working set was then 4.3 MB,
+  and 29.5 MB after the window had been drawn again. Private bytes, which count
+  memory Halo has reserved whether or not it is in RAM, stay as in the table.
+- **Idle CPU:** 16 ms over 12 s in that run. Up to v0.2.21 a start could redraw
+  nonstop, at 60 to 90% of one core, if the session before it was saved in the
+  middle of a scroll.
+- Most of the remaining memory belongs to the graphics driver, which OpenGL
+  loads into the process.
+- These builds use the GNU toolchain, so compare them with each other and not
+  with the release builds below.
+
 Median of 5 runs per row, the v0.2.18 and v0.2.19 release builds
 (`halo-x.y.z-windows-x64.exe`) on Windows 11, measured on 2026-12-20:
 
