@@ -1339,7 +1339,7 @@ impl Terminal {
                 }
                 let texture = picture
                     .texture
-                    .get_or_insert_with(|| ctx.load_texture(format!("terminal-image-{}-{n}", self.id), picture.image.take().unwrap_or_default(), egui::TextureOptions::LINEAR));
+                    .get_or_insert_with(|| ui::texture(&ctx, format!("terminal-image-{}-{n}", self.id), picture.image.take().unwrap_or_default()));
                 let area = Rect::from_min_size(cell_pos(row as i32, picture.column), vec2(picture.size.0, picture.size.1));
                 painter.image(texture.id(), area, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), ui::with_alpha(Color32::WHITE, fade));
             }

@@ -319,7 +319,7 @@ fn outputs_ui(ui: &mut Ui, outs: &mut [Shown], theme: &Theme, size: f32, uid: (u
                     *img = match done {
                         Ok(d) => {
                             let natural = vec2(d.size[0] as f32, d.size[1] as f32);
-                            Img::Ready(ui.ctx().load_texture(format!("notebook-{}-{}-{n}", uid.0, uid.1), d.image, egui::TextureOptions::LINEAR), natural)
+                            Img::Ready(crate::ui::texture(ui.ctx(), format!("notebook-{}-{}-{n}", uid.0, uid.1), d.image), natural)
                         }
                         Err(e) => Img::Failed(e),
                     };

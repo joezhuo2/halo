@@ -1,6 +1,6 @@
 use crate::theme::Theme;
 use crate::ui;
-use eframe::egui::{self, Color32, ColorImage, CornerRadius, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, Color32, ColorImage, CornerRadius, Rect, Sense, TextureHandle, Ui, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
@@ -93,7 +93,7 @@ impl ImageView {
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
                 Ok(Ok(done)) => {
-                    self.tex = Some(ui.ctx().load_texture(name, done.image, TextureOptions::LINEAR));
+                    self.tex = Some(crate::ui::texture(ui.ctx(), name, done.image));
                     (self.size, self.bytes, self.rx) = (done.size, done.bytes, None);
                 }
                 Ok(Err(error)) => (self.error, self.rx) = (Some(error), None),

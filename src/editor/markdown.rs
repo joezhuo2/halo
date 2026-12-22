@@ -9,7 +9,7 @@ use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::text::{CCursor, LayoutJob, TextFormat};
 use eframe::egui::text_selection::{CCursorRange, visuals::paint_text_selection};
-use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, UiBuilder, Vec2, pos2, vec2};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ropey::Rope;
 use std::collections::HashMap;
@@ -917,7 +917,7 @@ impl Paint<'_> {
             && let Ok(done) = rx.try_recv()
         {
             *entry = match done {
-                Ok(done) => Img::Ready(ui.ctx().load_texture(url, done.image, TextureOptions::LINEAR), done.size),
+                Ok(done) => Img::Ready(crate::ui::texture(ui.ctx(), url, done.image), done.size),
                 Err(_) => Img::Failed,
             };
         }
