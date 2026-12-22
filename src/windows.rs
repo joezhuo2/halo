@@ -32,6 +32,34 @@ pub fn uncover() {
 pub fn uncover() {}
 
 #[cfg(windows)]
+pub fn rest(on: bool) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetProcessHeap() -> isize;
+        fn HeapCompact(heap: isize, flags: u32) -> usize;
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+    }
+    static TURN: AtomicU32 = AtomicU32::new(0);
+    let turn = TURN.fetch_add(1, Ordering::Relaxed) + 1;
+    if on {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            if TURN.load(Ordering::Relaxed) == turn {
+                unsafe {
+                    HeapCompact(GetProcessHeap(), 0);
+                    SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+                }
+            }
+        });
+    }
+}
+
+#[cfg(not(windows))]
+pub fn rest(_on: bool) {}
+
+#[cfg(windows)]
 pub fn conceal(on: bool) {
     use std::sync::atomic::{AtomicIsize, Ordering};
     #[link(name = "user32")]

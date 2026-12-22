@@ -183,6 +183,7 @@ impl Halo {
         crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
         self.open_args(args, None, ctx);
         self.cmds.extend(cmds);
+        crate::windows::rest(true);
     }
 
     fn startup_state(&self, arg: Option<&Path>, restore: bool, fresh: bool) -> Option<crate::settings::FolderState> {
@@ -1200,6 +1201,9 @@ impl Halo {
         }
         if focused && !self.focused {
             self.cmds.push(Command::RefreshExplorer);
+        }
+        if focused != self.focused {
+            crate::windows::rest(!focused);
         }
         self.focused = focused;
     }
