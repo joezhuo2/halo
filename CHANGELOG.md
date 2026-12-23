@@ -6,6 +6,8 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.23] - 2026-12-23
+
 ### Fixed
 
 - Starting Halo with a file, for example by double-clicking one, no longer
