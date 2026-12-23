@@ -28,6 +28,8 @@ All notable changes to Halo are documented here. The format follows
 - Text no longer jumps sideways while you type in a line with inlay hints or a
   color swatch. Hints move with the code, and hints left of the caret change
   only after the caret leaves the line (#106).
+- Inlay hints show near the end of a file, and in short files, with servers
+  that reject a range past the last line, such as rust-analyzer.
 - The view no longer moves up or down when reference counts appear or
   disappear above the line you are editing, or when you type near the top or
   bottom edge (#106).

@@ -844,7 +844,7 @@ impl Editors {
             let (from, to) = (first.saturating_sub(50), last + 50);
             lang.hinted = (version, from, to);
             let mut params = target.clone();
-            params["range"] = lsp::range_json((from, 0), (to, 0));
+            params["range"] = lsp::range_json((from, 0), to_lsp(buf, buf.line_start(to)));
             if let Some(request) = self.lsp.request(path, "textDocument/inlayHint", params) {
                 self.intel.wants.push((request, Want::Hints { doc: id, version }));
             }
@@ -2411,6 +2411,27 @@ mod tests {
         }
         run(&ctx, &mut editors, &settings, vec![], t);
         assert_eq!(editors.lsp.diagnostics(&path).len(), 1);
+        drop(editors);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn inlay_hints_are_asked_for_up_to_the_end_of_the_file_and_not_past_it() {
+        let path = std::env::temp_dir().join(format!("halo-hint-range-test-{}.py", std::process::id()));
+        std::fs::write(&path, "a = 1\nb = 2\nlast").unwrap();
+        let ctx = egui::Context::default();
+        let settings = Settings { servers: [("py".to_owned(), "fake".to_owned())].into(), ..Settings::default() };
+        let mut editors = Editors::new();
+        editors.lsp.configure(&settings, None);
+        let (out, _back) = editors.lsp.fake(&path, json!({"inlayHintProvider": true}));
+        editors.open(&path);
+        editors.finish_loads();
+        for time in [1.0, 2.0, 3.0] {
+            run(&ctx, &mut editors, &settings, vec![], time);
+        }
+        let sent: Vec<Value> = out.try_iter().filter_map(|frame| serde_json::from_str(frame.split("\r\n\r\n").nth(1)?).ok()).collect();
+        let asked = sent.iter().find(|m| m["method"] == "textDocument/inlayHint").unwrap_or_else(|| panic!("{sent:?}"));
+        assert_eq!(asked["params"]["range"], lsp::range_json((0, 0), (2, 4)));
         drop(editors);
         std::fs::remove_file(path).unwrap();
     }
