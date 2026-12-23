@@ -321,7 +321,8 @@ file extension.
   counted in the status bar. Click a problem to go to it. The panel filters
   by text, by severity and to the active file.
 - **Completion** as you type or with `Ctrl+Space`, **signature help** inside
-  a call, and **hover** when the pointer rests on a name.
+  a call, and **hover** when the pointer rests on a name. Names you accept
+  more often in a language are listed first.
 - **Go to Definition** (`F12` or `Ctrl+Click`), declaration, type definition
   and implementations, **Peek Definition** (`Alt+F12`) and **Find All
   References** (`Shift+F12`). Several results open a peek list with a preview

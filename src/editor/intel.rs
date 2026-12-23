@@ -580,6 +580,7 @@ pub(super) struct Intel {
     epoch: u64,
     suggest: Option<Suggest>,
     typing: Option<(u64, usize, bool)>,
+    pub learned: super::learned::Learned,
     signature: Option<(u64, Signature)>,
     pub hover: Option<Hover>,
     hover_rect: Option<Rect>,
@@ -1573,6 +1574,10 @@ impl Editors {
         }
     }
 
+    pub fn save_learned(&mut self) {
+        self.intel.learned.save(&super::learned::file());
+    }
+
     fn ask_checked(&mut self, checked: &[PathBuf], now: f64) {
         let Some((id, start, dot)) = self.intel.typing.filter(|_| !checked.is_empty() && now - self.last_input < 5.0) else { return };
         let fresh = self.docs.get(&id).and_then(|d| d.buf.path.as_deref()).is_some_and(|path| checked.iter().any(|c| lsp::key(c) == lsp::key(path)));
@@ -1662,6 +1667,9 @@ impl Editors {
         self.intel.typing = None;
         let Some(popup) = self.intel.suggest.take() else { return };
         let Some(item) = popup.shown.get(popup.selected).map(|index| &popup.items[*index]) else { return };
+        if let Some(path) = buf.path.as_deref().filter(|path| !item.sort.starts_with('\u{1}') && crate::secrets::kind(path).is_none()) {
+            self.intel.learned.accepted(&lsp::language_id(path), &item.filter);
+        }
         let head = tab.sels[0].head;
         let to = replaced_to(buf, head, item, popup.asked);
         let next = |at: usize| (at < buf.len()).then(|| buf.rope.char(at));
@@ -1798,9 +1806,12 @@ impl Editors {
                     let lower = prefix.to_lowercase();
                     let rank = |item: &Completion| if prefix.is_empty() { Some(0) } else { crate::search::score(&prefix, &item.filter) };
                     let mut ranked: Vec<(i32, usize)> = popup.items.iter().enumerate().filter_map(|(index, item)| Some((rank(item)?, index))).collect();
-                    ranked.sort_by_key(|(score, index)| {
+                    let language = buf.path.as_deref().map(lsp::language_id).unwrap_or_default();
+                    let learned = &mut self.intel.learned;
+                    ranked.sort_by_cached_key(|(score, index)| {
                         let item = &popup.items[*index];
-                        (!item.filter.to_lowercase().starts_with(&lower), -score, item.sort.clone())
+                        let used = learned.count(&language, &item.filter);
+                        (item.filter != prefix, !item.filter.to_lowercase().starts_with(&lower), std::cmp::Reverse(used), -score, item.sort.clone())
                     });
                     let shown: Vec<usize> = ranked.into_iter().take(300).map(|found| found.1).collect();
                     (popup.shown, popup.selected, popup.reveal, popup.prefix) = (shown, 0, true, Some(prefix));
@@ -2493,6 +2504,34 @@ mod tests {
         run(&ctx, &mut editors, &settings, vec![], 1.6);
         assert!(asked().is_empty() && editors.intel.suggest.is_none(), "a closed list stays closed");
         drop(editors);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn names_accepted_more_often_come_first() {
+        let path = std::env::temp_dir().join(format!("halo-learned-test-{}.py", std::process::id()));
+        std::fs::write(&path, "s\n").unwrap();
+        let (ctx, settings) = (egui::Context::default(), Settings { lsp: false, ..Settings::default() });
+        let mut editors = Editors::new();
+        editors.open(&path);
+        editors.finish_loads();
+        run(&ctx, &mut editors, &settings, vec![], 1.0);
+        editors.groups[0].tabs[0].sels = vec![Sel::caret(1)];
+        let doc = editors.groups[0].tabs[0].doc;
+        let shown = |editors: &mut Editors, t: f64| {
+            let items = lsp::completions(&json!([{"label": "set"}, {"label": "size"}, {"label": "sorted"}, {"label": "is"}])).0;
+            editors.intel.suggest = Some(Suggest { doc, start: 0, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: true, reveal: true, asked: (0, 0) });
+            run(&ctx, editors, &settings, vec![], t);
+            let popup = editors.intel.suggest.as_ref().unwrap();
+            popup.shown.iter().map(|i| popup.items[*i].label.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&mut editors, 2.0), ["set", "size", "sorted", "is"]);
+        editors.intel.learned.accepted("python", "sorted");
+        editors.intel.learned.accepted("python", "sorted");
+        editors.intel.learned.accepted("python", "size");
+        (0..5).for_each(|_| editors.intel.learned.accepted("python", "is"));
+        editors.intel.learned.accepted("rust", "set");
+        assert_eq!(shown(&mut editors, 3.0), ["sorted", "size", "set", "is"]);
         std::fs::remove_file(path).unwrap();
     }
 

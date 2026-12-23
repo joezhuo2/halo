@@ -6,6 +6,11 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Suggestions learn from you: names you accept more often in a language are
+  listed above the others that match what you type (#102).
+
 ### Fixed
 
 - Accepting a suggestion no longer doubles a closing `>`, quote or bracket

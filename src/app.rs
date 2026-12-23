@@ -448,6 +448,7 @@ impl Halo {
             return;
         }
         self.store_folder_state();
+        self.editors.save_learned();
         if crate::windows::secondary() {
             return self.session.save();
         }
