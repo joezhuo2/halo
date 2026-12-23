@@ -525,10 +525,23 @@ pub(crate) fn write<T: Serialize>(path: &Path, value: &T) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(text) = serde_json::to_string_pretty(value)
-        && let Err(error) = std::fs::write(path, text)
+        && let Err(error) = replace(path, &text).or_else(|_| std::fs::write(path, text))
     {
         crate::ui::notify(format!("{} could not be written: {error}", path.display()));
     }
+}
+
+fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut temp = target.clone().into_os_string();
+    temp.push(format!(".{}.tmp", std::process::id()));
+    let done = std::fs::File::create(&temp)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| file.sync_all()))
+        .and_then(|()| std::fs::rename(&temp, &target));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    done
 }
 
 pub fn font_files() -> Vec<(&'static str, String)> {
@@ -702,22 +715,26 @@ impl Session {
         read(&Self::path()).unwrap_or_default()
     }
 
+    fn on_disk() -> Option<Self> {
+        let path = Self::path();
+        if path.exists() { read(&path) } else { Some(Self::default()) }
+    }
+
     pub fn save(&mut self) {
-        let shared = Self::shares_recent();
-        if cfg!(test) || (crate::windows::secondary() && !shared) {
+        if !Self::shares_recent() {
             return;
         }
-        let mut disk = if shared { Self::load() } else { Self::default() };
-        merge_states(&mut self.folder_states, std::mem::take(&mut disk.folder_states));
-        if !shared {
-            return write(&Self::path(), self);
+        if let Some(mut disk) = Self::on_disk() {
+            merge_states(&mut self.folder_states, std::mem::take(&mut disk.folder_states));
+            (self.recent, self.recent_files) = (disk.recent.clone(), disk.recent_files.clone());
+            if crate::windows::secondary() {
+                disk.folder_states = self.folder_states.clone();
+                return write(&Self::path(), &disk);
+            }
         }
-        (self.recent, self.recent_files) = (disk.recent.clone(), disk.recent_files.clone());
-        if crate::windows::secondary() {
-            disk.folder_states = self.folder_states.clone();
-            return write(&Self::path(), &disk);
+        if !crate::windows::secondary() {
+            write(&Self::path(), self);
         }
-        write(&Self::path(), self);
     }
 
     pub fn sync_states(&mut self) {
@@ -733,8 +750,9 @@ impl Session {
     // every window writes its recents straight to disk so the jump list and other windows see them
     fn update_recent(&mut self, update: impl Fn(&mut Session)) {
         update(self);
-        if Self::shares_recent() {
-            let mut disk = Self::load();
+        if Self::shares_recent()
+            && let Some(mut disk) = Self::on_disk()
+        {
             update(&mut disk);
             (self.recent, self.recent_files) = (disk.recent.clone(), disk.recent_files.clone());
             write(&Self::path(), &disk);
@@ -778,6 +796,24 @@ mod tests {
         assert_eq!(back.pinned, vec![(1, PathBuf::from("a.rs"))]);
         let old: Session = serde_json::from_str(r#"{"folder":null,"files":["x.rs"],"sidebar":false}"#).unwrap();
         assert!(old.pinned.is_empty() && old.files.len() == 1 && !old.sidebar);
+    }
+
+    #[test]
+    fn a_reader_never_sees_a_half_written_file() {
+        let dir = std::env::temp_dir().join(format!("halo-write-{}", std::process::id()));
+        let path = dir.join("session.json");
+        let list: Vec<PathBuf> = (0..5000).map(|i| PathBuf::from(format!("some/folder/file-{i}.rs"))).collect();
+        write(&path, &list);
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| (0..50).for_each(|_| write(&path, &list)));
+            while !writer.is_finished() {
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    assert_eq!(serde_json::from_str::<Vec<PathBuf>>(&text).unwrap().len(), list.len());
+                }
+            }
+        });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

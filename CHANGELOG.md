@@ -6,6 +6,24 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Starting Halo with a file, for example by double-clicking one, no longer
+  wipes the tabs, splits and Explorer state of the folder that was open last.
+  The folder now comes back as you left it, with the file opened beside its
+  other tabs (#99).
+- Explorer folders stay expanded when an agent, a branch switch or a build
+  deletes them and writes them again, or when a WSL or network folder does not
+  answer for a moment (#99).
+- The layout is also saved when Halo loses focus, so shutting the computer down
+  with Halo in the background or minimized no longer loses the latest changes
+  (#99).
+- The session file is replaced in one step. Before, a shutdown or a second
+  window at the wrong moment could leave it half written, which reset every
+  folder's layout (#99).
+- A window left idle on a folder no longer overwrites the newer layout another
+  window saved for the same folder (#99).
+
 ## [0.2.22] - 2026-12-21
 
 ### Changed
