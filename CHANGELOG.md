@@ -6,6 +6,35 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.25] - 2026-12-23
+
+### Added
+
+- Commit single lines: right-click a changed line, or select several, and
+  choose Commit Selected Lines. It stages only those lines and opens the
+  commit message box. Stage, Revert and Unstage Selected Lines are in the same
+  menu, and the diff toolbar shows them without a selection too (#104).
+- Right-click an underlined word to add it to the dictionary, or a word you
+  added to remove it again. Remove Word from Dictionary is also in the command
+  palette (#105).
+
+### Changed
+
+- Add Word to Dictionary takes the underlined part of a camelCase or
+  snake_case name, not the whole name (#105).
+
+### Fixed
+
+- Text no longer jumps sideways while you type in a line with inlay hints or a
+  color swatch. Hints move with the code, and hints left of the caret change
+  only after the caret leaves the line (#106).
+- The view no longer moves up or down when reference counts appear or
+  disappear above the line you are editing, or when you type near the top or
+  bottom edge (#106).
+- A hover card no longer covers the right-click menu of the editor (#105).
+- Staging one line of a change from the editor works when another line of the
+  same change is already staged (#104).
+
 ## [0.2.24] - 2026-12-23
 
 ### Added
