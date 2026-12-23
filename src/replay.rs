@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, PartialEq)]
 pub enum Step {
     Move(Pos2),
-    Button(bool),
+    Button(PointerButton, bool),
     Wheel(f32),
     Key(Key, Modifiers),
     Mods(Modifiers),
@@ -35,8 +35,10 @@ pub fn parse(text: &str) -> VecDeque<(Duration, Step)> {
         let num = |i: usize| words.get(i).and_then(|w| w.parse::<f32>().ok());
         let step = match (words.get(1).copied(), num(2), num(3)) {
             (Some("move"), Some(x), Some(y)) => Step::Move(pos2(x, y)),
-            (Some("down"), ..) => Step::Button(true),
-            (Some("up"), ..) => Step::Button(false),
+            (Some("down"), ..) => Step::Button(PointerButton::Primary, true),
+            (Some("up"), ..) => Step::Button(PointerButton::Primary, false),
+            (Some("rdown"), ..) => Step::Button(PointerButton::Secondary, true),
+            (Some("rup"), ..) => Step::Button(PointerButton::Secondary, false),
             (Some("wheel"), Some(y), _) => Step::Wheel(y),
             (Some("mods"), ..) => Step::Mods(mods(&words[2..])),
             (Some("text"), ..) => Step::Text(line.split_once("text ").map_or(String::new(), |(_, rest)| rest.to_owned())),
@@ -74,8 +76,8 @@ impl Replay {
                     self.pos = pos;
                     input.events.push(Event::PointerMoved(pos));
                 }
-                Step::Button(pressed) => {
-                    input.events.push(Event::PointerButton { pos: self.pos, button: PointerButton::Primary, pressed, modifiers });
+                Step::Button(button, pressed) => {
+                    input.events.push(Event::PointerButton { pos: self.pos, button, pressed, modifiers });
                     break;
                 }
                 Step::Wheel(y) => input.events.push(Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, y), phase: TouchPhase::Move, modifiers }),
@@ -113,7 +115,7 @@ mod tests {
         let ms = |n| Duration::from_millis(n);
         let ctrl_shift = Modifiers { ctrl: true, command: true, shift: true, ..Default::default() };
         assert_eq!(steps[0], (ms(100), Step::Move(pos2(10.0, 20.5))));
-        assert_eq!((&steps[1], &steps[2]), (&(ms(150), Step::Button(true)), &(ms(150), Step::Button(false))));
+        assert_eq!((&steps[1], &steps[2]), (&(ms(150), Step::Button(PointerButton::Primary, true)), &(ms(150), Step::Button(PointerButton::Primary, false))));
         assert_eq!(steps[3], (ms(155), Step::Key(Key::K, ctrl_shift)));
         assert_eq!(steps[4], (ms(165), Step::Text("a b".into())));
         assert_eq!(steps[5], (ms(166), Step::Run("showHover".into())));

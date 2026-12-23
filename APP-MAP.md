@@ -144,6 +144,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Inlay hints, code lens rows | Extra rows/sections | `editor/intel.rs` | `lens_rows`, `row_of`, `display` |
 | Diagnostics squiggles | Wavy underline | `editor/intel.rs` | `squiggle` |
 | Live Share remote cursors | Other participants' carets, selections and name labels in shared documents | `editor/mod.rs`, `editor/share.rs` | drawn in `Editors::view` from `Editors::peers`; shared buffers in `editor/share.rs` |
+| Editor context menu: dictionary and changed-line entries | Add or remove the clicked word; stage, commit, revert or unstage the selected lines, shown only where they apply | `editor/mod.rs`, `editor/spell.rs`, `editor/diff_view.rs` | `spell::menu_entry`, `diff_view::line_commands` |
 | Spell-check dotted underline, hover and Quick Fix | Dotted underline under unknown words, "Unknown word" hover, suggestions in the code-actions list | `editor/spell.rs`, `editor/mod.rs` | `spell::Cache`, `Editors::spell_exec`, `Editors::run_spell`, `hover_block`; drawn in `Editors::view` |
 | Colour swatches + picker | Inline colour boxes, picker popup | `editor/decor.rs` | `swatches`, `paint_swatch`, `Editors::picker_ui` |
 | Bookmarks | Bookmark mark and name dialog | `editor/bookmarks.rs`, `editor/mod.rs` | `Editors::bookmark_dialog` |

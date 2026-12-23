@@ -88,6 +88,7 @@ pub struct Signature {
 pub struct Hint {
     pub line: usize,
     pub col: usize,
+    pub pos: usize,
     pub label: String,
 }
 
@@ -480,7 +481,7 @@ pub fn hints(value: &Value) -> Vec<Hint> {
             if hint["paddingRight"] == true {
                 label.push(' ');
             }
-            Hint { line, col, label: label.replace('\n', " ") }
+            Hint { line, col, pos: 0, label: label.replace('\n', " ") }
         })
         .filter(|hint| !hint.label.trim().is_empty())
         .collect();
@@ -1472,7 +1473,7 @@ mod tests {
         assert_eq!(tokens(&json!({"data": [1, 2, 3, 0, 0, 0, 4, 2, 5, 0, 2, 1, 1, 6, 0]})), vec![(1, 2, 3, 0), (1, 6, 2, 5), (3, 1, 1, 6)]);
         let found = hints(&json!([{"position": {"line": 4, "character": 9}, "label": [{"value": ": "}, {"value": "u8"}], "paddingLeft": true},
             {"position": {"line": 1, "character": 2}, "label": "x:", "paddingRight": true}]));
-        assert_eq!(found, vec![Hint { line: 1, col: 2, label: "x: ".into() }, Hint { line: 4, col: 9, label: " : u8".into() }]);
+        assert_eq!(found, vec![Hint { line: 1, col: 2, pos: 0, label: "x: ".into() }, Hint { line: 4, col: 9, pos: 0, label: " : u8".into() }]);
         let rgba = |r, g, b, a| json!({"red": r, "green": g, "blue": b, "alpha": a});
         let found = colors(&json!([{"range": span, "color": rgba(0.0, 0.5, 1.0, 1.0)}, {"range": {"start": {"line": 0, "character": 1}, "end": {"line": 0, "character": 5}}, "color": rgba(1.0, 0.0, 0.0, 0.25)}]));
         assert_eq!(found, vec![ColorInfo { start: (0, 1), end: (0, 5), rgba: [1.0, 0.0, 0.0, 0.25] }, ColorInfo { start: (2, 4), end: (2, 7), rgba: [0.0, 0.5, 1.0, 1.0] }]);

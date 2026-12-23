@@ -1,6 +1,6 @@
 use super::buffer::{After, Document, Kind};
 use super::highlight::Highlighter;
-use super::{Editors, Tab};
+use super::{Editors, Sel};
 use crate::command::Command;
 use crate::settings::Settings;
 use ropey::Rope;
@@ -82,6 +82,30 @@ pub fn add(word: &str) -> bool {
     }
     USER.lock().unwrap().get_or_insert_with(|| read_user(&path)).insert(normal(&word));
     GENERATION.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+pub fn remove(word: &str) -> bool {
+    let path = user_path();
+    let gone = normal(word);
+    let text = match std::fs::read_to_string(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            crate::ui::notify(format!("Could not read {}: {error}", path.display()));
+            return false;
+        }
+        text => text.unwrap_or_default(),
+    };
+    let kept: String = text.split_inclusive('\n').filter(|line| normal(line.trim()) != gone).collect();
+    if kept.len() == text.len() {
+        let why = if known(&gone) { "comes from Halo's built-in word list, not from your dictionary" } else { "is not in your dictionary" };
+        crate::ui::notify_info(format!("\"{word}\" {why}."));
+        return false;
+    }
+    if let Err(error) = std::fs::write(&path, kept) {
+        crate::ui::notify(format!("Could not remove {word} from {}: {error}", path.display()));
+        return false;
+    }
+    reload();
     true
 }
 
@@ -370,7 +394,7 @@ pub fn hover_block(buf: &Document, range: (usize, usize)) -> (u8, String) {
 
 impl Editors {
     pub(super) fn spell_exec(&mut self, cmd: &Command, settings: &Settings) -> bool {
-        if !matches!(cmd, Command::QuickFix | Command::AddWordToDictionary) {
+        if !matches!(cmd, Command::QuickFix | Command::AddWordToDictionary | Command::RemoveWordFromDictionary) {
             return false;
         }
         let Some((g, t)) = self.active_tab() else { return false };
@@ -378,8 +402,13 @@ impl Editors {
         let Some(doc) = self.docs.get(&tab.doc).filter(|d| d.content.is_text()) else { return false };
         match cmd {
             Command::QuickFix if settings.of(doc.buf.path.as_deref()).spell_check => self.spell_fix(g, t),
-            Command::AddWordToDictionary => {
-                add_under_cursor(&doc.buf, tab);
+            Command::AddWordToDictionary | Command::RemoveWordFromDictionary => {
+                let word = tab.sels.first().map(|sel| under_cursor(&doc.buf, sel)).unwrap_or_default();
+                match cmd {
+                    _ if word.is_empty() => crate::ui::notify_info("Put the cursor on a word first."),
+                    Command::AddWordToDictionary => drop(add(&word)),
+                    _ => drop(remove(&word)),
+                }
                 true
             }
             _ => false,
@@ -433,16 +462,27 @@ impl Editors {
     }
 }
 
-fn add_under_cursor(buf: &Document, tab: &Tab) {
-    let Some(sel) = tab.sels.first() else { return };
-    let (a, b) = if sel.is_empty() { buf.word_at(sel.head) } else { (sel.start(), sel.end()) };
-    let word = buf.text_of(a, b);
-    let word = word.trim_matches(|c: char| !c.is_alphabetic());
-    if word.is_empty() {
-        crate::ui::notify_info("Put the cursor on a word to add it to the dictionary.");
-    } else {
-        add(word);
+fn under_cursor(buf: &Document, sel: &Sel) -> String {
+    let line = buf.line_of(sel.head);
+    let text = buf.line_text(line);
+    let column = sel.head - buf.line_start(line);
+    let byte = text.char_indices().nth(column).map_or(text.len(), |c| c.0);
+    let part = tokens(&text).into_iter().find(|r| sel.is_empty() && r.start <= byte && byte <= r.end);
+    let word = part.map(|r| text[r].to_owned()).unwrap_or_else(|| {
+        let (a, b) = if sel.is_empty() { buf.word_at(sel.head) } else { (sel.start(), sel.end()) };
+        buf.text_of(a, b)
+    });
+    word.trim_matches(|c: char| !c.is_alphabetic()).to_owned()
+}
+
+pub(super) fn menu_entry(buf: &Document, cache: &Cache, sel: &Sel) -> Option<(Command, String)> {
+    let word = under_cursor(buf, sel);
+    let line = buf.line_of(sel.start());
+    if !word.is_empty() && user_has(&normal(&word)) {
+        return Some((Command::RemoveWordFromDictionary, format!("Remove \"{word}\" from Dictionary")));
     }
+    cache.touching(line, sel.start() - buf.line_start(line))?;
+    Some((Command::AddWordToDictionary, format!("Add \"{word}\" to Dictionary")))
 }
 
 #[cfg(test)]
@@ -523,6 +563,18 @@ mod tests {
         assert!(known("zzqxthirdly") && !known("zzqxwordle"));
         assert!(add("zzqxfourthly"));
         assert_eq!(std::fs::read_to_string(user_path()).unwrap(), "zzqxthirdly\nzzqxfourthly\n");
+        std::fs::write(user_path(), "zzqxthirdly\r\nZzqxfourthly\r\nzzqxfourthly\nzzqxlast").unwrap();
+        reload();
+        assert!(remove("Zzqxfourthly") && !known("zzqxfourthly") && known("zzqxthirdly"));
+        assert_eq!(std::fs::read_to_string(user_path()).unwrap(), "zzqxthirdly\r\nzzqxlast");
+        assert!(!remove("zzqxfourthly") && !remove("hello") && known("hello"));
+
+        let buf = Document::from_text("let aZzqxlast = zzqxnope;\n", "t".into());
+        assert_eq!(under_cursor(&buf, &Sel::caret(7)), "Zzqxlast");
+        assert_eq!(menu_entry(&buf, &Cache::default(), &Sel::caret(7)).map(|e| e.0), Some(Command::RemoveWordFromDictionary));
+        assert_eq!(menu_entry(&buf, &Cache::default(), &Sel::caret(18)), None);
+        let flagged = Cache { lines: HashMap::from([(0, Arc::new(vec![(16, 24)]))]), ..Default::default() };
+        assert_eq!(menu_entry(&buf, &flagged, &Sel::caret(18)), Some((Command::AddWordToDictionary, "Add \"zzqxnope\" to Dictionary".into())));
         std::fs::remove_file(user_path()).unwrap();
         reload();
         assert!(!add("two words") && !add("") && !add("no1"));
@@ -577,7 +629,6 @@ mod tests {
 
     #[test]
     fn a_misspelling_is_not_a_problem_and_quick_fix_offers_suggestions_and_replaces_every_cursor() {
-        use super::super::Sel;
         let (ctx, settings) = (egui::Context::default(), Settings::default());
         let mut editors = Editors::new();
         editors.exec(&Command::NewFile, &settings, &ctx);

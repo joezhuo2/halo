@@ -166,6 +166,7 @@ struct Tab {
     reveal: Option<usize>,
     set_scroll: Option<f32>,
     anchor: (u64, usize, u32, f32),
+    lens_lines: Vec<usize>,
     drag_anchor: Option<usize>,
     drag_unit: Option<(u8, usize, usize)>,
     pinned: bool,
@@ -538,7 +539,7 @@ fn job(
     font: &FontId,
     color: Color32,
     over: &[(usize, usize, Color32)],
-    inserts: &[(usize, &str)],
+    inserts: &[(usize, &str, Option<&TextFormat>)],
     hint: &TextFormat,
 ) -> LayoutJob {
     let spans = spans.filter(|s| !s.is_empty());
@@ -561,12 +562,12 @@ fn job(
     cuts.dedup();
     let mut job = LayoutJob::default();
     let swatch = TextFormat { color: Color32::TRANSPARENT, background: Color32::TRANSPARENT, ..hint.clone() };
-    let format = |label: &str| if label == decor::SWATCH { swatch.clone() } else { hint.clone() };
+    let format = |(_, label, own): (usize, &str, Option<&TextFormat>)| if label == decor::SWATCH { swatch.clone() } else { own.unwrap_or(hint).clone() };
     let (mut b, mut o, mut i) = (0, 0, 0);
     for pair in cuts.windows(2) {
         let (from, to) = (pair[0], pair[1]);
         while i < inserts.len() && inserts[i].0 <= from {
-            job.append(inserts[i].1, 0.0, format(inserts[i].1));
+            job.append(inserts[i].1, 0.0, format(inserts[i]));
             i += 1;
         }
         while b < base.len() && base[b].0 <= from {
@@ -588,7 +589,7 @@ fn job(
         job.append(&text[from..to], 0.0, look);
     }
     for insert in &inserts[i..] {
-        job.append(insert.1, 0.0, format(insert.1));
+        job.append(insert.1, 0.0, format(*insert));
     }
     job
 }
@@ -649,7 +650,11 @@ fn settle(
 ) -> Option<(usize, isize)> {
     let line = buf.dirty_from.take()?;
     hl.invalidate(line);
+    let hints = lang.moved_hints(buf);
     let delta = lang.edited(line, buf.lines());
+    if let Some(hints) = hints {
+        (lang.hints, lang.hints_at) = (hints, buf.version);
+    }
     ranges.0 = None;
     let ranges = folding::cached(buf, lang, ranges);
     folds.retain_mut(|f| {
@@ -2959,6 +2964,15 @@ impl Editors {
         {
             tab.set_scroll = Some(offset + (starts[buf.line_of(pos)] as f32 - row as f32) * line_h);
         }
+        let lens_lines: Vec<usize> = lens_rows.iter().map(|row| row.0).collect();
+        if version == buf.version && tab.lens_lines != lens_lines && (offset > 0.0 || buf.edited.is_some()) && tab.set_scroll.is_none() {
+            let caret = buf.line_of(head);
+            let seen = (offset..offset + text_rect.height()).contains(&(top_of(caret) as f32 * line_h));
+            let line = if seen { caret } else { buf.line_of(anchor) };
+            let above = |lines: &[usize]| lines.iter().filter(|l| **l <= line && starts.get(**l + 1) > starts.get(**l)).count() as f32;
+            tab.set_scroll = Some(offset + (above(&lens_lines) - above(&tab.lens_lines)) * line_h);
+        }
+        tab.lens_lines = lens_lines;
         if let Some(y) = tab.set_scroll.take() {
             area = area.vertical_scroll_offset(y.max(0.0));
         }
@@ -3078,19 +3092,19 @@ impl Editors {
                         let (mut inserts, mut hints) = (vec![], vec![]);
                         let swatches = if settings.color_decorators { decor::swatches(&text, line, lang_ref, builtin) } else { vec![] };
                         for s in &swatches {
-                            inserts.push((text.char_indices().nth(s.0).map_or(text.len(), |c| c.0), decor::SWATCH));
+                            inserts.push((text.char_indices().nth(s.0).map_or(text.len(), |c| c.0), decor::SWATCH, None));
                             hints.push((s.0, decor::SWATCH.len()));
                         }
                         let ghost = ai.as_ref().filter(|s| s.line == line && !s.first.is_empty());
-                        let from = lang_ref.hints.partition_point(|h| h.line < line);
-                        for hint in lang_ref.hints[from..].iter().take_while(|h| h.line == line && settings.inlay_hints && !crate::a11y::optimized() && ghost.is_none()) {
-                            let col = lsp::utf16_to_char(text.chars(), hint.col);
-                            inserts.push((text.char_indices().nth(col).map_or(text.len(), |c| c.0), hint.label.as_str()));
-                            hints.push((col, hint.label.chars().count()));
-                        }
                         if let Some(s) = ghost {
-                            inserts.push((text.char_indices().nth(s.col).map_or(text.len(), |c| c.0), s.first.as_str()));
+                            inserts.push((text.char_indices().nth(s.col).map_or(text.len(), |c| c.0), s.first.as_str(), Some(&ghost_format)));
                             hints.push((s.col, s.first.chars().count()));
+                        }
+                        let from = lang_ref.hints.partition_point(|h| h.line < line);
+                        for hint in lang_ref.hints[from..].iter().take_while(|h| h.line == line && settings.inlay_hints && !crate::a11y::optimized()) {
+                            let col = lsp::utf16_to_char(text.chars(), hint.col);
+                            inserts.push((text.char_indices().nth(col).map_or(text.len(), |c| c.0), hint.label.as_str(), None));
+                            hints.push((col, hint.label.chars().count()));
                         }
                         inserts.sort_by_key(|i| i.0);
                         hints.sort_by_key(|h| h.0);
@@ -3105,10 +3119,9 @@ impl Editors {
                             .map(|i| {
                                 let (start, end, last) = (cuts[i], cuts.get(i + 1).copied().unwrap_or(len), i + 1 == cuts.len());
                                 let span = byte(start)..byte(end);
-                                let within: Vec<(usize, &str)> = inserts.iter().filter(|x| x.0 >= span.start && (x.0 < span.end || last)).copied().collect();
+                                let within: Vec<(usize, &str, Option<&TextFormat>)> = inserts.iter().filter(|x| x.0 >= span.start && (x.0 < span.end || last)).copied().collect();
                                 let hints = hints.iter().filter(|h| h.0 >= start && (h.0 < end || last)).map(|h| (h.0 - start, h.1)).collect();
-                                let format = if ghost.is_some() { &ghost_format } else { &hint_format };
-                                let mut laid = style.apply(job(&text, span, hl.get(line), &font, theme.text, &over, &within, format));
+                                let mut laid = style.apply(job(&text, span, hl.get(line), &font, theme.text, &over, &within, &hint_format));
                                 if let Some(pads) = elastic.as_ref().and_then(|(a, pads)| pads.get(line.checked_sub(*a)?)).filter(|p| !p.is_empty()) {
                                     laid = elastic::apply(laid, pads);
                                 }
@@ -3333,6 +3346,25 @@ impl Editors {
                         {
                             pending.push(OpenWithLiveServerAt(file.clone()));
                             ui.close();
+                        }
+                        let word = tab.sels.first().filter(|_| spelling).and_then(|sel| spell::menu_entry(buf_ref, &doc.spell, sel));
+                        if let Some((cmd, label)) = word {
+                            if ui::menu_item(ui, &label).clicked() {
+                                pending.push(cmd);
+                                ui.close();
+                            }
+                            ui.separator();
+                        }
+                        let lines = diff_view::line_commands(shown.as_deref(), changes.as_ref(), buf_ref, &tab.sels);
+                        for cmd in &lines {
+                            let keys = command::shortcut_text(ui.ctx(), cmd).unwrap_or_default();
+                            if ui::menu_item_with(ui, cmd.label(), cmd.label(), true, &keys).clicked() {
+                                pending.push(cmd.clone());
+                                ui.close();
+                            }
+                        }
+                        if !lines.is_empty() {
+                            ui.separator();
                         }
                         for item in crate::menus::resolve("editor.context", &settings.menus) {
                             let cmd = match item {
@@ -3794,8 +3826,9 @@ impl Editors {
                         let x = text_x + row.x(piece, column);
                         let top = origin.y + (top_of(line) + piece) as f32 * line_h;
                         let around = settings.cursor_surrounding_lines as f32;
-                        let above = top - line_h * (stuck as f32 + 1.0 + around);
-                        let target = Rect::from_min_max(pos2(x - gutter_w - char_w * 3.0, above), pos2(x + char_w * 4.0, top + line_h * (2.0 + around)));
+                        let spare = if tab.anchor.0 != 0 && tab.anchor.0 != buf_ref.version { around } else { around + 1.0 };
+                        let above = top - line_h * (stuck as f32 + spare);
+                        let target = Rect::from_min_max(pos2(x - gutter_w - char_w * 3.0, above), pos2(x + char_w * 4.0, top + line_h * (1.0 + spare)));
                         ui.scroll_to_rect(target, None);
                     }
                     if let (Some(y), Some((_, size, key))) = (zone_y, zone)
@@ -5291,7 +5324,7 @@ fn b() {}
         lang.attached = true;
         lang.symbols = vec![symbol("a", 0), symbol("b", 1)];
         lang.lens = (0..2).map(|symbol| intel::Lens { symbol, refs: Some(vec![place.clone()]), impls: None, asked: true }).collect();
-        lang.hints = vec![lsp::Hint { line: 1, col: 2, label: ": T".into() }];
+        lang.hints = vec![lsp::Hint { line: 1, col: 2, pos: 0, label: ": T".into() }];
         lang.tokens.insert(1, vec![(3, 1, 2)]);
         frame(&ctx, &mut editors, vec![]);
 
@@ -5325,6 +5358,84 @@ fn xb() {}
         let escape = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         frame(&ctx, &mut editors, vec![escape]);
         assert!(editors.intel.peek.is_none());
+    }
+
+    #[test]
+    fn inlay_hints_stay_beside_their_code_while_typing_and_wait_for_the_caret_to_leave() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let mut editors = Editors::new();
+        editors.exec(&Command::NewFile, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![Event::Paste("let a = f(1);\nlet b = 2;".into())]);
+        let hint = |line, col, label: &str| lsp::Hint { line, col, pos: 0, label: label.into() };
+        let reply = |editors: &mut Editors, hints: Vec<lsp::Hint>| {
+            let typing = editors.typing_at(1);
+            let doc = editors.docs.get_mut(&1).unwrap();
+            doc.lang.take_hints(&doc.buf, hints, typing);
+        };
+        let shown = |editors: &Editors| editors.docs[&1].lang.hints.iter().map(|h| (h.line, h.col, h.label.clone())).collect::<Vec<_>>();
+        let at = |line, col, label: &str| (line, col, label.to_owned());
+        editors.docs.get_mut(&1).unwrap().buf.edited = None;
+        reply(&mut editors, vec![hint(0, 5, ": i32"), hint(0, 10, "x: "), hint(1, 5, ": i32")]);
+
+        editors.groups[0].tabs[0].sels = vec![Sel::caret(10)];
+        frame(&ctx, &mut editors, vec![Event::Text("9".into())]);
+        assert_eq!(shown(&editors), [at(0, 5, ": i32"), at(0, 10, "x: "), at(1, 5, ": i32")]);
+        editors.groups[0].tabs[0].sels = vec![Sel::caret(5)];
+        frame(&ctx, &mut editors, vec![Event::Text("b".into())]);
+        assert_eq!(shown(&editors), [at(0, 6, ": i32"), at(0, 11, "x: "), at(1, 5, ": i32")]);
+        frame(&ctx, &mut editors, vec![key(Key::Enter, Default::default())]);
+        assert_eq!(shown(&editors), [at(0, 6, ": i32"), at(1, 5, "x: "), at(2, 5, ": i32")]);
+
+        reply(&mut editors, vec![hint(2, 5, ": u8")]);
+        editors.exec(&Command::GoTo(3, 11), &settings, &ctx);
+        frame(&ctx, &mut editors, vec![Event::Text("0".into())]);
+        reply(&mut editors, vec![hint(0, 6, ": T"), hint(2, 3, "new")]);
+        assert_eq!(shown(&editors), [at(0, 6, ": T"), at(2, 5, ": u8")], "the line being typed keeps its hints");
+        assert_eq!(editors.docs[&1].lang.hints_held, Some(2));
+        editors.exec(&Command::GoTo(1, 1), &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        assert_eq!(editors.docs[&1].lang.hints_held, None);
+        reply(&mut editors, vec![hint(2, 3, "new")]);
+        assert_eq!(shown(&editors), [at(2, 3, "new")]);
+    }
+
+    #[test]
+    fn typing_and_late_lens_rows_leave_the_caret_line_where_it_is() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let mut editors = Editors::new();
+        editors.exec(&Command::NewFile, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![Event::Paste((0..200).map(|n| format!("line {n}\n")).collect())]);
+        editors.exec(&Command::GoTo(101, 1), &settings, &ctx);
+        let rest = |editors: &mut Editors| (0..40).for_each(|_| frame(&ctx, editors, vec![]));
+        rest(&mut editors);
+        let row_h = ctx.fonts_mut(|f| f.row_height(&FontId::monospace(settings.font_size)));
+        let line_h = (row_h * 1.25).round();
+        let offset = |editors: &Editors| editors.groups[0].tabs[0].anchor.3;
+        let last = |editors: &Editors| ((offset(editors) + 600.0 - TAB_H - 22.0) / line_h) as usize - 1;
+
+        for line in [last(&editors), (offset(&editors) / line_h).ceil() as usize + editors.groups[0].tabs[0].stuck] {
+            let before = offset(&editors);
+            let start = editors.docs[&1].buf.line_start(line);
+            editors.groups[0].tabs[0].sels = vec![Sel::caret(start)];
+            frame(&ctx, &mut editors, vec![Event::Text("x".into())]);
+            rest(&mut editors);
+            assert_eq!(offset(&editors), before, "typing in visible line {line} does not scroll");
+        }
+
+        let before = offset(&editors);
+        let caret = editors.docs[&1].buf.line_of(editors.groups[0].tabs[0].sels[0].head);
+        let lens = |line| (lsp::CodeLens { line, title: "Run".into(), command: String::new(), args: serde_json::Value::Null, raw: serde_json::Value::Null }, true);
+        let lang = &mut editors.docs.get_mut(&1).unwrap().lang;
+        (lang.attached, lang.code_lens) = (true, vec![lens(3), lens(caret), lens(caret + 1)]);
+        rest(&mut editors);
+        assert_eq!(offset(&editors), before + 2.0 * line_h);
+        editors.docs.get_mut(&1).unwrap().lang.code_lens.clear();
+        rest(&mut editors);
+        assert_eq!(offset(&editors), before);
     }
 
     #[test]

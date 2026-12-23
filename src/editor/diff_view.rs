@@ -12,7 +12,7 @@ use eframe::egui::{
     UiBuilder, pos2, vec2,
 };
 use ropey::Rope;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -350,7 +350,7 @@ enum Msg {
     Loaded(Load, String, Option<String>),
     Text(String, String),
     Base(u64, Result<Base, String>),
-    Applied(PathBuf, Result<&'static str, String>),
+    Applied(PathBuf, Result<&'static str, String>, bool),
 }
 
 enum Wait {
@@ -367,12 +367,51 @@ pub(super) struct Diffs {
     peek: Option<(u64, usize, usize)>,
     at: Option<usize>,
     refresh: bool,
+    commit: bool,
+}
+
+fn picks(hunks: &[Hunk], ranges: &[Range<usize>]) -> (HashSet<usize>, HashSet<usize>) {
+    let hit = |line: usize| ranges.iter().any(|x| x.contains(&line));
+    let (mut left, mut right) = (HashSet::new(), HashSet::new());
+    for h in hunks.iter().filter(|h| ranges.iter().any(|x| diff::touches(h, x))) {
+        let end = Hunk { left: 0..0, right: h.right.end..h.right.end };
+        let rest = ranges.iter().any(|x| diff::touches(&end, x));
+        right.extend(h.right.clone().filter(|r| hit(*r)));
+        left.extend(h.left.clone().filter(|l| match h.right.start + l - h.left.start {
+            r if r < h.right.end => hit(r),
+            _ => rest,
+        }));
+    }
+    (left, right)
+}
+
+fn staged(index: &str, right: &str, ranges: &[Range<usize>]) -> Option<String> {
+    let hunks = diff::lines(index, right);
+    let (gone, added) = picks(&hunks, ranges);
+    if gone.is_empty() && added.is_empty() {
+        return None;
+    }
+    Some(diff::splice(&diff::split(index), &diff::split(right), &hunks, |l| !gone.contains(&l), |r| added.contains(&r), true))
+}
+
+fn apply(top: &Path, patch: &str, reverse: bool) -> Result<String, String> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = format!("halo-{}-{}.patch", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let found = crate::git::exec(top, &["rev-parse", "--git-path", &name])?.trim().to_owned();
+    let file = if found.starts_with('/') || Path::new(&found).is_absolute() { crate::wsl::local(top, &found) } else { top.join(&found) };
+    std::fs::write(&file, patch).map_err(|e| format!("Could not write the patch: {e}"))?;
+    let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+    args.extend(reverse.then_some("-R"));
+    args.push(&found);
+    let done = crate::git::exec(top, &args);
+    let _ = std::fs::remove_file(&file);
+    done
 }
 
 impl Default for Diffs {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, bases: HashMap::new(), gutter: HashMap::new(), waiting: None, peek: None, at: None, refresh: false }
+        Self { tx, rx, bases: HashMap::new(), gutter: HashMap::new(), waiting: None, peek: None, at: None, refresh: false, commit: false }
     }
 }
 
@@ -426,24 +465,28 @@ impl Diffs {
         });
     }
 
-    fn apply(&self, top: PathBuf, rel: String, old: &str, new: &str, reverse: bool, ctx: &egui::Context) {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
+    fn unstage(&self, top: PathBuf, rel: String, old: &str, new: &str, ctx: &egui::Context) {
         let patch = diff::patch(&rel, old, new);
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let name = format!("halo-{}-{}.patch", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-            let result = crate::git::exec(&top, &["rev-parse", "--git-path", &name]).and_then(|found| {
-                let found = found.trim().to_owned();
-                let file = if found.starts_with('/') || Path::new(&found).is_absolute() { crate::wsl::local(&top, &found) } else { top.join(&found) };
-                std::fs::write(&file, &patch).map_err(|e| format!("Could not write the patch: {e}"))?;
-                let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
-                args.extend(reverse.then_some("-R"));
-                args.push(&found);
-                let done = crate::git::exec(&top, &args);
-                let _ = std::fs::remove_file(&file);
-                done.map(|_| if reverse { "Change unstaged." } else { "Change staged." })
+            let result = apply(&top, &patch, true).map(|_| "Change unstaged.");
+            let _ = tx.send(Msg::Applied(top.join(&rel), result, false));
+            ctx.request_repaint();
+        });
+    }
+
+    fn stage(&self, top: PathBuf, rel: String, right: String, ranges: Vec<Range<usize>>, commit: bool, ctx: &egui::Context) {
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let index = crate::git::exec(&top, &["show", &format!(":{rel}")]).map_err(|_| format!("{rel} has no staged version yet. Stage the whole file first."));
+            let result = index.and_then(|index| {
+                let crlf = index.contains("\r\n");
+                match staged(&index.replace("\r\n", "\n"), &right, &ranges) {
+                    Some(target) => apply(&top, &diff::patch(&rel, &index, &eol(&target, crlf)), false).map(|_| "Change staged."),
+                    None => Ok("This change is already staged."),
+                }
             });
-            let _ = tx.send(Msg::Applied(top.join(&rel), result));
+            let _ = tx.send(Msg::Applied(top.join(&rel), result, commit));
             ctx.request_repaint();
         });
     }
@@ -636,6 +679,22 @@ fn tip(cmd: &Command, ctx: &egui::Context) -> String {
     }
 }
 
+pub(super) fn line_commands(d: Option<&DiffTab>, changes: Option<&crate::git::LineChanges>, buf: &Document, sels: &[Sel]) -> Vec<Command> {
+    use Command::*;
+    let lines: Vec<Range<usize>> = sels.iter().map(|s| buf.line_of(s.start())..buf.line_of(s.end()) + 1).collect();
+    let working = || vec![StageSelectedRanges, CommitSelectedLines, RevertSelectedRanges];
+    match d {
+        Some(d) if !d.model.hunks.iter().any(|h| lines.iter().any(|r| diff::touches(h, r))) => vec![],
+        Some(d) => match d.spec.side() {
+            Side::Working => working(),
+            Side::Staged => vec![UnstageSelectedRanges],
+            Side::Fixed => vec![],
+        },
+        None if changes.is_some_and(|c| c.iter().any(|(at, _, staged)| !staged && lines.iter().any(|r| r.contains(at)))) => working(),
+        None => vec![],
+    }
+}
+
 impl Editors {
     pub fn compare(&mut self, title: &str, args: &[String], top: &Path, inline: bool, ctx: &egui::Context) -> bool {
         let Some(spec) = Spec::parse(args) else { return false };
@@ -669,8 +728,9 @@ impl Editors {
                     self.diffs.waiting = None;
                     self.banner = notice(error);
                 }
-                Msg::Applied(path, Ok(done)) => {
+                Msg::Applied(path, Ok(done), commit) => {
                     self.diffs.refresh = true;
+                    self.diffs.commit |= commit;
                     self.banner = notice(done.to_owned());
                     let key = crate::lsp::key(&path);
                     let tabs = self.groups.iter().flat_map(|g| &g.tabs).filter_map(|t| t.diff.as_deref());
@@ -680,9 +740,13 @@ impl Editors {
                         .collect();
                     loads.into_iter().for_each(|load| self.diffs.load(load, ctx));
                 }
-                Msg::Applied(_, Err(error)) => self.banner = Some((format!("Git could not apply the change: {error}"), None)),
+                Msg::Applied(_, Err(error), _) => self.banner = Some((format!("Git could not apply the change: {error}"), None)),
             }
         }
+    }
+
+    pub fn take_commit(&mut self) -> bool {
+        std::mem::take(&mut self.diffs.commit)
     }
 
     pub(super) fn take_git_refresh(&mut self) -> bool {
@@ -788,7 +852,7 @@ impl Editors {
             (0, _) => "No changes".to_owned(),
             (count, at) => format!("{} of {count}", at.map_or(0, |at| at + 1)),
         };
-        let selected = tab.sels.iter().any(|s| !s.is_empty());
+        let selected = tab.sels.iter().any(|s| !s.is_empty()) || diff::hunk_at(hunks, line).is_some();
         let fold_icon = if d.collapse { icons::ARROWS_OUT_LINE_VERTICAL } else { icons::ARROWS_IN_LINE_VERTICAL };
         let actions = [
             (if d.inline { icons::COLUMNS } else { icons::ROWS }, Command::ToggleInlineDiff, false),
@@ -1172,7 +1236,7 @@ impl Editors {
             ToggleIgnoreTrimWhitespace => self.config.diff_ignore_trim_whitespace ^= true,
             _ => {}
         }
-        let ranged = matches!(cmd, StageSelectedRanges | RevertSelectedRanges | UnstageSelectedRanges);
+        let ranged = matches!(cmd, StageSelectedRanges | CommitSelectedLines | RevertSelectedRanges | UnstageSelectedRanges);
         if !ranged && !matches!(cmd, NextChange | PrevChange | ShowNextChange | ShowPrevChange | ToggleUnchangedRegions | StageHunk | RevertHunk | UnstageHunk) {
             return matches!(cmd, ToggleInlineDiff | ToggleIgnoreTrimWhitespace);
         }
@@ -1249,32 +1313,23 @@ impl Editors {
             self.banner = notice(if whole { "There is no change at the cursor." } else { "The selection has no changes." }.to_owned());
             return;
         }
-        let picked = |r: usize| whole || ranges.iter().any(|x| x.contains(&r));
-        let pick_right = |r: usize| chosen.iter().any(|i| hunks[*i].right.contains(&r)) && picked(r);
-        let pick_left = |l: usize| {
-            chosen.iter().map(|i| &hunks[*i]).filter(|h| h.left.contains(&l)).any(|h| match l - h.left.start {
-                _ if whole => true,
-                k if k < h.right.len() => picked(h.right.start + k),
-                _ => ranges.iter().any(|x| diff::touches(&Hunk { left: 0..0, right: h.right.end..h.right.end }, x)),
-            })
-        };
+        let ranges = if whole { vec![hunks[chosen[0]].right.clone()] } else { ranges };
+        let (gone, added) = picks(&hunks, &ranges);
         let right = buf.rope.to_string();
         let (a, b) = (diff::split(&left), diff::split(&right));
         match (cmd, side) {
             (_, Side::Fixed) => self.banner = notice("Both sides of this comparison are fixed.".to_owned()),
             (RevertHunk | RevertSelectedRanges, Side::Working) => {
-                let edit = |h: &Hunk| (buf.line_start(h.right.start), buf.line_start(h.right.end), diff::hunk_text(&a, &b, h, pick_left, |r| !pick_right(r)));
+                let edit = |h: &Hunk| (buf.line_start(h.right.start), buf.line_start(h.right.end), diff::hunk_text(&a, &b, h, |l| gone.contains(&l), |r| !added.contains(&r)));
                 let edits = chosen.iter().map(|i| edit(&hunks[*i])).collect();
                 buf.apply(&mut tab.sels, edits, Kind::Other, After::Map);
                 tab.reveal = tab.sels.first().map(|s| s.head);
             }
-            (StageHunk | StageSelectedRanges, Side::Working) => {
-                let target = diff::splice(&a, &b, &hunks, |l| !pick_left(l), pick_right, true);
-                self.diffs.apply(top, rel, &eol(&left, crlf), &eol(&target, crlf), false, ctx);
-            }
+            (StageHunk | StageSelectedRanges | CommitSelectedLines, Side::Working) => self.diffs.stage(top, rel, right, ranges, *cmd == CommitSelectedLines, ctx),
+            (CommitSelectedLines, Side::Staged) => self.diffs.commit = true,
             (UnstageHunk | UnstageSelectedRanges, Side::Staged) => {
-                let target = diff::splice(&a, &b, &hunks, pick_left, |r| !pick_right(r), false);
-                self.diffs.apply(top, rel, &eol(&target, crlf), &eol(&right, crlf), true, ctx);
+                let target = diff::splice(&a, &b, &hunks, |l| gone.contains(&l), |r| !added.contains(&r), false);
+                self.diffs.unstage(top, rel, &eol(&target, crlf), &eol(&right, crlf), ctx);
             }
             (UnstageHunk | UnstageSelectedRanges, _) => self.banner = notice("Open the staged changes of this file to unstage.".to_owned()),
             (RevertHunk | RevertSelectedRanges, _) => self.banner = notice("Unstage the change first, then revert it in the working tree.".to_owned()),
@@ -1643,6 +1698,36 @@ mod tests {
         assert_eq!(rows("a\nb\nc\n", "a\nc\n"), (vec![(1, 1)], vec![Some(0), Some(2)]));
         assert_eq!(rows("x\na\nb\n", "a\nb\ny\nz\n"), (vec![(0, 1)], vec![Some(1), Some(2), None, None]));
         assert_eq!(rows("a\nb\nc\n", "a\nb\n"), (vec![(2, 1)], vec![Some(0), Some(1)]));
+    }
+
+    #[test]
+    fn single_lines_of_one_change_stage_one_by_one_from_the_editor() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let dir = repo("lines", "a\nb\nc\nd\n");
+        std::fs::write(dir.join("a.txt"), "a\nB\nC\nnew\nd\n").unwrap();
+        let mut editors = Editors::new();
+        editors.open(&dir.join("a.txt"));
+        editors.finish_loads();
+        let index = || crate::git::exec(&dir, &["show", ":a.txt"]).unwrap();
+        let run = |editors: &mut Editors, line: usize, cmd: Command, want: &str| {
+            editors.exec(&Command::GoTo(line, 1), &settings, &ctx);
+            editors.exec(&cmd, &settings, &ctx);
+            settle(&ctx, editors, want, |_| index() == want);
+        };
+        run(&mut editors, 4, Command::StageSelectedRanges, "a\nb\nc\nnew\nd\n");
+        assert!(!editors.take_commit());
+        run(&mut editors, 2, Command::StageSelectedRanges, "a\nB\nc\nnew\nd\n");
+        run(&mut editors, 3, Command::CommitSelectedLines, "a\nB\nC\nnew\nd\n");
+        settle(&ctx, &mut editors, "the commit box", |e| e.diffs.commit);
+        assert!(editors.take_commit() && !editors.take_commit());
+
+        let (tab, buf) = active(&editors);
+        let changes: crate::git::LineChanges = Arc::new(vec![(1, crate::git::LineChange::Modified, true), (2, crate::git::LineChange::Modified, false)]);
+        assert_eq!(line_commands(None, Some(&changes), buf, &tab.sels), [Command::StageSelectedRanges, Command::CommitSelectedLines, Command::RevertSelectedRanges]);
+        assert!(line_commands(None, Some(&changes), buf, &[Sel::caret(2)]).is_empty(), "a staged line is not offered again");
+        assert!(line_commands(None, None, buf, &tab.sels).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

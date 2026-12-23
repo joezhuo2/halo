@@ -686,6 +686,10 @@ impl Halo {
             } else {
                 self.editors.ai_open = ai;
                 self.editors.ui(ui, &self.theme, plain.as_ref().unwrap_or(&self.settings), &self.git, &mut self.cmds);
+                if self.editors.take_commit() {
+                    self.reveal(View::SourceControl);
+                    ui.memory_mut(|m| m.request_focus(Id::new("scm_message")));
+                }
             }
             self.drop_files(ui, rect);
         });

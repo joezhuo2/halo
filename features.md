@@ -160,7 +160,7 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   under 900 px wide), and Toggle Ignore Trim Whitespace hides changes that
   are only leading or trailing spaces. `Alt+F5` and `Shift+Alt+F5` step
   through changes. Stage, unstage or revert a single hunk or the selected
-  lines. Click a change mark in the gutter to peek at the change. `F7` and
+  lines (also in the right-click menu of the editor). Click a change mark in the gutter to peek at the change. `F7` and
   `Shift+F7` open the **accessible diff viewer**, which lists one change at
   a time, line by line, for screen readers. Unchanged runs longer than a few
   lines are collapsed; click the caret in the gutter to show one, or use
@@ -195,8 +195,9 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   tokens, tokens with digits, URLs, e-mail addresses, paths and escapes such
   as `\n` are skipped. Hover a word for suggestions, or press `Ctrl+.`
   (Quick Fix, also in the editor context menu) to replace it, at every
-  cursor on the same word, or add it to the user dictionary. The
-  commands Toggle Spell Checking, Add Word to Dictionary and Open User
+  cursor on the same word, or add it to the user dictionary. Right-click a
+  word to add it, or to remove a word you added. The commands Toggle Spell
+  Checking, Add Word to Dictionary, Remove Word from Dictionary and Open User
   Dictionary are in the palette. The user dictionary is
   `dictionary.txt` next to `settings.json`, one word per line, and is read
   again when saved in Halo. The word list is the `en_US` Hunspell dictionary
@@ -409,7 +410,10 @@ Each of these can be switched off under **Settings > Text Editor**.
 
 - Stage, unstage and discard changes, write a message and commit with
   `Ctrl+Enter`. Amend, or undo the last commit. Shift-click selects a range
-  of files and Ctrl-click adds one, so they stage or discard together. A
+  of files and Ctrl-click adds one, so they stage or discard together. To
+  commit single lines, right-click a changed line or a selection and choose
+  Commit Selected Lines: it stages them and opens the message box. Lines that
+  were staged before are part of the commit too. A
   click on a changed file opens its diff in the preview tab.
 - Change marks in the gutter update as you type. Changes made outside Halo
   show up by themselves within about a second or two; a minimized window does

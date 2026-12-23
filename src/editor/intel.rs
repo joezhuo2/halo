@@ -38,7 +38,10 @@ pub(super) struct Lang {
     pub lens: Vec<Lens>,
     pub tokens: HashMap<usize, Vec<(usize, usize, u8)>>,
     pub hints: Vec<Hint>,
+    pub hints_at: u64,
+    pub hints_held: Option<usize>,
     pub hinted: (u64, usize, usize),
+    pub recolored: Option<usize>,
     pub colors: Option<Vec<lsp::ColorInfo>>,
     pub visible: (usize, usize),
     pub marked: Option<(u64, usize)>,
@@ -52,9 +55,43 @@ pub(super) struct Lang {
 }
 
 impl Lang {
+    pub fn moved_hints(&self, buf: &Document) -> Option<Vec<Hint>> {
+        if self.hints_at == buf.version {
+            return Some(self.hints.clone());
+        }
+        buf.mapped(self.hints_at, 0)?;
+        let moved = |hint: &Hint| {
+            let names = hint.label.trim_end().ends_with([':', '=']);
+            let pos = buf.mapped_unless(self.hints_at, hint.pos, |text| names || text.contains('\n'))?;
+            let (line, col) = to_lsp(buf, pos);
+            Some(Hint { line, col, pos, label: hint.label.clone() })
+        };
+        let mut hints: Vec<Hint> = self.hints.iter().filter_map(moved).collect();
+        hints.sort_by_key(|h| h.pos);
+        Some(hints)
+    }
+
+    pub fn take_hints(&mut self, buf: &Document, mut found: Vec<Hint>, typing: Option<(usize, usize)>) {
+        for hint in &mut found {
+            hint.pos = from_lsp(buf, (hint.line, hint.col));
+        }
+        self.hints_held = None;
+        if let Some((line, caret)) = typing {
+            let behind = |h: &Hint| h.line == line && h.pos < caret;
+            let (fresh, mut rest): (Vec<Hint>, Vec<Hint>) = found.into_iter().partition(behind);
+            let old: Vec<Hint> = self.moved_hints(buf).unwrap_or_default().into_iter().filter(behind).collect();
+            self.hints_held = (old != fresh).then_some(line);
+            rest.extend(old);
+            rest.sort_by_key(|h| h.pos);
+            found = rest;
+        }
+        (self.hints, self.hints_at) = (found, buf.version);
+    }
+
     pub fn edited(&mut self, line: usize, now: usize) -> isize {
         let delta = now as isize - self.lines as isize;
         self.lines = now;
+        self.recolored = Some(line);
         for symbol in &mut self.symbols {
             symbol.line = lsp::shift(symbol.line, line, delta).unwrap_or(line);
             symbol.end_line = lsp::shift(symbol.end_line, line, delta).unwrap_or(line).max(symbol.line);
@@ -719,6 +756,10 @@ impl Editors {
         let visible: Vec<(u64, Option<usize>)> =
             self.groups.iter().enumerate().filter_map(|(g, group)| group.tabs.get(group.active).map(|tab| (tab.doc, caret(g, tab)))).collect();
         for (id, head) in visible {
+            let typing = self.typing_at(id).map(|at| at.0);
+            if let Some(lang) = self.docs.get_mut(&id).map(|d| &mut d.lang).filter(|lang| lang.hints_held.is_some() && lang.hints_held != typing) {
+                (lang.hints_held, lang.hinted) = (None, (0, 0, 0));
+            }
             self.refresh(id, head, settings, now, ctx);
         }
         let outside = |rects: &[Rect]| !ctx.pointer_interact_pos().is_some_and(|pos| rects.iter().any(|r| r.contains(pos)));
@@ -727,6 +768,15 @@ impl Editors {
             self.intel.actions = None;
             self.intel.signature = None;
         }
+    }
+
+    pub(super) fn typing_at(&self, id: u64) -> Option<(usize, usize)> {
+        let (g, t) = self.active_tab()?;
+        let tab = &self.groups[g].tabs[t];
+        let buf = &self.docs.get(&id).filter(|_| tab.doc == id)?.buf;
+        let head = tab.sels.first()?.head;
+        let line = buf.line_of(head);
+        buf.edited.is_some_and(|e| buf.line_of(e.1.min(buf.len())) == line).then_some((line, head))
     }
 
     fn refresh(&mut self, id: u64, head: Option<usize>, settings: &Settings, now: f64, ctx: &egui::Context) {
@@ -743,7 +793,7 @@ impl Editors {
         let mark = head.filter(|head| on_word(buf, *head)).map(|head| (version, head));
         let bulb = head.filter(|_| settings.lightbulb).map(|head| (version, buf.line_of(head)));
         if now - self.last_input <= 0.3 || now < lang.retry {
-            if lang.requested != version || now < lang.retry || lang.marked != mark || lang.bulb_at != bulb {
+            if lang.requested != version || now < lang.retry || lang.marked != mark || lang.bulb_at != bulb || lang.hinted.0 == 0 {
                 ctx.request_repaint_after(Duration::from_millis(350));
             }
             return;
@@ -886,17 +936,18 @@ impl Editors {
                 }
             }
             Want::Hints { doc, version } => {
+                let typing = self.typing_at(doc);
                 let Some(d) = self.docs.get_mut(&doc) else { return };
                 if failed {
                     d.lang.hinted = (0, 0, 0);
                     d.lang.retry = now + 1.0;
                 } else if d.buf.version == version {
-                    d.lang.hints = lsp::hints(&value);
+                    d.lang.take_hints(&d.buf, lsp::hints(&value), typing);
                 }
             }
             Want::Colors { doc, version } => {
                 if let Some(d) = self.docs.get_mut(&doc).filter(|d| !failed && d.buf.version == version) {
-                    d.lang.colors = Some(lsp::colors(&value));
+                    (d.lang.colors, d.lang.recolored) = (Some(lsp::colors(&value)), None);
                 }
             }
             Want::Present { doc, version } => self.presented(doc, version, &value),
@@ -1702,6 +1753,10 @@ impl Editors {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn track_hover(&mut self, over: Option<(usize, usize)>, spell: Option<(usize, usize)>, g: usize, id: u64, buf: &Document, lang: &mut Lang, now: f64, ctx: &egui::Context) {
+        if egui::Popup::is_any_open(ctx) {
+            self.intel.hover = None;
+            return;
+        }
         let on_popup = self.intel.hover_rect.is_some_and(|r| ctx.pointer_latest_pos().is_some_and(|p| r.expand(4.0).contains(p)));
         if !on_popup && ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::MouseWheel { .. }))) {
             self.intel.hover = None;
@@ -2103,7 +2158,7 @@ mod tests {
         assert!((0..9).all(|col| undisplay(&hints, display(&hints, col)) == col));
 
         let symbol = |line, end_line| Symbol { name: "s".into(), kind: 12, line, col: 0, end_line, depth: 0, container: String::new(), path: None };
-        let hint = |line| Hint { line, col: 1, label: ": u8".into() };
+        let hint = |line| Hint { line, col: 1, pos: 0, label: ": u8".into() };
         let mut lang = Lang { lines: 10, symbols: vec![symbol(1, 2), symbol(6, 8)], hints: vec![hint(1), hint(4), hint(6)], ..Default::default() };
         lang.tokens.extend([(1, vec![(0, 2, 1)]), (4, vec![(0, 2, 1)]), (7, vec![(0, 2, 2)])]);
         assert_eq!(lang.edited(4, 12), 2);

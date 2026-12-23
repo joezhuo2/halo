@@ -45,13 +45,14 @@ pub(super) fn prose(path: Option<&Path>) -> bool {
 }
 
 pub(super) fn swatches(text: &str, line: usize, lang: &Lang, builtin: Option<bool>) -> Vec<Swatch> {
-    if let Some(colors) = &lang.colors {
+    let edited = lang.colors.is_some() && lang.recolored == Some(line);
+    if let Some(colors) = lang.colors.as_ref().filter(|_| !edited) {
         let col = |units| lsp::utf16_to_char(text.chars(), units);
         let from = colors.partition_point(|c| c.start.0 < line);
         let end = |c: &lsp::ColorInfo| if c.end.0 == line { col(c.end.1) } else { text.chars().count() };
         return colors[from..].iter().take_while(|c| c.start.0 == line).map(|c| (col(c.start.1), end(c), c.rgba)).filter(|s| s.0 < s.1).collect();
     }
-    let Some(markdown) = builtin else { return vec![] };
+    let Some(markdown) = builtin.or(edited.then_some(false)) else { return vec![] };
     scan(text, markdown).into_iter().map(|(a, b, c)| (text[..a].chars().count(), text[..b].chars().count(), c)).collect()
 }
 

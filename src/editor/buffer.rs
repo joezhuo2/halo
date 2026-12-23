@@ -335,7 +335,7 @@ pub fn is_word(c: char) -> bool {
     is_word_in(c, SEPARATORS.each_ref().map(|s| s.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
-fn map_pos(edits: &EditList, pos: usize) -> usize {
+fn map_pos(edits: &[(usize, usize, String)], pos: usize) -> usize {
     let mut delta = 0isize;
     for (start, end, text) in edits {
         let inserted = text.chars().count();
@@ -725,6 +725,7 @@ impl Document {
         let from = self.version;
         self.record(changes, before, sels.clone(), kind);
         self.edited = sels.first().map(|s| (self.version, s.head));
+        self.moves.retain(|m| m.0 != from);
         if self.moves.len() >= 8 {
             self.moves.remove(0);
         }
@@ -732,13 +733,19 @@ impl Document {
         true
     }
 
-    pub fn mapped(&self, mut version: u64, mut pos: usize) -> Option<usize> {
+    pub fn mapped(&self, version: u64, pos: usize) -> Option<usize> {
+        self.mapped_unless(version, pos, |_| false)
+    }
+
+    pub fn mapped_unless(&self, mut version: u64, mut pos: usize, stays: impl Fn(&str) -> bool) -> Option<usize> {
         for (from, to, edits) in &self.moves {
             if *from == version {
                 if edits.iter().any(|e| e.0 < pos && pos < e.1) {
                     return None;
                 }
-                (pos, version) = (map_pos(edits, pos), *to);
+                let stay = edits.iter().any(|e| (e.0, e.1) == (pos, pos) && stays(&e.2));
+                let before = if stay { edits.partition_point(|e| e.0 < pos) } else { edits.len() };
+                (pos, version) = (map_pos(&edits[..before], pos), *to);
             }
         }
         (version == self.version).then_some(pos)

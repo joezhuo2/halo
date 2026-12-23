@@ -230,6 +230,7 @@ pub enum Command {
     ToggleElasticTabstops,
     ToggleSpellCheck,
     AddWordToDictionary,
+    RemoveWordFromDictionary,
     NotebookRunCell,
     NotebookRunCellAndSelectNext,
     NotebookRunAll,
@@ -383,6 +384,7 @@ pub enum Command {
     RevertHunk,
     UnstageHunk,
     StageSelectedRanges,
+    CommitSelectedLines,
     RevertSelectedRanges,
     UnstageSelectedRanges,
     MergeOpen,
@@ -972,7 +974,7 @@ pub fn all() -> Vec<Command> {
         FoldRecursively, UnfoldRecursively, FoldAllBlockComments, FoldLevel(1), FoldLevel(2), FoldLevel(3), FoldLevel(4), FoldLevel(5),
         FoldLevel(6), FoldLevel(7), PasteFromHistory, ToggleMacroRecording, PlayMacro,
         MarkStyle(Mark::One), MarkStyle(Mark::Two), MarkStyle(Mark::Three), MarkStyle(Mark::Four), MarkStyle(Mark::Five),
-        UnmarkStyle(Mark::One), UnmarkStyle(Mark::Two), UnmarkStyle(Mark::Three), UnmarkStyle(Mark::Four), UnmarkStyle(Mark::Five), UnmarkAtCursor, UnmarkAll, AddWordToDictionary,
+        UnmarkStyle(Mark::One), UnmarkStyle(Mark::Two), UnmarkStyle(Mark::Three), UnmarkStyle(Mark::Four), UnmarkStyle(Mark::Five), UnmarkAtCursor, UnmarkAll, AddWordToDictionary, RemoveWordFromDictionary,
         SortLinesAscending, SortLinesDescending, RemoveDuplicateLines, ReverseLines, TransformToUppercase, TransformToLowercase,
         TransformToTitlecase, TransformToSnakecase, TransformToCamelcase, TransformToKebabcase,
         RenameSymbol, QuickFix, OrganizeImports, FixAll, FormatDocument, FormatSelection, InlineChat, DeleteWordPartLeft, DeleteWordPartRight,
@@ -1011,7 +1013,7 @@ pub fn all() -> Vec<Command> {
         CopyLastCommandOutput, RenameTerminal, ChangeTerminalColor, NewTerminalInEditor, MoveTerminalToEditor, MoveTerminalToPanel, ClearRestoredHistory, OpenInTerminal(None), QuickOpenTerminal,
         GitSync, ToggleInlineBlame, ShowLineHistory, OpenLineChanges, OpenLineCommitOnRemote, OpenAllChanges, OpenRemoteRepository,
         CopyPermalink(None), CopyFileLink(None), OpenFileOnGitHub(None), ShowChecks,
-        StageHunk, RevertHunk, UnstageHunk, StageSelectedRanges, RevertSelectedRanges, UnstageSelectedRanges,
+        StageHunk, RevertHunk, UnstageHunk, StageSelectedRanges, CommitSelectedLines, RevertSelectedRanges, UnstageSelectedRanges,
         MergeOpen, MergeAcceptIncoming, MergeAcceptCurrent, MergeAcceptBoth, MergeAcceptAllIncoming, MergeAcceptAllCurrent,
         MergeNextConflict, MergePrevConflict, MergeToggleBase, MergeComplete, PickPullRequestReview, AddReviewComment,
     ];
@@ -1262,7 +1264,7 @@ impl Command {
             | Unfold | FoldAll | UnfoldAll | FoldLevel(_) | FoldRecursively | UnfoldRecursively | FoldAllBlockComments
             | PasteFromHistory | PasteText(_) | ToggleMacroRecording | PlayMacro
             | RenameSymbol | QuickFix | OrganizeImports | FixAll | FormatDocument | FormatSelection
-            | MarkStyle(_) | UnmarkStyle(_) | UnmarkAll | UnmarkAtCursor | AddWordToDictionary | InlineChat
+            | MarkStyle(_) | UnmarkStyle(_) | UnmarkAll | UnmarkAtCursor | AddWordToDictionary | RemoveWordFromDictionary | InlineChat
             | SortLinesAscending | SortLinesDescending | RemoveDuplicateLines | ReverseLines | TransformToUppercase | TransformToLowercase
             | TransformToTitlecase | TransformToSnakecase | TransformToCamelcase | TransformToKebabcase | DeleteWordPartLeft | DeleteWordPartRight
             | MarkdownToggleBold | MarkdownToggleItalic | MarkdownToggleStrikethrough | MarkdownToggleCodeSpan | MarkdownFormatTable | MarkdownCreateToc | MarkdownUpdateToc => "Edit",
@@ -1310,7 +1312,7 @@ impl Command {
             | CompareFolders | CompareFoldersAgain | NewScratch | NewScratchAs(_) | OpenScratch => "File",
             OpenDiff(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | SetLanguage(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
             | CopyPermalink(_) | CopyFileLink(_) | OpenFileOnGitHub(_) | ShowChecks | CheckItem(_) | CheckRun(..)
-            | UnstageHunk | StageSelectedRanges | RevertSelectedRanges | UnstageSelectedRanges | MergeOpen | OpenMerge(_)
+            | UnstageHunk | StageSelectedRanges | CommitSelectedLines | RevertSelectedRanges | UnstageSelectedRanges | MergeOpen | OpenMerge(_)
             | MergeAcceptIncoming | MergeAcceptCurrent | MergeAcceptBoth | MergeAcceptAllIncoming | MergeAcceptAllCurrent
             | MergeNextConflict | MergePrevConflict | MergeToggleBase | MergeComplete | ReviewPullRequest(_) | PickPullRequestReview
             | AddReviewComment => "Source Control",
@@ -1549,6 +1551,7 @@ impl Command {
             ToggleElasticTabstops => "Toggle Elastic Tabstops",
             ToggleSpellCheck => "Toggle Spell Checking",
             AddWordToDictionary => "Add Word to Dictionary",
+            RemoveWordFromDictionary => "Remove Word from Dictionary",
             NotebookRunCell => "Notebook: Run Cell",
             NotebookRunCellAndSelectNext => "Notebook: Run Cell and Select Next",
             NotebookRunAll => "Notebook: Run All Cells",
@@ -1692,9 +1695,10 @@ impl Command {
             StageHunk => "Stage Hunk",
             RevertHunk => "Revert Hunk",
             UnstageHunk => "Unstage Hunk",
-            StageSelectedRanges => "Stage Selected Ranges",
-            RevertSelectedRanges => "Revert Selected Ranges",
-            UnstageSelectedRanges => "Unstage Selected Ranges",
+            StageSelectedRanges => "Stage Selected Lines",
+            RevertSelectedRanges => "Revert Selected Lines",
+            UnstageSelectedRanges => "Unstage Selected Lines",
+            CommitSelectedLines => "Commit Selected Lines...",
             MergeOpen | OpenMerge(_) => "Merge Editor: Open",
             MergeAcceptIncoming => "Merge Editor: Accept Incoming",
             MergeAcceptCurrent => "Merge Editor: Accept Current",
