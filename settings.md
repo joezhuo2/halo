@@ -96,6 +96,7 @@ when you upgrade to 0.1.18 start out trusted.
 | Key bindings | `%APPDATA%\halo\keybindings.json` | `~/.config/halo/` | `~/Library/Application Support/halo/` |
 | Open folder, files and panels | `%APPDATA%\halo\session.json` | `~/.config/halo/` | `~/Library/Application Support/halo/` |
 | User dictionary | `%APPDATA%\halo\dictionary.txt` | `~/.config/halo/` | `~/Library/Application Support/halo/` |
+| Names you accept from the suggestion list, with counts | `%APPDATA%\halo\suggestions.json` | `~/.config/halo/` | `~/Library/Application Support/halo/` |
 | Extra grammars | `%APPDATA%\halo\grammars\` | `~/.config/halo/grammars/` | `~/Library/Application Support/halo/grammars/` |
 
 Everything on the Settings page is stored in `settings.json`, and the button

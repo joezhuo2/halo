@@ -21,6 +21,7 @@ mod image_view;
 mod intel;
 mod jump;
 mod layout;
+mod learned;
 mod prefs;
 pub(crate) use prefs::{caret_alpha, caret_wait};
 mod load;
