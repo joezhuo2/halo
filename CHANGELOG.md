@@ -6,6 +6,16 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Accepting a suggestion no longer doubles a closing `>`, quote or bracket
+  that already follows the caret, such as `#include <stdexcept>>`, and a
+  function accepted in front of `(` no longer adds a second pair (#101).
+- C, C++ and CUDA: constants and functions just added to a header show up in
+  the suggestions of the files that include it. Saving a header now tells
+  every running `clangd`, and an open list is refreshed when the server has
+  read the file again (#101).
+
 ## [0.2.23] - 2026-12-23
 
 ### Fixed

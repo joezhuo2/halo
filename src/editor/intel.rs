@@ -284,11 +284,35 @@ fn local_items(buf: &Document, words: bool) -> Vec<Completion> {
     items
 }
 
+fn asked_at(buf: &Document, head: usize) -> (usize, usize) {
+    let (line, col) = to_lsp(buf, head);
+    (col, buf.line_end(line).saturating_sub(head))
+}
+
+fn replaced_to(buf: &Document, head: usize, item: &Completion, asked: (usize, usize)) -> usize {
+    let (line, col) = to_lsp(buf, head);
+    let Some((_, end)) = item.range.filter(|r| r.1.0 == line && r.1.1 > asked.0 && asked_at(buf, head).1 == asked.1) else { return head };
+    from_lsp(buf, (line, col + end.1 - asked.0))
+}
+
+fn doubles_closer(text: &str, next: Option<char>) -> bool {
+    let Some(last) = text.chars().next_back().filter(|c| Some(*c) == next) else { return false };
+    let count = |wanted: char| text.chars().filter(|c| *c == wanted).count();
+    match last {
+        ')' => count(')') > count('('),
+        ']' => count(']') > count('['),
+        '}' => count('}') > count('{'),
+        '>' => count('>') > count('<'),
+        '"' | '\'' | '`' => count(last) % 2 == 1,
+        _ => false,
+    }
+}
+
 fn md_suggest(suggest: &mut Option<Suggest>, root: Option<&Path>, id: u64, buf: &Document, head: usize, typed: Option<char>) -> bool {
     let Some((start, target)) = super::md_links::target(buf, head) else { return false };
     if typed.is_none_or(|c| matches!(c, '(' | '/' | '#')) {
         let items = super::md_links::complete(buf, root, &target);
-        *suggest = (!items.is_empty()).then(|| Suggest { doc: id, start, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: true, reveal: true });
+        *suggest = (!items.is_empty()).then(|| Suggest { doc: id, start, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: true, reveal: true, asked: (0, 0) });
     } else if !suggest.as_ref().is_some_and(|p| p.doc == id && p.start == start) {
         *suggest = None;
     }
@@ -308,7 +332,7 @@ fn path_suggest(suggest: &mut Option<Suggest>, config: &Settings, root: Option<&
     if typed.is_none() || !suggest.as_ref().is_some_and(|p| p.doc == id && p.start == at) {
         let dir = path_complete::resolve(&found.dir, buf.path.as_deref().and_then(Path::parent), root, config.path_completion_absolute);
         let items = dir.map(|dir| path_complete::items(&dir, &found, root, &config.files_exclude)).unwrap_or_default();
-        *suggest = (!items.is_empty()).then(|| Suggest { doc: id, start: at, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: true, reveal: true });
+        *suggest = (!items.is_empty()).then(|| Suggest { doc: id, start: at, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: true, reveal: true, asked: (0, 0) });
     }
     path_popup(suggest, id)
 }
@@ -399,7 +423,7 @@ fn hierarchy_title(call: bool, outgoing: bool) -> &'static str {
 }
 
 pub(super) enum Want {
-    Completion { doc: u64, start: usize, dot: bool, version: u64 },
+    Completion { doc: u64, start: usize, dot: bool, version: u64, asked: (usize, usize) },
     Signature { doc: u64 },
     Hover { doc: u64, word: (usize, usize) },
     Locations { doc: u64, pos: usize, title: &'static str, peek: bool },
@@ -469,6 +493,7 @@ struct Suggest {
     incomplete: bool,
     dot: bool,
     reveal: bool,
+    asked: (usize, usize),
 }
 
 pub(super) struct Hover {
@@ -554,6 +579,7 @@ pub(super) struct Intel {
     pub wants: Vec<(u64, Want)>,
     epoch: u64,
     suggest: Option<Suggest>,
+    typing: Option<(u64, usize, bool)>,
     signature: Option<(u64, Signature)>,
     pub hover: Option<Hover>,
     hover_rect: Option<Rect>,
@@ -582,6 +608,7 @@ impl Intel {
 
     pub fn dismiss(&mut self) {
         self.suggest = None;
+        self.typing = None;
         self.signature = None;
         self.actions = None;
         self.hover = None;
@@ -645,6 +672,8 @@ impl Editors {
         for doc in self.docs.values_mut() {
             sync(&mut self.lsp, &doc.buf, &mut doc.lang, ctx);
         }
+        let checked = std::mem::take(&mut self.lsp.checked);
+        self.ask_checked(&checked, now);
         for edit in std::mem::take(&mut self.lsp.edits) {
             self.apply_workspace_edit(lsp::workspace_edit(&edit));
         }
@@ -904,7 +933,10 @@ impl Editors {
                     lens.refs = Some(lsp::locations(&value));
                 }
             }
-            Want::Completion { doc, start, dot, version } => {
+            Want::Completion { doc, start, dot, version, asked } => {
+                if self.intel.suggest.as_ref().is_some_and(|p| p.doc == doc && p.start == start && p.selected > 0) {
+                    return;
+                }
                 let (mut items, incomplete) = lsp::completions(&value);
                 if incomplete && self.docs.get(&doc).is_some_and(|d| d.buf.version != version) && self.ask_again(doc, start, dot) {
                     return;
@@ -918,7 +950,7 @@ impl Editors {
                 }
                 let single = self.active_tab().map(|(g, t)| &self.groups[g].tabs[t]).is_some_and(|tab| tab.doc == doc && tab.sels.len() == 1 && tab.snippet.is_none());
                 if single && !items.is_empty() && !(paths && path_popup(&self.intel.suggest, doc)) {
-                    self.intel.suggest = Some(Suggest { doc, start, items, shown: vec![], selected: 0, prefix: None, incomplete, dot, reveal: true });
+                    self.intel.suggest = Some(Suggest { doc, start, items, shown: vec![], selected: 0, prefix: None, incomplete, dot, reveal: true, asked });
                 }
             }
             Want::Signature { doc } => self.intel.signature = lsp::signature(&value).map(|found| (doc, found)),
@@ -1434,7 +1466,7 @@ impl Editors {
             TriggerSuggest => {
                 let mut params = here;
                 params["context"] = json!({"triggerKind": 1});
-                ("textDocument/completion", params, Want::Completion { doc: id, start: buf.word_at(head).0.min(head), dot: true, version: buf.version })
+                ("textDocument/completion", params, Want::Completion { doc: id, start: buf.word_at(head).0.min(head), dot: true, version: buf.version, asked: asked_at(buf, head) })
             }
             TriggerParameterHints => ("textDocument/signatureHelp", here, Want::Signature { doc: id }),
             ShowHover => {
@@ -1506,13 +1538,16 @@ impl Editors {
                 let mut items = local_items(buf, true);
                 let known: std::collections::HashSet<String> = items.iter().map(|i| i.label.clone()).collect();
                 items.extend(self.sql_names.iter().filter(|n| !known.contains(*n)).map(|n| Completion { label: n.clone(), detail: "database".into(), kind: 22, filter: n.clone(), sort: n.clone(), text: n.clone(), range: None, extra: vec![], snippet: false }));
-                self.intel.suggest = Some(Suggest { doc: id, start, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true });
+                self.intel.suggest = Some(Suggest { doc: id, start, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true, asked: (0, 0) });
             }
             return;
         };
         let word = is_word(c);
         if word || self.lsp.triggers(&path, "completionProvider").contains(&c) {
             let start = if word { buf.word_at(head).0.min(head) } else { head };
+            if !self.intel.typing.is_some_and(|t| (t.0, t.1) == (id, start)) {
+                self.intel.typing = Some((id, start, !word));
+            }
             let open = self.intel.suggest.as_ref().is_some_and(|p| p.doc == id && p.start == start && !p.incomplete);
             let waiting = self.intel.wants.iter().any(|(_, w)| matches!(w, Want::Completion { doc, start: s, .. } if *doc == id && *s == start));
             if !(word && (open || waiting)) {
@@ -1520,7 +1555,7 @@ impl Editors {
                 let mut params = lsp::at(&path, to_lsp(buf, head));
                 params["context"] = if word { json!({"triggerKind": 1}) } else { json!({"triggerKind": 2, "triggerCharacter": c.to_string()}) };
                 if let Some(request) = self.lsp.request(&path, "textDocument/completion", params) {
-                    self.intel.wants.push((request, Want::Completion { doc: id, start, dot: !word, version: buf.version }));
+                    self.intel.wants.push((request, Want::Completion { doc: id, start, dot: !word, version: buf.version, asked: asked_at(buf, head) }));
                 }
                 if !word && !pathy {
                     self.intel.suggest = None;
@@ -1528,12 +1563,22 @@ impl Editors {
             }
         } else {
             self.intel.suggest = None;
+            self.intel.typing = None;
         }
         if self.intel.signature.is_some() || self.lsp.triggers(&path, "signatureHelpProvider").contains(&c) {
             sync(&mut self.lsp, buf, lang, ctx);
             if let Some(request) = self.lsp.request(&path, "textDocument/signatureHelp", lsp::at(&path, to_lsp(buf, head))) {
                 self.intel.wants.push((request, Want::Signature { doc: id }));
             }
+        }
+    }
+
+    fn ask_checked(&mut self, checked: &[PathBuf], now: f64) {
+        let Some((id, start, dot)) = self.intel.typing.filter(|_| !checked.is_empty() && now - self.last_input < 5.0) else { return };
+        let fresh = self.docs.get(&id).and_then(|d| d.buf.path.as_deref()).is_some_and(|path| checked.iter().any(|c| lsp::key(c) == lsp::key(path)));
+        let waiting = self.intel.wants.iter().any(|(_, w)| matches!(w, Want::Completion { doc, .. } if *doc == id));
+        if fresh && !waiting && !self.ask_again(id, start, dot) {
+            self.intel.typing = None;
         }
     }
 
@@ -1550,7 +1595,7 @@ impl Editors {
         let mut params = lsp::at(path, to_lsp(buf, head));
         params["context"] = json!({"triggerKind": 3});
         let Some(request) = self.lsp.request(path, "textDocument/completion", params) else { return false };
-        self.intel.wants.push((request, Want::Completion { doc, start, dot, version: buf.version }));
+        self.intel.wants.push((request, Want::Completion { doc, start, dot, version: buf.version, asked: asked_at(buf, head) }));
         true
     }
 
@@ -1571,7 +1616,7 @@ impl Editors {
             let moved = |selected: &mut usize, count: usize| *selected = (*selected as isize + step).rem_euclid(count as isize) as usize;
             if let Some(popup) = intel.suggest.as_mut().filter(|p| p.doc == id && !p.shown.is_empty()) {
                 match key {
-                    Key::Escape => intel.suggest = None,
+                    Key::Escape => (intel.suggest, intel.typing) = (None, None),
                     Key::Enter | Key::Tab => accept = true,
                     _ => {
                         moved(&mut popup.selected, popup.shown.len());
@@ -1614,16 +1659,22 @@ impl Editors {
     }
 
     fn accept_suggestion(&mut self, buf: &mut Document, tab: &mut Tab) {
+        self.intel.typing = None;
         let Some(popup) = self.intel.suggest.take() else { return };
         let Some(item) = popup.shown.get(popup.selected).map(|index| &popup.items[*index]) else { return };
         let head = tab.sels[0].head;
+        let to = replaced_to(buf, head, item, popup.asked);
+        let next = |at: usize| (at < buf.len()).then(|| buf.rope.char(at));
+        let called = matches!(item.kind, 2..=4) && next(to) == Some('(');
+        let body = item.text.split_once('(').filter(|_| called).map_or(item.text.as_str(), |cut| cut.0);
         let from = item.range.map_or(popup.start, |span| from_lsp(buf, span.0)).min(head);
         let (text, stops) = match item.snippet {
-            true => snippet::parse(&snippet::indented(buf, from, &item.text, &self.intel.unit)),
-            false => (item.text.clone(), vec![]),
+            true => snippet::parse(&snippet::indented(buf, from, body, &self.intel.unit)),
+            false => (body.to_owned(), vec![]),
         };
+        let to = to + usize::from(doubles_closer(&text, next(to)));
         let length = text.chars().count();
-        let mut edits = vec![(from, head, text)];
+        let mut edits = vec![(from, to, text)];
         edits.extend(item.extra.iter().map(|e| (from_lsp(buf, e.start), from_lsp(buf, e.end), e.text.clone())));
         let before = edits.iter().skip(1).filter(|e| e.0 < from).count();
         let mut sels = tab.sels.clone();
@@ -2372,6 +2423,80 @@ mod tests {
     }
 
     #[test]
+    fn accepting_does_not_double_what_already_follows_the_caret() {
+        let accept = |text: &str, start: usize, asked: usize, typed: &str, item: Value| {
+            let mut editors = Editors::new();
+            let mut buf = Document::from_text(text, "t".into());
+            let mut tab = Tab { sels: vec![Sel::caret(asked)], ..Default::default() };
+            let at = asked_at(&buf, asked);
+            for c in typed.chars() {
+                buf.insert_text(&mut tab.sels, &c.to_string());
+            }
+            let items = lsp::completions(&json!([item])).0;
+            editors.intel.suggest = Some(Suggest { doc: 0, start, items, shown: vec![0], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true, asked: at });
+            editors.accept_suggestion(&mut buf, &mut tab);
+            (buf.rope.to_string(), tab.sels[0].head)
+        };
+        let edit = |text: &str, a: usize, b: usize| json!({"label": text, "textEdit": {"newText": text, "range": lsp::range_json((0, a), (0, b))}});
+        let plain = |text: &str, kind: u8| json!({"label": text, "kind": kind, "insertText": text});
+        assert_eq!(accept("#include <stdex>", 10, 15, "", edit("stdexcept>", 10, 16)), ("#include <stdexcept>".into(), 20));
+        assert_eq!(accept("#include <st>", 10, 12, "dex", edit("stdexcept>", 10, 13)).0, "#include <stdexcept>");
+        assert_eq!(accept("#include <stdex", 10, 15, "", edit("stdexcept>", 10, 15)).0, "#include <stdexcept>");
+        assert_eq!(accept("#include \"con\"", 10, 13, "", edit("config.h\"", 10, 14)).0, "#include \"config.h\"");
+        assert_eq!(accept("{\"na\"}", 1, 4, "", edit("\"name\"", 1, 5)).0, "{\"name\"}");
+        assert_eq!(accept("#include <stdex>", 10, 15, "", plain("stdexcept>", 17)).0, "#include <stdexcept>");
+        assert_eq!(accept("x[\"na\"]", 3, 5, "", plain("name\"", 5)).0, "x[\"name\"]");
+        assert_eq!(accept("(siz)", 1, 4, "", plain("size()", 2)).0, "(size())");
+        assert_eq!(accept("siz(1);", 0, 3, "", plain("size()", 3)).0, "size(1);");
+        let call = json!({"label": "size", "kind": 3, "insertTextFormat": 2, "insertText": "size(${1:int a})"});
+        assert_eq!(accept("siz(1);", 0, 3, "", call).0, "size(1);");
+        assert_eq!(accept("f(vec<in>)", 6, 8, "", plain("int", 14)).0, "f(vec<int>)");
+    }
+
+    #[test]
+    fn a_new_check_of_the_file_asks_for_the_suggestions_again() {
+        let path = std::env::temp_dir().join(format!("halo-checked-test-{}.py", std::process::id()));
+        std::fs::write(&path, "\n").unwrap();
+        let ctx = egui::Context::default();
+        let settings = Settings { servers: [("py".to_owned(), "fake".to_owned())].into(), ..Settings::default() };
+        let mut editors = Editors::new();
+        editors.lsp.configure(&settings, None);
+        let (out, back) = editors.lsp.fake(&path, json!({"completionProvider": {}}));
+        editors.open(&path);
+        editors.finish_loads();
+        run(&ctx, &mut editors, &settings, vec![], 1.0);
+        let asked = || -> Vec<Value> {
+            let sent = out.try_iter().filter_map(|frame| serde_json::from_str::<Value>(frame.split("\r\n\r\n").nth(1)?).ok());
+            sent.filter(|m| m["method"] == "textDocument/completion").collect()
+        };
+        let labels = |editors: &Editors| editors.intel.suggest.as_ref().map(|s| s.shown.iter().map(|i| s.items[*i].label.clone()).collect::<Vec<_>>());
+        let checked = json!({"method": "textDocument/publishDiagnostics", "params": {"uri": lsp::uri(&path), "diagnostics": []}});
+        run(&ctx, &mut editors, &settings, vec![Event::Text("k".into())], 1.1);
+        let first = asked();
+        assert_eq!(first.len(), 1);
+        back.send(json!({"id": first[0]["id"], "result": [{"label": "kOld"}]})).unwrap();
+        run(&ctx, &mut editors, &settings, vec![], 1.2);
+        run(&ctx, &mut editors, &settings, vec![], 1.25);
+        assert_eq!(labels(&editors), Some(vec!["kOld".to_owned()]));
+        assert!(asked().is_empty());
+        back.send(checked.clone()).unwrap();
+        run(&ctx, &mut editors, &settings, vec![], 1.3);
+        let again = asked();
+        assert_eq!(again.len(), 1, "the list may have come from headers read before they changed");
+        back.send(json!({"id": again[0]["id"], "result": [{"label": "kNew"}, {"label": "kOld"}]})).unwrap();
+        run(&ctx, &mut editors, &settings, vec![], 1.4);
+        run(&ctx, &mut editors, &settings, vec![], 1.45);
+        assert_eq!(labels(&editors), Some(vec!["kNew".to_owned(), "kOld".to_owned()]));
+        let escape = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        run(&ctx, &mut editors, &settings, vec![escape], 1.5);
+        back.send(checked).unwrap();
+        run(&ctx, &mut editors, &settings, vec![], 1.6);
+        assert!(asked().is_empty() && editors.intel.suggest.is_none(), "a closed list stays closed");
+        drop(editors);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn suggestion_list_shows_the_configured_number_of_rows() {
         let ctx = egui::Context::default();
         let mut settings = Settings::default();
@@ -2386,7 +2511,7 @@ mod tests {
         let height = |editors: &mut Editors, settings: &Settings, count: usize| {
             let doc = editors.groups[0].tabs[0].doc;
             let items = (0..count).map(item).collect();
-            editors.intel.suggest = Some(Suggest { doc, start: 0, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: true, reveal: true });
+            editors.intel.suggest = Some(Suggest { doc, start: 0, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: true, reveal: true, asked: (0, 0) });
             run(&ctx, editors, settings, vec![], 3.0);
             run(&ctx, editors, settings, vec![], 3.0);
             editors.intel.rects[0].height()
@@ -2427,7 +2552,7 @@ mod tests {
         editors.groups[0].tabs[0].sels = vec![Sel::caret(end)];
         frames(&mut editors, "bloc".chars().map(|c| Event::Text(c.into())).collect(), 30);
         let item = Completion { label: "block_size_".into(), detail: String::new(), kind: 5, filter: "block_size_".into(), sort: "a".into(), text: "block_size_".into(), range: None, extra, snippet: false };
-        editors.intel.suggest = Some(Suggest { doc: id, start: end, items: vec![item], shown: vec![], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true });
+        editors.intel.suggest = Some(Suggest { doc: id, start: end, items: vec![item], shown: vec![], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true, asked: (0, 0) });
         frames(&mut editors, vec![], 3);
         let before = editors.groups[0].tabs[0].anchor.3;
         let doc = &editors.docs[&id];
@@ -2552,7 +2677,8 @@ mod tests {
             let mut buf = Document::from_text(text, "t".into());
             let mut tab = Tab { sels: vec![Sel::caret(head)], ..Default::default() };
             let items = lsp::completions(&json!([item])).0;
-            editors.intel.suggest = Some(Suggest { doc: 0, start, items, shown: vec![0], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true });
+            let asked = asked_at(&buf, head);
+            editors.intel.suggest = Some(Suggest { doc: 0, start, items, shown: vec![0], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true, asked });
             editors.accept_suggestion(&mut buf, &mut tab);
             (buf, tab)
         };

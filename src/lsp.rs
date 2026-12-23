@@ -922,6 +922,7 @@ pub struct Lsp {
     replies: HashMap<u64, Option<Value>>,
     pulls: HashMap<u64, PathBuf>,
     problems: BTreeMap<String, FileProblems>,
+    pub checked: Vec<PathBuf>,
     pub edits: Vec<Value>,
     python: Option<String>,
     pub log: Vec<String>,
@@ -1049,6 +1050,7 @@ impl Lsp {
     }
 
     fn store(&mut self, path: PathBuf, server: &str, pulled: bool, items: Vec<Diagnostic>) {
+        self.checked.push(path.clone());
         let at = key(&path);
         if self.problems.get(&at).is_none_or(|p| p.server != server) {
             if items.is_empty() {
@@ -1067,8 +1069,11 @@ impl Lsp {
     }
 
     pub fn save(&mut self, path: &Path) {
-        if let Some(index) = self.index_of(path) {
-            self.servers[index].notify("textDocument/didSave", json!({"textDocument": {"uri": uri(path)}}));
+        let own = self.index_of(path);
+        for (index, server) in self.servers.iter_mut().enumerate() {
+            if own == Some(index) || server.command.contains("clangd") {
+                server.notify("textDocument/didSave", json!({"textDocument": {"uri": uri(path)}}));
+            }
         }
     }
 
@@ -1588,6 +1593,19 @@ mod tests {
         lsp.change(&path, "__global__ void k(int *p) { p[0] = 1; }\n".into());
         let took = wait(&mut lsp, false);
         assert!(took.as_millis() < 1000, "a reparse took {took:?}");
+    }
+
+    #[test]
+    fn a_saved_header_reaches_every_clangd() {
+        let mut lsp = Lsp::default();
+        let (header, kernel, script) = (Path::new("/w/a.h"), Path::new("/w/a.cu"), Path::new("/w/a.py"));
+        let sent: Vec<_> = [header, kernel, script].into_iter().map(|path| lsp.fake(path, json!({}))).collect();
+        for (server, command) in lsp.servers.iter_mut().zip(["clangd", "clangd-23", "pyright"]) {
+            server.command = command.into();
+        }
+        lsp.save(header);
+        let saves: Vec<usize> = sent.iter().map(|(out, _)| out.try_iter().filter(|m| m.contains("didSave")).count()).collect();
+        assert_eq!(saves, [1, 1, 0]);
     }
 
     #[test]
