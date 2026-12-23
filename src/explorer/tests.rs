@@ -99,6 +99,31 @@ fn refresh_rereads_only_folders_that_changed() {
 }
 
 #[test]
+fn a_folder_that_is_deleted_and_written_again_stays_expanded() {
+    let dir = temp("rewritten");
+    let write = || {
+        std::fs::create_dir_all(dir.join("src/deep")).unwrap();
+        std::fs::write(dir.join("src/deep/x.rs"), "").unwrap();
+        std::fs::write(dir.join("src/main.rs"), "").unwrap();
+    };
+    write();
+    let mut explorer = Explorer::new();
+    explorer.set_roots(vec![dir.clone()], vec![String::new()], None);
+    explorer.reveal_active(&dir.join("src/deep/x.rs"));
+    explorer.build();
+    assert_eq!(names(&explorer), ["src", "deep", "x.rs", "main.rs"]);
+    std::fs::remove_dir_all(dir.join("src")).unwrap();
+    explorer.refresh();
+    explorer.build();
+    assert!(names(&explorer).is_empty());
+    write();
+    explorer.refresh();
+    explorer.build();
+    assert_eq!(names(&explorer), ["src", "deep", "x.rs", "main.rs"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn sorts_loads_lazily_and_keeps_expansion_on_refresh() {
     let dir = temp("tree");
     std::fs::create_dir_all(dir.join("src/deep")).unwrap();

@@ -212,9 +212,9 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   the active editor group larger or smaller without zooming the window;
   View: Reset Editor Group Zoom goes back.
 - Reopening a folder restores its tabs, pinned and preview tabs, active file,
-  split layout and Explorer tree, even after you work in another folder or
-  open it in a second window. Unsaved edits stay open when you switch
-  folders.
+  split layout and Explorer tree, even after you work in another folder,
+  start Halo with a single file or open the folder in a second window. Unsaved
+  edits stay open when you switch folders.
 - **Named layouts:** Layouts: Save Open Editors As... keeps the open tabs
   and splits under a name, Layouts: Switch... brings them back and
   Layouts: Delete... forgets one. They are saved per folder; files with

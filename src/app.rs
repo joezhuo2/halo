@@ -91,6 +91,7 @@ pub struct Halo {
     uncover_at: Option<(u64, std::time::Instant)>,
     jump: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
     pub(crate) startup: Option<Startup>,
+    stored: Option<(PathBuf, serde_json::Value, crate::explorer::TreeState)>,
     pub(crate) live: Option<crate::live_server::Server>,
     pub(crate) share: crate::live_share::LiveShare,
     replay: Option<crate::replay::Replay>,
@@ -99,7 +100,6 @@ pub struct Halo {
 pub(crate) struct Startup {
     pub(crate) arg: Option<PathBuf>,
     restore: bool,
-    fresh: bool,
     args: crate::cli::Args,
     cmds: Vec<Command>,
     pub(crate) tabs: bool,
@@ -129,7 +129,6 @@ impl Halo {
 
         let arg = args.paths.iter().position(|t| t.path.is_dir()).map(|i| args.paths.remove(i).path);
         let restore = app.settings.restore_session && !args.new_window;
-        let fresh = arg.is_none() && args.paths.is_empty() && args.add.is_empty() && args.diff.is_none() && args.stdin.is_none();
         let startup = std::env::var("HALO_COMMANDS").unwrap_or_default();
         let mut cmds: Vec<Command> = command::all().into_iter().filter(|c| startup.split(',').any(|id| id == c.id())).collect();
         if crate::update::upgraded() && app.settings.show_release_notes {
@@ -140,7 +139,7 @@ impl Halo {
                 grid: app.session.grid.clone(), files: app.session.files.clone(), pinned: app.session.pinned.clone(), ..Default::default()
             });
         }
-        let active = app.startup_active(arg.as_deref(), restore, fresh);
+        let active = app.startup_active(arg.as_deref(), restore);
         let tabs = active.is_some() || !app.session.backups.is_empty() || !args.paths.is_empty() || args.diff.is_some() || args.stdin.is_some();
         let folder = app.session.workspace.file.clone().or(app.session.folder.clone()).filter(|_| restore && arg.is_none());
         let (wake, (tx, rx)) = (ctx.clone(), std::sync::mpsc::channel::<()>());
@@ -155,15 +154,15 @@ impl Halo {
                 crate::editor::prime(&path);
             }
         });
-        app.startup = Some(Startup { arg, restore, fresh, args, cmds, tabs, loaded: rx });
+        app.startup = Some(Startup { arg, restore, args, cmds, tabs, loaded: rx });
         let wake = ctx.clone();
         app.inbox = server.map(|server| crate::ipc::serve(server, move || wake.request_repaint()));
         app
     }
 
     fn finish_startup(&mut self, startup: Startup, ctx: &egui::Context) {
-        let Startup { arg, restore, fresh, args, cmds, .. } = startup;
-        let state = self.startup_state(arg.as_deref(), restore, fresh);
+        let Startup { arg, restore, args, cmds, .. } = startup;
+        let state = self.startup_state(arg.as_deref(), restore);
         let saved = self.session.workspace.clone();
         let last = match &saved.file {
             _ if !restore => Workspace::default(),
@@ -186,10 +185,10 @@ impl Halo {
         crate::windows::rest(true);
     }
 
-    fn startup_state(&self, arg: Option<&Path>, restore: bool, fresh: bool) -> Option<crate::settings::FolderState> {
+    fn startup_state(&self, arg: Option<&Path>, restore: bool) -> Option<crate::settings::FolderState> {
         let key = match arg {
             Some(path) if self.settings.restore_session => Some(strip_unc(path.to_path_buf())),
-            None if restore && fresh => self.session.workspace_key(),
+            None if restore => self.session.workspace_key(),
             _ => return None,
         };
         key.and_then(|key| self.session.folder_states.get(&key).cloned()).or_else(|| arg.is_none().then(|| crate::settings::FolderState {
@@ -197,8 +196,8 @@ impl Halo {
         }))
     }
 
-    fn startup_active(&self, arg: Option<&Path>, restore: bool, fresh: bool) -> Option<PathBuf> {
-        let state = self.startup_state(arg, restore, fresh)?;
+    fn startup_active(&self, arg: Option<&Path>, restore: bool) -> Option<PathBuf> {
+        let state = self.startup_state(arg, restore)?;
         state.grid.as_ref().and_then(crate::editor::saved_active).or_else(|| state.files.last().cloned())
     }
 
@@ -274,6 +273,7 @@ impl Halo {
             uncover_at: None,
             jump: None,
             startup: None,
+            stored: None,
             live: None,
             share: Default::default(),
             replay: crate::replay::Replay::load(),
@@ -290,10 +290,13 @@ impl Halo {
 
     fn store_folder_state(&mut self) {
         if let Some(key) = self.session.workspace_key() {
+            let now = (key.clone(), self.editors.folder_grid(), self.explorer.tree_state());
+            if self.stored.as_ref() == Some(&now) { return; }
             self.session.folder_states.insert(key, crate::settings::FolderState {
-                grid: Some(self.editors.folder_grid()), tree: Some(self.explorer.tree_state()),
+                grid: Some(now.1.clone()), tree: Some(now.2.clone()),
                 used: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64), ..Default::default()
             });
+            self.stored = Some(now);
         }
     }
 
@@ -441,7 +444,7 @@ impl Halo {
     }
 
     pub(crate) fn save_session(&mut self) {
-        if self.startup.is_some() {
+        if self.startup.is_some() || std::env::var_os("HALO_COMMANDS").is_some() {
             return;
         }
         self.store_folder_state();
@@ -1205,6 +1208,9 @@ impl Halo {
         if focused != self.focused {
             crate::windows::rest(!focused);
         }
+        if !focused && self.focused {
+            self.save_session();
+        }
         self.focused = focused;
     }
 
@@ -1800,7 +1806,7 @@ mod tests {
         let mut app = super::Halo::build(&ctx, crate::settings::Settings::default(), session);
         let (tx, loaded) = std::sync::mpsc::channel();
         let cmds = vec![crate::command::Command::ToggleAi];
-        app.startup = Some(super::Startup { arg: None, restore: true, fresh: true, args: Default::default(), cmds, tabs: true, loaded });
+        app.startup = Some(super::Startup { arg: None, restore: true, args: Default::default(), cmds, tabs: true, loaded });
         let run = |app: &mut super::Halo| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), ..Default::default() };
             ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
@@ -1855,9 +1861,9 @@ mod tests {
         drop(app);
         for restore in [true, false] {
             let mut restarted = super::Halo::build(&ctx, Settings::default(), serde_json::from_slice(&saved).unwrap());
-            assert_eq!(restarted.startup_active(Some(&a), restore, false), Some(first.clone()), "the folder argument warms the grammar of its active tab");
+            assert_eq!(restarted.startup_active(Some(&a), restore), Some(first.clone()), "the folder argument warms the grammar of its active tab");
             let (_, loaded) = std::sync::mpsc::channel();
-            restarted.finish_startup(super::Startup { arg: Some(a.clone()), restore, fresh: false, args: Default::default(), cmds: vec![], tabs: true, loaded }, &ctx);
+            restarted.finish_startup(super::Startup { arg: Some(a.clone()), restore, args: Default::default(), cmds: vec![], tabs: true, loaded }, &ctx);
             assert_eq!(restarted.editors.active_path(), Some(first.clone()));
             assert_eq!(restarted.editors.open_paths(), [first.clone(), second.clone()]);
             assert_eq!(restarted.editors.pinned_paths(), [(0, first.clone())]);
@@ -1866,12 +1872,74 @@ mod tests {
         let mut session: Session = serde_json::from_slice(&saved).unwrap();
         (session.folder, session.workspace) = (Some(a.clone()), crate::workspace::Workspace::single(a.clone()));
         let plain = super::Halo::build(&ctx, Settings::default(), session);
-        assert_eq!(plain.startup_active(None, true, true), plain.startup_active(Some(&a), true, false));
+        assert_eq!(plain.startup_active(None, true), plain.startup_active(Some(&a), true));
         for _ in 0..100 {
             if std::fs::remove_dir_all(&base).is_ok() { return; }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_start_with_a_file_keeps_the_last_folders_layout() {
+        use crate::settings::{Session, Settings};
+        let base = std::env::temp_dir().join(format!("halo-file-start-{}", std::process::id()));
+        let (folder, nested) = (base.join("a"), base.join("a").join("nested"));
+        std::fs::create_dir_all(&nested).unwrap();
+        let [first, second, loose] = [folder.join("first.txt"), nested.join("second.txt"), base.join("loose.txt")];
+        for path in [&first, &second, &loose] { std::fs::write(path, "hello").unwrap(); }
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::Halo::build(&ctx, Settings::default(), Session::default());
+        app.set_folder(Some(folder.clone()), &ctx);
+        app.editors.open_kept(&first);
+        app.editors.open_kept(&second);
+        let tree = serde_json::from_value(serde_json::json!({
+            "expanded": [&nested], "flipped": [], "cursor": &second, "collapsed": false, "open_editors": false
+        })).unwrap();
+        app.explorer.restore_tree(&tree, Some(second.clone()));
+        app.save_session();
+        let mut restarted = super::Halo::build(&ctx, Settings::default(), serde_json::from_slice(&serde_json::to_vec(&app.session).unwrap()).unwrap());
+        let (_, loaded) = std::sync::mpsc::channel();
+        let args = crate::cli::Args { paths: vec![crate::cli::Target { path: loose.clone(), line: None, column: None }], ..Default::default() };
+        restarted.finish_startup(super::Startup { arg: None, restore: true, args, cmds: vec![], tabs: true, loaded }, &ctx);
+        assert_eq!(restarted.editors.active_path(), Some(loose.clone()));
+        restarted.save_session();
+        let mut open = restarted.editors.open_paths();
+        open.sort();
+        assert_eq!(open, [first, second, loose]);
+        assert_eq!(serde_json::to_value(&restarted.session.folder_states[&folder].tree).unwrap()["expanded"], serde_json::json!([&nested]));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn losing_focus_saves_the_layout_and_an_idle_window_does_not_renew_it() {
+        use crate::settings::{Session, Settings};
+        use eframe::egui;
+        let dir = std::env::temp_dir().join(format!("halo-idle-state-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "hello").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = super::Halo::build(&ctx, Settings::default(), Session::default());
+        app.set_folder(Some(dir.clone()), &ctx);
+        app.editors.open_kept(&file);
+        let run = |app: &mut super::Halo, focused: bool| {
+            let mut input = egui::RawInput { focused, ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(focused);
+            ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+        };
+        run(&mut app, true);
+        assert!(!app.session.folder_states.contains_key(&dir));
+        run(&mut app, false);
+        let saved = app.session.folder_states[&dir].clone();
+        assert!(serde_json::to_string(&saved.grid).unwrap().contains("a.txt"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        app.save_session();
+        assert_eq!(app.session.folder_states[&dir].used, saved.used);
+        app.editors.open_kept(&dir.join("b.txt"));
+        app.save_session();
+        assert!(app.session.folder_states[&dir].used > saved.used);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

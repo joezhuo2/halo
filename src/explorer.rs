@@ -116,7 +116,7 @@ enum Action {
     CollapseAll,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct TreeState {
     expanded: Vec<PathBuf>,
     flipped: Vec<PathBuf>,
@@ -442,9 +442,14 @@ impl Explorer {
     }
 
     pub fn tree_state(&self) -> TreeState {
+        let sorted = |set: &HashSet<PathBuf>| {
+            let mut list: Vec<PathBuf> = set.iter().cloned().collect();
+            list.sort();
+            list
+        };
         TreeState {
-            expanded: self.expanded.iter().cloned().collect(),
-            flipped: self.flipped.iter().cloned().collect(),
+            expanded: sorted(&self.expanded),
+            flipped: sorted(&self.flipped),
             cursor: self.sel.cursor.clone(),
             collapsed: self.collapsed,
             open_editors: self.open_editors,
@@ -526,7 +531,6 @@ impl Explorer {
                 _ => {
                     self.children.remove(&dir);
                     self.stamps.remove(&dir);
-                    self.expanded.remove(&dir);
                 }
             }
         }
@@ -734,6 +738,7 @@ impl Explorer {
         let open = !kids.is_empty() && (self.group_open(&entry.path) || self.filter.active() && self.filter.hide);
         rows.push(Row { path: last.clone(), name, depth, is_dir: entry.is_dir, editing, chain, kids, ..Row::default() });
         if entry.is_dir && self.is_open(&last) {
+            self.load(&last);
             self.push_rows(&last, depth + 1, rows);
         }
         if open {
