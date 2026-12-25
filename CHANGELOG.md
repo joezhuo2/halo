@@ -6,6 +6,26 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Typing and scrolling in large files take less of the processor. In a file of
+  94,000 lines a key press costs about a third of what it did, because Halo
+  goes over only the lines you edited.
+- A terminal that prints while the panel is closed takes about 4% of one
+  processor core, down from 58%. A busy terminal on screen also takes less of
+  the processor and the graphics card.
+- Language servers that support it get only the lines you edited, not the whole
+  file after each change.
+
+### Fixed
+
+- Opening a Rust project with many errors no longer fills several gigabytes of
+  memory while cargo check runs.
+- A task that ends at once keeps the last lines of its output, and the Problems
+  panel gets the errors in them.
+- Reading `.env` files for database connections no longer holds up the window
+  when a folder is on WSL or a slow network drive.
+
 ## [0.2.26] - 2026-12-25
 
 ### Added
