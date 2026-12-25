@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -164,9 +164,12 @@ enum Dialog {
     Remove(String),
 }
 
+type EnvFiles = (Vec<Option<SystemTime>>, Option<Vec<Entry>>);
+
 pub struct Database {
     roots: Vec<PathBuf>,
     env_sig: Vec<Option<SystemTime>>,
+    env_rx: Option<Receiver<EnvFiles>>,
     checked: Option<Instant>,
     env: Vec<Entry>,
     files: Option<Vec<PathBuf>>,
@@ -188,6 +191,7 @@ impl Default for Database {
         Self {
             roots: vec![],
             env_sig: vec![],
+            env_rx: None,
             checked: None,
             env: vec![],
             files: None,
@@ -254,34 +258,57 @@ fn generate(kind: Kind, schema: &str, table: &str, columns: &[Column], insert: b
     }
 }
 
+fn read_env(roots: &[PathBuf], seen: &[Option<SystemTime>]) -> EnvFiles {
+    let files: Vec<PathBuf> = roots.iter().flat_map(|r| env::FILES.map(|f| r.join(f))).collect();
+    let sig: Vec<Option<SystemTime>> = files.iter().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect();
+    if sig == seen {
+        return (sig, None);
+    }
+    let mut found = vec![];
+    for file in files.iter().filter(|f| f.is_file()) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let place = match roots.len() > 1 {
+            true => format!("{}/{name}", file.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy()),
+            false => name,
+        };
+        for (key, mut conn) in env::discover(&env::parse(&std::fs::read_to_string(file).unwrap_or_default())) {
+            conn.password = None;
+            found.push(Entry { id: format!("env:{}:{key}", file.display()), label: format!("{key} ({place})"), conn, source: Source::Env(file.clone(), key), dir: file.parent().map(Path::to_path_buf) });
+        }
+    }
+    (sig, Some(found))
+}
+
 impl Database {
-    fn sync(&mut self, roots: Vec<PathBuf>) {
+    fn sync(&mut self, roots: Vec<PathBuf>, ctx: &egui::Context) {
         if roots != self.roots {
             *self = Database { passwords: std::mem::take(&mut self.passwords), channel: std::mem::replace(&mut self.channel, channel()), running: std::mem::take(&mut self.running), ..Default::default() };
             self.roots = roots;
         }
-        if self.checked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+        match self.env_rx.as_ref().map(Receiver::try_recv) {
+            Some(Ok((sig, found))) => {
+                self.env_sig = sig;
+                self.env = found.unwrap_or_else(|| std::mem::take(&mut self.env));
+                self.env_rx = None;
+            }
+            Some(Err(TryRecvError::Disconnected)) => self.env_rx = None,
+            _ => {}
+        }
+        if self.env_rx.is_some() || self.roots.is_empty() || self.checked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
             return;
         }
         self.checked = Some(Instant::now());
-        let files: Vec<PathBuf> = self.roots.iter().flat_map(|r| env::FILES.map(|f| r.join(f))).collect();
-        let sig: Vec<Option<SystemTime>> = files.iter().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect();
-        if sig == self.env_sig {
-            return;
-        }
-        self.env_sig = sig;
-        self.env.clear();
-        for file in files.iter().filter(|f| f.is_file()) {
-            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let place = match self.roots.len() > 1 {
-                true => format!("{}/{name}", file.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy()),
-                false => name,
-            };
-            for (key, mut conn) in env::discover(&env::parse(&std::fs::read_to_string(file).unwrap_or_default())) {
-                conn.password = None;
-                self.env.push(Entry { id: format!("env:{}:{key}", file.display()), label: format!("{key} ({place})"), conn, source: Source::Env(file.clone(), key), dir: file.parent().map(Path::to_path_buf) });
+        let (tx, rx) = channel();
+        let (roots, seen, ctx) = (self.roots.clone(), self.env_sig.clone(), ctx.clone());
+        self.env_rx = Some(rx);
+        std::thread::spawn(move || {
+            let read = read_env(&roots, &seen);
+            let changed = read.1.is_some();
+            let _ = tx.send(read);
+            if changed {
+                ctx.request_repaint();
             }
-        }
+        });
     }
 
     fn list_files(&mut self, ctx: &egui::Context) {
@@ -735,7 +762,7 @@ fn form_ui(ctx: &egui::Context, form: &mut Form) -> Option<bool> {
 
 impl Halo {
     pub(crate) fn database_frame(&mut self, ctx: &egui::Context) {
-        self.database.sync(self.session.workspace.roots());
+        self.database.sync(self.session.workspace.roots(), ctx);
         if let Some(rx) = &self.database.files_rx
             && let Ok(files) = rx.try_recv()
         {
@@ -1021,17 +1048,24 @@ mod tests {
         std::fs::write(dir.join(".env"), "DATABASE_URL=postgres://me:secret@db/app\n").unwrap();
         std::fs::write(dir.join(".env.example"), "DATABASE_URL=postgres://x@y/z\n").unwrap();
         let mut db = Database::default();
-        db.sync(vec![dir.clone()]);
+        let ctx = egui::Context::default();
+        let read = |db: &mut Database| {
+            db.sync(vec![dir.clone()], &ctx);
+            while db.env_rx.is_some() {
+                std::thread::sleep(Duration::from_millis(5));
+                db.sync(vec![dir.clone()], &ctx);
+            }
+        };
+        read(&mut db);
         let entries = db.entries(&Settings::default());
         assert_eq!(entries.len(), 1);
         assert_eq!((entries[0].label.as_str(), entries[0].conn.display(), entries[0].conn.password.clone()), ("DATABASE_URL (.env)", "me@db:5432/app".to_owned(), None));
         std::fs::write(dir.join(".env.local"), "PGHOST=local\nPGDATABASE=dev\n").unwrap();
-        db.sync(vec![dir.clone()]);
+        read(&mut db);
         assert_eq!(db.entries(&Settings::default()).len(), 1, "the files are looked at once a second, not in every frame");
         db.checked = None;
-        db.sync(vec![dir.clone()]);
+        read(&mut db);
         assert_eq!(db.entries(&Settings::default()).len(), 2);
-        let ctx = egui::Context::default();
         let theme = Theme::of(&Settings::default());
         let frame = |db: &mut Database, events: Vec<egui::Event>| {
             let mut cmds = vec![];
