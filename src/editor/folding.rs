@@ -20,7 +20,7 @@ pub(super) fn cached<'a>(buf: &Document, lang: &Lang, cache: &'a mut Cache) -> &
     &cache.1
 }
 
-fn shape(line: &str, line_comment: Option<&str>, block: Option<(&str, &str)>) -> (Option<bool>, Option<usize>, bool, Option<(bool, bool)>) {
+fn shape(line: &str, line_comment: Option<&str>, block: Option<(&str, &str)>) -> impl PartialEq + use<> {
     let text = line.trim_end();
     let indent = text.len() - text.trim_start_matches([' ', '\t']).len();
     let block = block.map(|(open, close)| (line.trim_start().strip_prefix(open).is_some_and(|rest| !rest.contains(close)), line.contains(close)));
