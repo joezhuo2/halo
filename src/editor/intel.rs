@@ -18,11 +18,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+const RECOUNT: f64 = 3.0;
+const HOLD: f64 = 10.0;
+pub(super) const SWEEP: f64 = 1.2;
+
 pub(super) struct Lens {
-    pub symbol: usize,
+    pub id: u64,
+    pub symbol: Symbol,
     pub refs: Option<Vec<Location>>,
     pub impls: Option<Vec<Location>>,
     pub asked: bool,
+    pub held: bool,
 }
 
 #[derive(Default)]
@@ -34,8 +40,13 @@ pub(super) struct Lang {
     pub retry: f64,
     pub settled: u64,
     pub symbols: Vec<Symbol>,
-    pub generation: u64,
+    pub outlined: u64,
     pub lens: Vec<Lens>,
+    pub lens_id: u64,
+    pub counted: u64,
+    pub recount: Option<f64>,
+    pub swept: f64,
+    pub held: bool,
     pub tokens: HashMap<usize, Vec<(usize, usize, u8)>>,
     pub hints: Vec<Hint>,
     pub hints_at: u64,
@@ -96,9 +107,10 @@ impl Lang {
             symbol.line = lsp::shift(symbol.line, line, delta).unwrap_or(line);
             symbol.end_line = lsp::shift(symbol.end_line, line, delta).unwrap_or(line).max(symbol.line);
         }
-        for (lens, _) in &mut self.code_lens {
-            lens.line = lsp::shift(lens.line, line, delta).unwrap_or(line);
-        }
+        self.lens.retain_mut(|lens| lsp::shift(lens.symbol.line, line, delta).map(|moved| lens.symbol.line = moved).is_some());
+        let count = self.code_lens.len();
+        self.code_lens.retain_mut(|(lens, _)| lsp::shift(lens.line, line, delta).map(|moved| lens.line = moved).is_some());
+        self.lens_gen += (self.code_lens.len() != count) as u64;
         for range in self.folding.iter_mut().flatten() {
             (range.0, range.1) = (lsp::shift(range.0, line, delta).unwrap_or(line), lsp::shift(range.1, line, delta).unwrap_or(line));
         }
@@ -464,7 +476,7 @@ pub(super) enum Want {
     Signature { doc: u64 },
     Hover { doc: u64, word: (usize, usize) },
     Locations { doc: u64, pos: usize, title: &'static str, peek: bool },
-    Lens { doc: u64, generation: u64, symbol: usize, impls: bool },
+    Lens { doc: u64, lens: u64, impls: bool },
     Rename,
     FileRename { old: PathBuf, new: PathBuf },
     Actions { doc: u64, apply: bool },
@@ -725,7 +737,7 @@ impl Editors {
                 Want::CodeLens { .. } => doc.lang.lensed = 0,
                 Want::Marks { .. } => doc.lang.marked = None,
                 Want::Bulb { .. } => doc.lang.bulb_at = None,
-                Want::Lens { .. } => {}
+                Want::Lens { lens, .. } => doc.lang.lens.iter_mut().filter(|l| l.id == lens).for_each(|l| l.asked = false),
                 _ => doc.lang.requested = 0,
             }
             if let Some(path) = doc.buf.path.as_deref() {
@@ -786,8 +798,10 @@ impl Editors {
         if lang.settled != self.lsp.settled {
             lang.settled = self.lsp.settled;
             lang.requested = 0;
-            lang.lensed = 0;
             lang.hinted = (0, 0, 0);
+            if lang.counted != 0 {
+                lang.recount.get_or_insert(now + RECOUNT);
+            }
         }
         let version = buf.version;
         let mark = head.filter(|head| on_word(buf, *head)).map(|head| (version, head));
@@ -797,6 +811,14 @@ impl Editors {
                 ctx.request_repaint_after(Duration::from_millis(350));
             }
             return;
+        }
+        if lang.held {
+            let left = self.last_input + HOLD - now;
+            if left > 0.0 {
+                ctx.request_repaint_after(Duration::from_secs_f64(left));
+            } else {
+                (lang.held, lang.requested, lang.lensed) = (false, 0, 0);
+            }
         }
         if lang.marked != mark {
             lang.marked = mark;
@@ -852,7 +874,20 @@ impl Editors {
         if !settings.code_lens {
             return;
         }
-        if lang.lensed != version {
+        if lang.counted != version {
+            lang.recount.get_or_insert(if lang.counted == 0 { now } else { now + RECOUNT });
+            lang.counted = version;
+        }
+        if let Some(due) = lang.recount {
+            if now < due {
+                ctx.request_repaint_after(Duration::from_secs_f64(due - now));
+            } else {
+                (lang.recount, lang.lensed, lang.swept) = (None, 0, now);
+                lang.lens.iter_mut().for_each(|lens| lens.asked = false);
+                ctx.request_repaint();
+            }
+        }
+        if lang.lensed == 0 {
             lang.lensed = version;
             if let Some(request) = self.lsp.request(path, "textDocument/codeLens", target.clone()) {
                 self.intel.wants.push((request, Want::CodeLens { doc: id, version }));
@@ -872,17 +907,19 @@ impl Editors {
                 self.intel.wants.push((request, Want::Resolve { doc: id, generation, index }));
             }
         }
-        for lens in lang.lens.iter_mut().filter(|lens| !lens.asked) {
-            let Some(symbol) = lang.symbols.get(lens.symbol).filter(|s| s.line + 2 >= first && s.line <= last) else { continue };
+        if lang.outlined != version {
+            return;
+        }
+        for lens in lang.lens.iter_mut().filter(|l| !l.asked && !l.held && l.symbol.line + 2 >= first && l.symbol.line <= last) {
             if budget == 0 {
                 ctx.request_repaint();
                 break;
             }
             budget -= 1;
             lens.asked = true;
-            let mut params = lsp::at(path, (symbol.line, symbol.col));
-            let want = |impls| Want::Lens { doc: id, generation: lang.generation, symbol: lens.symbol, impls };
-            if symbol.kind == 11
+            let mut params = lsp::at(path, (lens.symbol.line, lens.symbol.col));
+            let want = |impls| Want::Lens { doc: id, lens: lens.id, impls };
+            if lens.symbol.kind == 11
                 && let Some(request) = self.lsp.request(path, "textDocument/implementation", params.clone())
             {
                 self.intel.wants.push((request, want(true)));
@@ -907,22 +944,34 @@ impl Editors {
                 if failed || d.buf.version != version {
                     return;
                 }
-                let lang = &mut d.lang;
-                let before = std::mem::replace(&mut lang.symbols, lsp::symbols(&value));
-                let mut carried: Vec<(String, u8, Lens)> = std::mem::take(&mut lang.lens)
-                    .into_iter()
-                    .filter_map(|lens| before.get(lens.symbol).map(|s| (s.name.clone(), s.kind, lens)))
-                    .collect();
-                for (index, symbol) in lang.symbols.iter().enumerate() {
-                    let taken = lang.lens.last().is_some_and(|lens| lang.symbols[lens.symbol].line == symbol.line);
+                let typing = now - self.last_input < HOLD;
+                let (buf, lang) = (&d.buf, &mut d.lang);
+                (lang.symbols, lang.outlined) = (lsp::symbols(&value), version);
+                let mut carried = std::mem::take(&mut lang.lens);
+                for symbol in &lang.symbols {
+                    let taken = lang.lens.last().is_some_and(|lens| lens.symbol.line == symbol.line);
                     if taken || !matches!(symbol.kind, 5 | 6 | 9 | 10 | 11 | 12 | 23) {
                         continue;
                     }
-                    let kept = carried.iter().position(|c| c.0 == symbol.name && c.1 == symbol.kind).map(|at| carried.remove(at).2);
-                    let (refs, impls) = kept.map_or((None, None), |lens| (lens.refs, lens.impls));
-                    lang.lens.push(Lens { symbol: index, refs, impls, asked: false });
+                    let same = carried.iter().enumerate().filter(|(_, l)| l.symbol.name == symbol.name && l.symbol.kind == symbol.kind);
+                    let same = same.min_by_key(|(_, l)| l.symbol.line.abs_diff(symbol.line)).map(|(at, _)| at);
+                    let lens = match same.or_else(|| carried.iter().position(|l| l.symbol.line == symbol.line)) {
+                        Some(at) => Lens { symbol: symbol.clone(), held: false, ..carried.remove(at) },
+                        None => {
+                            lang.lens_id += 1;
+                            Lens { id: lang.lens_id, symbol: symbol.clone(), refs: None, impls: None, asked: false, held: false }
+                        }
+                    };
+                    lang.lens.push(lens);
                 }
-                lang.generation += 1;
+                for lens in carried.into_iter().filter(|l| typing && l.refs.is_some() && l.symbol.line < buf.rope.len_lines()) {
+                    let line = lens.symbol.line;
+                    let name = lens.symbol.name.split('(').next().unwrap_or_default();
+                    if buf.rope.line(line).to_string().contains(name) && !lang.lens.iter().any(|l| l.symbol.line == line) {
+                        lang.lens.push(Lens { held: true, ..lens });
+                        lang.held = true;
+                    }
+                }
             }
             Want::Tokens { doc, version } => {
                 let Some(d) = self.docs.get_mut(&doc).filter(|d| !failed && d.buf.version == version) else { return };
@@ -973,9 +1022,9 @@ impl Editors {
                 });
                 super::grow(tab, wider.collect());
             }
-            Want::Lens { doc, generation, symbol, impls } => {
-                let Some(d) = self.docs.get_mut(&doc).filter(|d| d.lang.generation == generation) else { return };
-                let Some(lens) = d.lang.lens.iter_mut().find(|lens| lens.symbol == symbol) else { return };
+            Want::Lens { doc, lens, impls } => {
+                let Some(d) = self.docs.get_mut(&doc) else { return };
+                let Some(lens) = d.lang.lens.iter_mut().find(|l| l.id == lens) else { return };
                 if failed {
                     lens.asked = false;
                     d.lang.retry = now + 1.0;
@@ -1129,7 +1178,11 @@ impl Editors {
                         (lens.title, lens.command, lens.args) = (kept.title, kept.command, kept.args);
                     }
                 }
-                d.lang.code_lens = found.into_iter().map(|lens| (lens, false)).collect();
+                let typing = now - self.last_input < HOLD;
+                old.retain(|(o, _)| typing && o.raw["command"].is_null() && !o.title.is_empty() && !found.iter().any(|lens| lens.line == o.line));
+                d.lang.held |= !old.is_empty();
+                d.lang.code_lens = found.into_iter().map(|lens| (lens, false)).chain(old.into_iter().map(|(lens, _)| (lens, true))).collect();
+                d.lang.code_lens.sort_by_key(|(lens, _)| lens.line);
                 d.lang.lens_gen += 1;
             }
             Want::Resolve { doc, generation, index } => {
@@ -1140,7 +1193,9 @@ impl Editors {
                     d.lang.retry = now + 1.0;
                 } else {
                     let found = lsp::code_lens(&value);
-                    (lens.title, lens.command, lens.args) = (found.title, found.command, found.args);
+                    if !found.title.is_empty() {
+                        (lens.title, lens.command, lens.args) = (found.title, found.command, found.args);
+                    }
                 }
             }
             Want::Bulb { doc, version, line } => {
@@ -2541,6 +2596,39 @@ mod tests {
     }
 
     #[test]
+    fn reference_counts_stay_while_the_file_is_edited() {
+        let (ctx, settings) = (egui::Context::default(), Settings::default());
+        let mut editors = Editors::new();
+        editors.exec(&Command::NewFile, &settings, &ctx);
+        let id = *editors.docs.keys().next().unwrap();
+        editors.docs.get_mut(&id).unwrap().buf = Document::from_text("int one() {}\nint two() {}\n", "t".into());
+        let version = editors.docs[&id].buf.version;
+        let symbol = |name: &str, line: usize| json!({"name": name, "kind": 12, "range": lsp::range_json((line, 0), (line, 12)), "selectionRange": lsp::range_json((line, 4), (line, 7))});
+        let counts = |e: &Editors| e.docs[&id].lang.lens.iter().map(|l| (l.symbol.name.clone(), l.refs.as_ref().map(Vec::len), l.held)).collect::<Vec<_>>();
+        let place = json!([{"uri": "file:///x.cpp", "range": lsp::range_json((0, 0), (0, 1))}]);
+        editors.last_input = 100.0;
+
+        editors.reply(Want::Symbols { doc: id, version }, Some(json!([symbol("one", 0), symbol("two", 1)])), 100.0);
+        let ids: Vec<u64> = editors.docs[&id].lang.lens.iter().map(|l| l.id).collect();
+        for lens in &ids {
+            editors.docs.get_mut(&id).unwrap().lang.lens.iter_mut().for_each(|l| l.asked = true);
+            editors.reply(Want::Lens { doc: id, lens: *lens, impls: false }, Some(place.clone()), 100.0);
+        }
+        assert_eq!(counts(&editors), [("one".into(), Some(1), false), ("two".into(), Some(1), false)]);
+
+        editors.reply(Want::Symbols { doc: id, version }, Some(json!([symbol("once", 0)])), 101.0);
+        assert_eq!(counts(&editors), [("once".into(), Some(1), false), ("two".into(), Some(1), true)], "a renamed and a missing function keep their counts");
+        assert!(editors.docs[&id].lang.held && editors.docs[&id].lang.lens.iter().all(|l| l.asked), "nothing is asked again right after an edit");
+
+        editors.reply(Want::Symbols { doc: id, version }, Some(json!([symbol("one", 0), symbol("two", 1)])), 102.0);
+        assert_eq!(counts(&editors), [("one".into(), Some(1), false), ("two".into(), Some(1), false)]);
+        assert_eq!(editors.docs[&id].lang.lens.iter().map(|l| l.id).collect::<Vec<_>>(), ids);
+
+        editors.reply(Want::Symbols { doc: id, version }, Some(json!([symbol("one", 0)])), 100.0 + HOLD);
+        assert_eq!(counts(&editors), [("one".into(), Some(1), false)], "a function that stays away loses its count");
+    }
+
+    #[test]
     fn a_new_check_of_the_file_asks_for_the_suggestions_again() {
         let path = std::env::temp_dir().join(format!("halo-checked-test-{}.py", std::process::id()));
         std::fs::write(&path, "\n").unwrap();
@@ -2739,8 +2827,9 @@ mod tests {
         let version = d.buf.version;
         let lang = &mut d.lang;
         lang.attached = true;
-        lang.symbols = vec![Symbol { name: "a".into(), kind: 12, line: 0, col: 3, end_line: 0, depth: 0, container: String::new(), path: None }];
-        lang.lens = vec![Lens { symbol: 0, refs: Some(vec![place]), impls: None, asked: true }];
+        let symbol = Symbol { name: "a".into(), kind: 12, line: 0, col: 3, end_line: 0, depth: 0, container: String::new(), path: None };
+        lang.symbols = vec![symbol.clone()];
+        lang.lens = vec![Lens { id: 1, symbol, refs: Some(vec![place]), impls: None, asked: true, held: false }];
         lang.code_lens = vec![lens("rust-analyzer.runSingle", "Run Test", json!([runnable])), lens("rust-analyzer.showReferences", "3 references", json!([null, {"line": 0, "character": 3}, []]))];
         lang.bulb_at = Some((version, 0));
         lang.bulb = Some((true, vec![("Fix it".into(), json!({"title": "Fix it", "kind": "quickfix"}))]));

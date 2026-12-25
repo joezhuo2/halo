@@ -2837,7 +2837,7 @@ impl Editors {
         let stuck = tab.stuck;
         let mut lens_rows: Vec<(usize, usize)> = match settings.code_lens && !crate::a11y::optimized() && lang.attached && !diffed {
             true => {
-                let own = lang.lens.iter().enumerate().filter_map(|(index, lens)| Some((lang.symbols.get(lens.symbol)?.line.min(total - 1), index)));
+                let own = lang.lens.iter().enumerate().map(|(index, lens)| (lens.symbol.line.min(total - 1), index));
                 own.chain(lang.code_lens.iter().map(|lens| (lens.0.line.min(total - 1), usize::MAX))).collect()
             }
             false => vec![],
@@ -3442,8 +3442,8 @@ impl Editors {
                             let lens = lang_ref.lens.get(index);
                             let server: Vec<(usize, &lsp::CodeLens)> =
                                 lang_ref.code_lens.iter().enumerate().filter(|(_, l)| l.0.line.min(total - 1) == line).map(|(at, l)| (at, &l.0)).collect();
-                            let interface = lens.and_then(|lens| lang_ref.symbols.get(lens.symbol)).is_some_and(|s| s.kind == 11);
-                            let mut items: Vec<(String, bool, Option<intel::LensClick>)> = vec![];
+                            let interface = lens.is_some_and(|lens| lens.symbol.kind == 11);
+                            let mut items: Vec<(String, bool, Option<intel::LensClick>, bool)> = vec![];
                             for (found, noun, impls) in lens.into_iter().flat_map(|lens| [(&lens.refs, "reference", false), (&lens.impls, "implementation", true)]) {
                                 if (impls && !interface) || server.iter().any(|(_, l)| l.title.contains(noun)) {
                                     continue;
@@ -3453,22 +3453,22 @@ impl Editors {
                                     Some(count) => format!("{count} {noun}s"),
                                     None => format!("... {noun}s"),
                                 };
-                                items.push((text, found.is_some(), found.is_some().then_some(intel::LensClick::Own(index, impls))));
+                                items.push((text, found.is_some(), found.is_some().then_some(intel::LensClick::Own(index, impls)), true));
                             }
                             for (at, l) in &server {
                                 let ready = !l.title.is_empty();
                                 let click = (ready && intel::runs_lens(&l.command, &offered)).then_some(intel::LensClick::Server(*at));
-                                items.push((if ready { l.title.clone() } else { "...".into() }, ready, click));
+                                items.push((if ready { l.title.clone() } else { "...".into() }, ready, click, l.raw["command"].is_null()));
                             }
                             if index == HTTP_LENS {
                                 let busy = self.http.running();
-                                items.push((if busy { "Sending... (Ctrl+Alt+R to resend)".into() } else { "Send Request".into() }, true, Some(intel::LensClick::Http(line))));
+                                items.push((if busy { "Sending... (Ctrl+Alt+R to resend)".into() } else { "Send Request".into() }, true, Some(intel::LensClick::Http(line)), false));
                             }
                             if index == CELL_LENS {
-                                items.extend([("Run Cell", 0u8), ("Run Above", 1), ("Run Below", 2)].map(|(text, which)| (text.to_owned(), true, Some(intel::LensClick::Cell(line, which)))));
+                                items.extend([("Run Cell", 0u8), ("Run Above", 1), ("Run Below", 2)].map(|(text, which)| (text.to_owned(), true, Some(intel::LensClick::Cell(line, which)), false)));
                             }
                             let mut x = at(indent).x;
-                            for (n, (text, ready, click)) in items.into_iter().enumerate() {
+                            for (n, (text, ready, click, counts)) in items.into_iter().enumerate() {
                                 if n > 0 {
                                     x = painter.text(pos2(x, y - line_h / 2.0 + 1.0), Align2::LEFT_CENTER, " | ", lens_font.clone(), ui::with_alpha(theme.text_dim, 0.5)).right();
                                 }
@@ -3486,7 +3486,13 @@ impl Editors {
                                     ui::shimmer_text(&painter, theme, r.min, galley);
                                     continue;
                                 }
-                                painter.galley(r.min, galley, if over { theme.accent } else { ui::with_alpha(theme.text_dim, 0.85) });
+                                let color = if over { theme.accent } else { ui::with_alpha(theme.text_dim, 0.85) };
+                                let phase = (now - lang_ref.swept) / intel::SWEEP;
+                                if counts && !over && (0.0..1.0).contains(&phase) {
+                                    ui::sweep_text(&painter, theme, r.min, galley, color, phase as f32);
+                                    continue;
+                                }
+                                painter.galley(r.min, galley, color);
                             }
                         }
                         if current_line == Some(line) && matches!(settings.render_line_highlight.as_str(), "line" | "all") {
@@ -4068,11 +4074,10 @@ impl Editors {
         }
         if let Some(intel::LensClick::Own(index, impls)) = lens_open
             && let Some(lens) = lang.lens.get(index)
-            && let Some(symbol) = lang.symbols.get(lens.symbol)
             && let Some(found) = if impls { &lens.impls } else { &lens.refs }
         {
             let title = if impls { "Implementations" } else { "References" };
-            self.intel.queued.push(Queued::Peek(doc_id, from_lsp(buf, (symbol.line, symbol.col)), title, found.clone()));
+            self.intel.queued.push(Queued::Peek(doc_id, from_lsp(buf, (lens.symbol.line, lens.symbol.col)), title, found.clone()));
         }
         self.track_hover(over_spell.or(over_word).or(over_problem), over_spell, g, doc_id, buf, lang, now, &ctx);
         let debug_word = over_word.filter(|(a, _)| masked(buf, buf.line_of(*a), &tab.sels).is_none()).map(|(a, b)| buf.text_of(a, b));
@@ -5323,7 +5328,7 @@ fn b() {}
         let lang = &mut editors.docs.values_mut().next().unwrap().lang;
         lang.attached = true;
         lang.symbols = vec![symbol("a", 0), symbol("b", 1)];
-        lang.lens = (0..2).map(|symbol| intel::Lens { symbol, refs: Some(vec![place.clone()]), impls: None, asked: true }).collect();
+        lang.lens = (0..2).map(|at| intel::Lens { id: at as u64, symbol: lang.symbols[at].clone(), refs: Some(vec![place.clone()]), impls: None, asked: true, held: false }).collect();
         lang.hints = vec![lsp::Hint { line: 1, col: 2, pos: 0, label: ": T".into() }];
         lang.tokens.insert(1, vec![(3, 1, 2)]);
         frame(&ctx, &mut editors, vec![]);
