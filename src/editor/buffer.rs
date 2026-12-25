@@ -3,6 +3,8 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+type OldLines = Vec<(usize, String)>;
+
 const MOST_LINES: usize = 64;
 const LONG_LINE: usize = 10_000;
 
@@ -192,7 +194,7 @@ pub struct Document {
     saved: u64,
     nodes: Vec<Node>,
     cur: usize,
-    moves: Vec<(u64, u64, EditList, Option<Vec<(usize, String)>>)>,
+    moves: Vec<(u64, u64, EditList, Option<OldLines>)>,
     pub edited: Option<(u64, usize)>,
     pub dirty_from: Option<usize>,
     pub note: Option<String>,
@@ -710,7 +712,7 @@ impl Document {
         let mut changes = Vec::with_capacity(merged.len());
         let mut ends = Vec::with_capacity(merged.len());
         let count = self.lines();
-        let mut was: Option<Vec<(usize, String)>> = Some(vec![]);
+        let mut was: Option<OldLines> = Some(vec![]);
         for (start, end, text) in &merged {
             let at = (*start as isize + delta) as usize;
             let until = at + (end - start);
