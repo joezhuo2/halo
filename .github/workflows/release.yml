@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release
+
 jobs:
   build:
     strategy:
@@ -22,6 +25,7 @@ jobs:
           - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
           - { os: macos-latest, target: x86_64-apple-darwin, name: macos-x64 }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -40,6 +44,9 @@ jobs:
             exit 1
           fi
       - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Signing configuration (Windows)
         if: runner.os == 'Windows'
@@ -115,14 +122,33 @@ jobs:
           name: halo-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
+          compression-level: 0
 
   release:
     if: inputs.release
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
+      actions: read
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      - name: Wait for CI to pass on this commit
+        run: |
+          run=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [ -z "$run" ]; then
+            echo "::error::CI never ran on $GITHUB_SHA; push it to main first"
+            exit 1
+          fi
+          while [ "$(gh run view "$run" --json status --jq .status)" != completed ]; do sleep 20; done
+          conclusion=$(gh run view "$run" --json conclusion --jq .conclusion)
+          if [ "$conclusion" != success ]; then
+            echo "::error::CI run $run ended with $conclusion"
+            exit 1
+          fi
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
@@ -143,6 +169,3 @@ jobs:
           cat notes.md
       - run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - run: gh release create "$TAG" dist/* --draft --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
