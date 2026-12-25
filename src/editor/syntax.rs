@@ -2,7 +2,7 @@ use super::buffer::{self, Document, Sel, merge_sels};
 use super::{Editors, grow, notice};
 use crate::command::Command;
 use std::path::Path;
-use tree_sitter::{Node, Parser, Tree};
+use tree_sitter::{Language, Node, Parser, Tree};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Grammar {
@@ -72,7 +72,7 @@ impl Grammar {
         }
     }
 
-    fn parser(self) -> Option<Parser> {
+    fn language(self) -> Language {
         let language = match self {
             Self::Rust => tree_sitter_rust::LANGUAGE,
             Self::Python => tree_sitter_python::LANGUAGE,
@@ -86,8 +86,29 @@ impl Grammar {
             Self::CSharp => tree_sitter_c_sharp::LANGUAGE,
             Self::Json => tree_sitter_json::LANGUAGE,
         };
+        language.into()
+    }
+
+    pub(super) fn keywords(self) -> Vec<String> {
+        let types: &[&str] = match self {
+            Self::C | Self::Cpp => &["bool", "char", "double", "float", "int", "size_t", "void"],
+            Self::Python => &["bool", "bytes", "dict", "float", "int", "list", "set", "str", "tuple"],
+            Self::Go => &["bool", "byte", "error", "float32", "float64", "int", "int64", "string"],
+            Self::CSharp => &["bool", "byte", "char", "decimal", "double", "float", "int", "long", "object", "string"],
+            _ => &[],
+        };
+        let language = self.language();
+        let anonymous = (0..language.node_kind_count() as u16).filter(|id| language.node_kind_is_visible(*id) && !language.node_kind_is_named(*id));
+        let kinds = anonymous.filter_map(|id| language.node_kind_for_id(id)).filter(|k| k.len() >= 3 && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
+        let mut words: Vec<String> = kinds.chain(types.iter().copied()).map(str::to_owned).collect();
+        words.sort_unstable();
+        words.dedup();
+        words
+    }
+
+    fn parser(self) -> Option<Parser> {
         let mut parser = Parser::new();
-        parser.set_language(&language.into()).ok()?;
+        parser.set_language(&self.language()).ok()?;
         Some(parser)
     }
 

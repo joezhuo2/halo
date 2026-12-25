@@ -1,7 +1,7 @@
 use super::buffer::{After, Document, Kind, Sel, is_word, is_word_in, word_separators};
 use super::load::Place;
 use super::markdown::{self, Block, Kind as MdKind, MdTab, Span, Style};
-use super::{Editors, Tab, decor, image_hover, linked, links, notice, path_complete, snippet};
+use super::{Editors, Grammar, Tab, decor, image_hover, linked, links, notice, path_complete, snippet};
 use crate::command::Command;
 use crate::lsp::{self, Completion, FoldRange, Hint, Location, Lsp, Pos, Signature, Symbol};
 use crate::settings::Settings;
@@ -332,7 +332,7 @@ pub(crate) fn list_popup(
     (clicked, area.response.rect)
 }
 
-fn local_items(buf: &Document, words: bool) -> Vec<Completion> {
+fn local_items(buf: &Document, start: usize, words: bool) -> Vec<Completion> {
     let ext = buf.path.as_deref().and_then(Path::extension).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let item = |label: &str, text: &str, kind: u8, detail: &str| Completion {
         label: label.to_owned(),
@@ -347,13 +347,17 @@ fn local_items(buf: &Document, words: bool) -> Vec<Completion> {
     };
     let mut items: Vec<Completion> = snippet::user(&ext).iter().map(|(name, body)| item(name, body, 15, "snippet")).collect();
     if words && buf.rope.len_bytes() < 2_000_000 {
-        let text = buf.rope.to_string();
+        let (from, to) = buf.word_at(start);
+        let text = [buf.text_of(0, from), buf.text_of(to, buf.len())];
         let starts = |word: &&str| word.len() >= 3 && !word.starts_with(|c: char| c.is_ascii_digit());
         let separators = word_separators();
-        let found: HashSet<&str> = text.split(|c: char| !is_word_in(c, separators)).filter(starts).collect();
+        let found: HashSet<&str> = text.iter().flat_map(|t| t.split(|c: char| !is_word_in(c, separators))).filter(starts).collect();
+        let grammar = buf.path.as_deref().and_then(|p| if matches!(ext.as_str(), "cu" | "cuh") { Some(Grammar::Cpp) } else { Grammar::of(p) });
+        let keywords = grammar.map(Grammar::keywords).unwrap_or_default().into_iter().filter(|k| !found.contains(k.as_str())).map(|k| item(&k, &k, 14, "")).collect::<Vec<_>>();
         let mut found: Vec<&str> = found.into_iter().collect();
         found.sort_unstable();
         items.extend(found.into_iter().take(3000).map(|word| item(word, word, 1, "")));
+        items.extend(keywords);
     }
     items
 }
@@ -1068,7 +1072,7 @@ impl Editors {
                     return;
                 }
                 if let Some(d) = self.docs.get(&doc).filter(|_| !dot) {
-                    items.extend(local_items(&d.buf, items.is_empty()));
+                    items.extend(local_items(&d.buf, start, items.is_empty()));
                 }
                 let paths = path_popup(&self.intel.suggest, doc);
                 if let Some(popup) = self.intel.suggest.as_mut().filter(|p| paths && p.start == start) {
@@ -1667,7 +1671,7 @@ impl Editors {
             if !is_word(c) || prose || tab.snippet.is_some() {
                 self.intel.suggest = None;
             } else if !self.intel.suggest.as_ref().is_some_and(|p| p.doc == id && p.start == start) {
-                let mut items = local_items(buf, true);
+                let mut items = local_items(buf, start, true);
                 let known: std::collections::HashSet<String> = items.iter().map(|i| i.label.clone()).collect();
                 items.extend(self.sql_names.iter().filter(|n| !known.contains(*n)).map(|n| Completion { label: n.clone(), detail: "database".into(), kind: 22, filter: n.clone(), sort: n.clone(), text: n.clone(), range: None, extra: vec![], snippet: false }));
                 self.intel.suggest = Some(Suggest { doc: id, start, items, shown: vec![], selected: 0, prefix: None, incomplete: false, dot: false, reveal: true, asked: (0, 0) });
@@ -2576,6 +2580,45 @@ mod tests {
         assert_eq!(id_of(&sent(), "textDocument/documentSymbol").as_u64().map(|id| id > symbols.as_u64().unwrap()), Some(true));
         drop(editors);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_word_being_typed_is_no_suggestion_for_itself() {
+        let ctx = egui::Context::default();
+        let typed = |word: &str, server: bool| {
+            let path = std::env::temp_dir().join(format!("halo-typed-test-{}-{word}-{server}.cu", std::process::id()));
+            std::fs::write(&path, "\nlong total = 1;\n").unwrap();
+            let settings = Settings { lsp: server, servers: [("cu".to_owned(), "fake".to_owned())].into(), ..Settings::default() };
+            let mut editors = Editors::new();
+            editors.lsp.configure(&settings, None);
+            let fake = server.then(|| editors.lsp.fake(&path, json!({"completionProvider": {}})));
+            editors.open(&path);
+            editors.finish_loads();
+            run(&ctx, &mut editors, &settings, vec![], 1.0);
+            run(&ctx, &mut editors, &settings, vec![], 2.0);
+            let mut shown = vec![];
+            for (i, c) in word.chars().enumerate() {
+                let t = 2.1 + i as f64 / 10.0;
+                run(&ctx, &mut editors, &settings, vec![Event::Text(c.into())], t);
+                run(&ctx, &mut editors, &settings, vec![], t + 0.05);
+                for (asked, back) in fake.iter().flat_map(|(out, back)| out.try_iter().map(move |frame| (frame, back))).filter_map(|(frame, back)| Some((serde_json::from_str::<Value>(frame.split("\r\n\r\n").nth(1)?).ok()?, back))).filter(|m| m.0["method"] == "textDocument/completion") {
+                    back.send(json!({"id": asked["id"], "result": []})).unwrap();
+                }
+                run(&ctx, &mut editors, &settings, vec![], t + 0.06);
+                run(&ctx, &mut editors, &settings, vec![], t + 0.07);
+                shown.push(editors.intel.suggest.as_ref().map_or(vec![], |s| s.shown.iter().map(|i| s.items[*i].label.clone()).collect::<Vec<_>>()));
+            }
+            assert_eq!(editors.docs.values().next().unwrap().buf.text_of(0, word.len()), word);
+            drop(editors);
+            std::fs::remove_file(path).unwrap();
+            shown
+        };
+        for server in [false, true] {
+            assert_eq!(typed("flo", server)[2], ["float"]);
+            assert_eq!(typed("int", server)[2][0], "int");
+            assert_eq!(typed("total", server)[2..], [["total"], ["total"], ["total"]]);
+            assert!(typed("qzxvwk", server)[1..].iter().all(Vec::is_empty), "{:?}", typed("qzxvwk", server));
+        }
     }
 
     #[test]
