@@ -175,6 +175,7 @@ struct Tab {
     preview: bool,
     pair: ((u64, usize), Option<(usize, usize)>),
     stuck: usize,
+    scopes: [(u64, usize, Vec<usize>); 2],
     box_anchor: Option<(usize, usize)>,
     col_box: Option<[usize; 4]>,
     carets: Vec<Option<typography::Caret>>,
@@ -492,7 +493,9 @@ fn visible_text(buf: &Document, line: usize) -> String {
 fn build_rows(buf: &Document, wrap: Option<usize>, folds: &[(usize, usize)], lens: &[(usize, usize)], pads: &[(usize, u32)]) -> Vec<u32> {
     let mut starts = Vec::with_capacity(buf.lines() + 1);
     let (mut at, mut f, mut l, mut hide_to) = (0u32, 0, 0, 0);
-    for (line, slice) in buf.rope.lines().enumerate() {
+    let mut text = wrap.map(|cols| (cols, buf.rope.lines()));
+    for line in 0..buf.lines() {
+        let slice = text.as_mut().and_then(|(cols, lines)| Some((*cols, lines.next()?)));
         if let Ok(found) = pads.binary_search_by_key(&line, |p| p.0) {
             at += pads[found].1;
         }
@@ -508,7 +511,7 @@ fn build_rows(buf: &Document, wrap: Option<usize>, folds: &[(usize, usize)], len
             continue;
         }
         at += (l < lens.len() && lens[l].0 == line) as u32 + 1;
-        if let Some(cols) = wrap.filter(|cols| slice.len_bytes() * 4 > *cols) {
+        if let Some((cols, slice)) = slice.filter(|(cols, slice)| slice.len_bytes() * 4 > *cols) {
             buffer::wrap(slice.chars().filter(|c| *c != '\n').take(MAX_COLS), cols, |_| at += 1);
         }
     }
@@ -656,7 +659,9 @@ fn settle(
     if let Some(hints) = hints {
         (lang.hints, lang.hints_at) = (hints, buf.version);
     }
-    ranges.0 = None;
+    if delta != 0 {
+        ranges.0 = None;
+    }
     let ranges = folding::cached(buf, lang, ranges);
     folds.retain_mut(|f| {
         let touched = f.0 <= line && line <= f.1;
@@ -2797,26 +2802,15 @@ impl Editors {
 
         let total = buf.lines();
         if max_cols.0 != buf.version {
-            *max_cols = (buf.version, (0..total).map(|l| buf.line_len(l)).max().unwrap_or(0).min(MAX_COLS));
+            *max_cols = (buf.version, buf.widest(max_cols.0, max_cols.1).min(MAX_COLS));
         }
         let search = search_editor::Marks::of(buf);
         if settings.hide_secrets && search.is_some() { search_sources.update(buf); }
         // shortcut: nesting counts brackets in strings and comments too, upgrade to syntax scopes if the colors drift
         let colored = settings.bracket_colors && buf.rope.len_bytes() < 1_000_000 && search.is_none();
         if colored && depths.0 != buf.version {
-            let mut depth = 0u32;
-            let per_line = buf.rope.lines().map(|line| {
-                let before = depth;
-                for c in line.chars() {
-                    match c {
-                        '(' | '[' | '{' => depth += 1,
-                        ')' | ']' | '}' => depth = depth.saturating_sub(1),
-                        _ => {}
-                    }
-                }
-                before
-            });
-            *depths = (buf.version, per_line.collect());
+            buf.nest(depths.0, &mut depths.1);
+            depths.0 = buf.version;
         }
         let depths: &[u32] = if colored { &depths.1 } else { &[] };
         let hex = |rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
@@ -2882,7 +2876,7 @@ impl Editors {
             self.chat_pads(doc_id, buf, &mut pads);
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (buf.version, wrap_cols, row_folds, &lens_rows, &pads).hash(&mut hasher);
+        (wrap_cols.map(|cols| (cols, buf.version)), total, row_folds, &lens_rows, &pads).hash(&mut hasher);
         if tab.rows.0 != hasher.finish() || tab.rows.1.len() != total + 1 {
             tab.rows = (hasher.finish(), build_rows(buf, wrap_cols, row_folds, &lens_rows, &pads));
         }
@@ -3862,26 +3856,18 @@ impl Editors {
         // shortcut: sticky scopes follow indentation, upgrade to document symbols if a language indents oddly
         tab.stuck = 0;
         if settings.sticky_scroll && scroll_y > 0.0 && !diffed {
-            let blank = |l: usize| buf.indent_of(l) >= buf.line_len(l);
-            let scopes = |from: usize| {
-                let mut indent = (from..total.min(from + 40)).find(|l| !blank(*l)).map_or(0, |l| buf.indent_of(l));
-                let mut chain = vec![];
-                for l in (0..from).rev().take(5000).filter(|l| !blank(*l)) {
-                    if indent == 0 {
-                        break;
-                    }
-                    if buf.indent_of(l) < indent {
-                        indent = buf.indent_of(l);
-                        chain.push(l);
-                    }
+            let lead = |line: &str| line.trim_end_matches('\n').find(|c| c != ' ' && c != '\t');
+            let mut scopes = |at: usize, from: usize| {
+                let known = &mut tab.scopes[at];
+                if known.1 != from || !buf.unchanged(known.0, lead) {
+                    known.2 = buf.scopes(from);
                 }
-                chain.reverse();
-                chain.truncate(5);
-                chain
+                (known.0, known.1) = (buf.version, from);
+                known.2.clone()
             };
             let top_row = (scroll_y / line_h) as usize;
-            let covered = scopes(visible.0).len();
-            let chain = scopes(locate((top_row + covered).min(rows - 1)).0);
+            let covered = scopes(0, visible.0).len();
+            let chain = scopes(1, locate((top_row + covered).min(rows - 1)).0);
             let number_font = FontId::monospace(settings.font_size - 1.0);
             for (index, line) in chain.iter().enumerate() {
                 let r = Rect::from_min_size(pos2(text_rect.left(), text_rect.top() + index as f32 * line_h), vec2(text_rect.width() - 14.0, line_h));
@@ -4161,7 +4147,10 @@ impl Editors {
         }
 
         if conflicts.0 != buf.version {
-            *conflicts = (buf.version, buf.conflicts());
+            if !buf.unchanged(conflicts.0, Document::conflict_mark) {
+                conflicts.1 = buf.conflicts();
+            }
+            conflicts.0 = buf.version;
         }
         if !conflicts.1.is_empty() {
             let line = buf.line_of(tab.sels.first().map_or(0, |s| s.head.min(buf.len())));
