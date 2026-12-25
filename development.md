@@ -77,5 +77,6 @@ src/
   ui.rs             shared widgets, animation helpers and the logo
 installer/          Inno Setup script, macOS Info.plist and icon
 assets/             icon, screenshots and the demo
+web/                the website, deployed by Vercel on every push to main
 scripts/            the startup measurement script and the spell word list builder
 ```

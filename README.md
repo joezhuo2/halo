@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://halo-editor.vercel.app">Website</a> •
   <a href="#download">Download</a> •
   <a href="#features">Features</a> •
   <a href="#a-few-shortcuts">Shortcuts</a> •
