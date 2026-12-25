@@ -201,11 +201,15 @@ pub struct Tap<T: EventListener, P = tty::Pty> {
     integration: Arc<Mutex<Integration>>,
     listener: T,
     pump: Pump,
+    drain: bool,
 }
 
+const QUIET: Duration = Duration::from_millis(100);
+const LONGEST_DRAIN: Duration = Duration::from_secs(3);
+
 impl<T: EventListener, P> Tap<T, P> {
-    pub fn new(pty: P, term: Arc<FairMutex<Term<T>>>, integration: Arc<Mutex<Integration>>, listener: T) -> Self {
-        Self { pty, term, integration, listener, pump: Pump::default() }
+    pub fn new(pty: P, term: Arc<FairMutex<Term<T>>>, integration: Arc<Mutex<Integration>>, listener: T, drain: bool) -> Self {
+        Self { pty, term, integration, listener, pump: Pump::default(), drain }
     }
 }
 
@@ -289,8 +293,8 @@ impl Pump {
     }
 }
 
-impl<T: EventListener, P: EventedReadWrite> Read for Tap<T, P> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+impl<T: EventListener, P: EventedReadWrite> Tap<T, P> {
+    fn pull(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let (cap, mut processed) = (buf.len().min(1 << 16), 0);
         while processed < 1 << 16 {
             match self.pty.reader().read(&mut buf[..cap]) {
@@ -306,7 +310,24 @@ impl<T: EventListener, P: EventedReadWrite> Read for Tap<T, P> {
                 Err(e) => return Err(e),
             }
         }
-        if processed > 0 {
+        Ok(processed)
+    }
+
+    fn drain(&mut self) {
+        let (started, mut last, mut buf) = (Instant::now(), Instant::now(), vec![0; 1 << 16]);
+        while last.elapsed() < QUIET && started.elapsed() < LONGEST_DRAIN {
+            match self.pull(&mut buf) {
+                Ok(n) if n > 0 => last = Instant::now(),
+                Err(e) if !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => return,
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+}
+
+impl<T: EventListener, P: EventedReadWrite> Read for Tap<T, P> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pull(buf)? > 0 {
             self.listener.send_event(Event::Wakeup);
         }
         Ok(0)
@@ -352,7 +373,11 @@ impl<T: EventListener, P: EventedReadWrite> EventedReadWrite for Tap<T, P> {
 
 impl<T: EventListener, P: EventedPty> EventedPty for Tap<T, P> {
     fn next_child_event(&mut self) -> Option<ChildEvent> {
-        self.pty.next_child_event()
+        let event = self.pty.next_child_event();
+        if cfg!(windows) && self.drain && event.is_some() {
+            self.drain();
+        }
+        event
     }
 }
 
@@ -540,7 +565,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         let (tx, rx) = channel();
         let term = Arc::new(FairMutex::new(Term::new(alacritty_terminal::term::Config::default(), &Size(24, 80), Exits(tx.clone()))));
-        let tap = Tap::new(pty, term.clone(), Arc::new(Mutex::new(Integration::default())), Exits(tx.clone()));
+        let tap = Tap::new(pty, term.clone(), Arc::new(Mutex::new(Integration::default())), Exits(tx.clone()), false);
         EventLoop::new(term, Exits(tx), tap, false, false).unwrap().spawn();
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Some(7)));
     }

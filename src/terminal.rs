@@ -417,7 +417,7 @@ fn run<P: EventedPty + OnResize + Send + 'static>(
     integration: Arc<Mutex<Integration>>,
     drain: bool,
 ) -> std::io::Result<EventLoopSender> {
-    let event_loop = EventLoop::new(term.clone(), proxy.clone(), Tap::new(pty, term.clone(), integration, proxy), drain, false)?;
+    let event_loop = EventLoop::new(term.clone(), proxy.clone(), Tap::new(pty, term.clone(), integration, proxy, drain), drain, false)?;
     let sender = event_loop.channel();
     event_loop.spawn();
     Ok(sender)
@@ -2547,6 +2547,24 @@ mod tests {
         assert!(seen);
         assert!(terminal.is_alive());
         assert!(Terminal::spawn(2, "bad", "halo-no-such-program-xyz", &[], None, egui::Context::default()).is_err());
+    }
+
+    #[test]
+    fn a_task_that_ends_at_once_keeps_its_output() {
+        let ctx = egui::Context::default();
+        let line = "echo halo-one&& echo halo-two";
+        let (program, args) = if cfg!(windows) { ("cmd.exe", ["/d", "/c", line]) } else { ("sh", ["-e", "-c", line]) };
+        let args = args.map(str::to_owned);
+        let start = |id| Terminal::start(id, "t", program, &args, &HashMap::new(), None, Some("t"), "", Backend::Local, ctx.clone()).unwrap();
+        let tasks: Vec<Terminal> = (0..12).map(start).collect();
+        for task in &tasks {
+            let started = Instant::now();
+            while task.exit_code().is_none() {
+                assert!(started.elapsed().as_secs() < 90, "{}", task.text());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(task.snapshot(true).0.iter().filter(|l| !l.is_empty()).collect::<Vec<_>>(), ["halo-one", "halo-two"]);
+        }
     }
 
     #[test]
