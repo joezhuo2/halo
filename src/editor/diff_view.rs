@@ -394,6 +394,17 @@ fn staged(index: &str, right: &str, ranges: &[Range<usize>]) -> Option<String> {
     Some(diff::splice(&diff::split(index), &diff::split(right), &hunks, |l| !gone.contains(&l), |r| added.contains(&r), true))
 }
 
+fn unstaged(head: &str, index: &str, right: &str, ranges: &[Range<usize>]) -> Option<String> {
+    let work = diff::lines(index, right);
+    let lines: Vec<Range<usize>> = ranges.iter().cloned().flatten().filter_map(|line| old_line(&work, line)).map(|line| line..line + 1).collect();
+    let hunks = diff::lines(head, index);
+    let (gone, added) = picks(&hunks, &lines);
+    if gone.is_empty() && added.is_empty() {
+        return None;
+    }
+    Some(diff::splice(&diff::split(head), &diff::split(index), &hunks, |l| gone.contains(&l), |r| !added.contains(&r), false))
+}
+
 fn apply(top: &Path, patch: &str, reverse: bool) -> Result<String, String> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let name = format!("halo-{}-{}.patch", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
@@ -475,15 +486,22 @@ impl Diffs {
         });
     }
 
-    fn stage(&self, top: PathBuf, rel: String, right: String, ranges: Vec<Range<usize>>, commit: bool, ctx: &egui::Context) {
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+    fn stage(&self, top: PathBuf, rel: String, right: String, ranges: Vec<Range<usize>>, cmd: &Command, ctx: &egui::Context) {
+        let (tx, ctx, commit) = (self.tx.clone(), ctx.clone(), *cmd == Command::CommitSelectedLines);
+        let (only, either) = (*cmd == Command::UnstageSelectedRanges, *cmd == Command::StageSelectedRanges);
         std::thread::spawn(move || {
             let index = crate::git::exec(&top, &["show", &format!(":{rel}")]).map_err(|_| format!("{rel} has no staged version yet. Stage the whole file first."));
             let result = index.and_then(|index| {
                 let crlf = index.contains("\r\n");
-                match staged(&index.replace("\r\n", "\n"), &right, &ranges) {
-                    Some(target) => apply(&top, &diff::patch(&rel, &index, &eol(&target, crlf)), false).map(|_| "Change staged."),
-                    None => Ok("This change is already staged."),
+                let plain = index.replace("\r\n", "\n");
+                let mut next = if only { None } else { staged(&plain, &right, &ranges).map(|target| (target, "Change staged.")) };
+                if next.is_none() && (only || either) {
+                    let head = crate::git::exec(&top, &["show", &format!("HEAD:{rel}")]).unwrap_or_default().replace("\r\n", "\n");
+                    next = unstaged(&head, &plain, &right, &ranges).map(|target| (target, "Change unstaged."));
+                }
+                match next {
+                    Some((target, done)) => apply(&top, &diff::patch(&rel, &index, &eol(&target, crlf)), false).map(|_| done),
+                    None => Ok(if only { "This change is not staged." } else { "This change is already staged." }),
                 }
             });
             let _ = tx.send(Msg::Applied(top.join(&rel), result, commit));
@@ -690,8 +708,14 @@ pub(super) fn line_commands(d: Option<&DiffTab>, changes: Option<&crate::git::Li
             Side::Staged => vec![UnstageSelectedRanges],
             Side::Fixed => vec![],
         },
-        None if changes.is_some_and(|c| c.iter().any(|(at, _, staged)| !staged && lines.iter().any(|r| r.contains(at)))) => working(),
-        None => vec![],
+        None => {
+            let mut staged = changes.into_iter().flat_map(|c| c.iter()).filter(|(at, ..)| lines.iter().any(|r| r.contains(at))).map(|(.., staged)| *staged);
+            match staged.next() {
+                None => vec![],
+                Some(true) if staged.all(|staged| staged) => vec![UnstageSelectedRanges],
+                Some(_) => working(),
+            }
+        }
     }
 }
 
@@ -1325,13 +1349,13 @@ impl Editors {
                 buf.apply(&mut tab.sels, edits, Kind::Other, After::Map);
                 tab.reveal = tab.sels.first().map(|s| s.head);
             }
-            (StageHunk | StageSelectedRanges | CommitSelectedLines, Side::Working) => self.diffs.stage(top, rel, right, ranges, *cmd == CommitSelectedLines, ctx),
+            (StageHunk | StageSelectedRanges | CommitSelectedLines | UnstageSelectedRanges, Side::Working) => self.diffs.stage(top, rel, right, ranges, cmd, ctx),
             (CommitSelectedLines, Side::Staged) => self.diffs.commit = true,
-            (UnstageHunk | UnstageSelectedRanges, Side::Staged) => {
+            (UnstageHunk | UnstageSelectedRanges | StageSelectedRanges, Side::Staged) => {
                 let target = diff::splice(&a, &b, &hunks, |l| gone.contains(&l), |r| !added.contains(&r), false);
                 self.diffs.unstage(top, rel, &eol(&target, crlf), &eol(&right, crlf), ctx);
             }
-            (UnstageHunk | UnstageSelectedRanges, _) => self.banner = notice("Open the staged changes of this file to unstage.".to_owned()),
+            (UnstageHunk, _) => self.banner = notice("Open the staged changes of this file to unstage.".to_owned()),
             (RevertHunk | RevertSelectedRanges, _) => self.banner = notice("Unstage the change first, then revert it in the working tree.".to_owned()),
             _ => self.banner = notice("This change is already staged.".to_owned()),
         }
@@ -1701,6 +1725,17 @@ mod tests {
     }
 
     #[test]
+    fn unstaging_lines_finds_them_below_unstaged_edits() {
+        let pick = |head: &str, index: &str, right: &str, lines: Range<usize>| unstaged(head, index, right, std::slice::from_ref(&lines));
+        let (head, index) = ("a\nb\nc\nd\n", "a\nB\nc\nnew\n");
+        let right = "top\na\nB\nc\nnew\n";
+        assert_eq!(pick(head, index, right, 2..3).as_deref(), Some("a\nb\nc\nnew\n"));
+        assert_eq!(pick(head, index, right, 4..5).as_deref(), Some("a\nB\nc\nd\n"));
+        assert_eq!(pick(head, index, right, 0..2), None);
+        assert_eq!(pick("a\nb\nc\n", "a\nc\n", "a\nc\n", 1..2).as_deref(), Some("a\nb\nc\n"));
+    }
+
+    #[test]
     fn single_lines_of_one_change_stage_one_by_one_from_the_editor() {
         let ctx = egui::Context::default();
         let settings = Settings::default();
@@ -1718,6 +1753,10 @@ mod tests {
         run(&mut editors, 4, Command::StageSelectedRanges, "a\nb\nc\nnew\nd\n");
         assert!(!editors.take_commit());
         run(&mut editors, 2, Command::StageSelectedRanges, "a\nB\nc\nnew\nd\n");
+        run(&mut editors, 2, Command::StageSelectedRanges, "a\nb\nc\nnew\nd\n");
+        run(&mut editors, 4, Command::UnstageSelectedRanges, "a\nb\nc\nd\n");
+        run(&mut editors, 4, Command::StageSelectedRanges, "a\nb\nc\nnew\nd\n");
+        run(&mut editors, 2, Command::StageSelectedRanges, "a\nB\nc\nnew\nd\n");
         run(&mut editors, 3, Command::CommitSelectedLines, "a\nB\nC\nnew\nd\n");
         settle(&ctx, &mut editors, "the commit box", |e| e.diffs.commit);
         assert!(editors.take_commit() && !editors.take_commit());
@@ -1725,7 +1764,9 @@ mod tests {
         let (tab, buf) = active(&editors);
         let changes: crate::git::LineChanges = Arc::new(vec![(1, crate::git::LineChange::Modified, true), (2, crate::git::LineChange::Modified, false)]);
         assert_eq!(line_commands(None, Some(&changes), buf, &tab.sels), [Command::StageSelectedRanges, Command::CommitSelectedLines, Command::RevertSelectedRanges]);
-        assert!(line_commands(None, Some(&changes), buf, &[Sel::caret(2)]).is_empty(), "a staged line is not offered again");
+        assert_eq!(line_commands(None, Some(&changes), buf, &[Sel::caret(2)]), [Command::UnstageSelectedRanges]);
+        assert_eq!(line_commands(None, Some(&changes), buf, &[Sel::new(2, 5)]).len(), 3, "a mix of staged and new lines is staged");
+        assert!(line_commands(None, Some(&changes), buf, &[Sel::caret(0)]).is_empty());
         assert!(line_commands(None, None, buf, &tab.sels).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

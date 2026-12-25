@@ -36,6 +36,7 @@ The defaults follow VS Code:
 | `Ctrl+K Ctrl+O` | Open folder |
 | `Ctrl+R` | Open a recent folder or file |
 | `Ctrl+K Ctrl+T` | Switch light and dark theme |
+| `Ctrl+K Ctrl+Alt+S` | Stage the selected lines, or unstage them when they are all staged |
 | `F5` | Run file, or start debugging |
 | `Ctrl+Shift+B` | Run build task |
 | `F11` | Full screen |
