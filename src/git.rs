@@ -5,6 +5,7 @@ use eframe::egui;
 use ropey::Rope;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -43,7 +44,7 @@ pub type LineChanges = Arc<Vec<(usize, LineChange, bool)>>;
 #[derive(PartialEq, Debug)]
 pub enum Base {
     Untracked,
-    Text { head: String, index: String },
+    Text { head: String, index: Option<String> },
     Fixed(LineChanges),
 }
 
@@ -409,10 +410,52 @@ fn load_base(top: &Path, path: &Path) -> Base {
         return Base::Fixed(Arc::new(mark_staged(parse_diff(&all), &parse_diff(&unstaged))));
     }
     let plain = |text: String| text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
-    Base::Text { head: plain(head), index: plain(index) }
+    let (head, index) = (plain(head), plain(index));
+    Base::Text { index: (index != head).then_some(index), head }
 }
 
-fn mark(base: &Base, text: &str) -> LineChanges {
+const CONTEXT: usize = 128;
+
+fn same_bytes<'a>(a: impl ExactSizeIterator<Item = &'a u8>, b: impl ExactSizeIterator<Item = &'a u8>) -> usize {
+    a.zip(b).take_while(|(x, y)| x == y).count()
+}
+
+fn changed(old: &str, new: &Rope) -> Option<(usize, Range<usize>, Range<usize>)> {
+    let (old, len) = (old.as_bytes(), new.len_bytes());
+    let (mut head, mut tail) = (0, 0);
+    for chunk in new.chunks().map(str::as_bytes) {
+        let same = if old[head..].starts_with(chunk) { chunk.len() } else { same_bytes(chunk.iter(), old[head..].iter()) };
+        head += same;
+        if same < chunk.len() {
+            break;
+        }
+    }
+    if head == old.len() && head == len {
+        return None;
+    }
+    let most = old.len().min(len) - head;
+    for chunk in new.chunks_at_byte(len).0.reversed().map(str::as_bytes) {
+        let rest = &old[head..old.len() - tail];
+        let same = if rest.ends_with(chunk) { chunk.len() } else { same_bytes(chunk.iter().rev(), rest.iter().rev()) };
+        tail = (tail + same).min(most);
+        if same < chunk.len() || tail == most {
+            break;
+        }
+    }
+    let mut above = Some(head);
+    for _ in 0..=CONTEXT {
+        above = above.and_then(|at| old[..at].iter().rposition(|b| *b == b'\n'));
+    }
+    let start = above.map_or(0, |at| at + 1);
+    let mut end = old.len() - tail;
+    for _ in 0..=CONTEXT {
+        end = old[end..].iter().position(|b| *b == b'\n').map_or(old.len(), |at| end + at + 1);
+    }
+    let line = old[..start].iter().filter(|b| **b == b'\n').count();
+    Some((line, start..end, start..len - (old.len() - end)))
+}
+
+fn mark(base: &Base, text: &Rope) -> LineChanges {
     let (head, index) = match base {
         Base::Untracked => return LineChanges::default(),
         Base::Fixed(changes) => return changes.clone(),
@@ -420,18 +463,19 @@ fn mark(base: &Base, text: &str) -> LineChanges {
     };
     let against = |old: &str| {
         let mut out = vec![];
-        for hunk in crate::editor::diff::lines_with(old, text, false) {
+        let Some((above, left, right)) = changed(old, text) else { return out };
+        for hunk in crate::editor::diff::lines_with(&old[left], &text.byte_slice(right).to_string(), false) {
             if hunk.right.is_empty() {
-                out.push((hunk.right.start, LineChange::Deleted));
+                out.push((above + hunk.right.start, LineChange::Deleted));
             } else {
                 let kind = if hunk.left.is_empty() { LineChange::Added } else { LineChange::Modified };
-                out.extend(hunk.right.map(|line| (line, kind)));
+                out.extend(hunk.right.map(|line| (above + line, kind)));
             }
         }
         out
     };
     let all = against(head);
-    let unstaged = if head == index { all.clone() } else { against(index) };
+    let unstaged = index.as_ref().map_or_else(|| all.clone(), |index| against(index));
     Arc::new(mark_staged(all, &unstaged))
 }
 
@@ -509,7 +553,7 @@ fn parse_status(text: &str) -> (Option<String>, Option<(usize, usize)>, Vec<Entr
 }
 
 fn mark_staged(all: Vec<(usize, LineChange)>, unstaged: &[(usize, LineChange)]) -> Vec<(usize, LineChange, bool)> {
-    all.into_iter().map(|(line, kind)| (line, kind, !unstaged.iter().any(|u| u.0 == line))).collect()
+    all.into_iter().map(|(line, kind)| (line, kind, unstaged.binary_search_by_key(&line, |u| u.0).is_err())).collect()
 }
 
 fn parse_diff(text: &str) -> Vec<(usize, LineChange)> {
@@ -1343,11 +1387,11 @@ impl Git {
         let base = marks.base.clone()?;
         if !marks.shown.as_ref().is_some_and(|(seen, _)| seen.is_instance(text)) {
             if text.len_bytes() < 400_000 {
-                marks.shown = Some((text.clone(), mark(&base, &text.to_string())));
+                marks.shown = Some((text.clone(), mark(&base, text)));
             } else if !std::mem::replace(&mut marks.running, true) {
                 let (tx, ctx, path, text) = (self.tx.clone(), ctx.clone(), path.to_path_buf(), text.clone());
                 std::thread::spawn(move || {
-                    let changes = mark(&base, &text.to_string());
+                    let changes = mark(&base, &text);
                     let _ = tx.send(Msg::Marks(path, text, base, changes));
                     ctx.request_repaint();
                 });
@@ -1360,6 +1404,42 @@ impl Git {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_the_same_lines_as_a_diff_of_the_whole_file() {
+        let mut seed = 3u64;
+        let mut next = |limit: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % limit
+        };
+        for round in 0..300 {
+            let kinds = ["}\n", "\n", "    x();\n", "    é();\n", "fn f() {\n", "a b\n"];
+            let count = next(900);
+            let mut old: Vec<String> = (0..count).map(|_| kinds[next(kinds.len())].to_owned()).collect();
+            old.push(["", "end"][next(2)].to_owned());
+            let mut new = old.clone();
+            for _ in 0..next(4) {
+                let at = next(new.len());
+                match next(4) {
+                    0 => new.insert(at, kinds[next(kinds.len())].to_owned()),
+                    1 => drop(new.drain(at..(at + next(9)).min(new.len() - 1).max(at))),
+                    2 => new[at] = new[at].replacen(['x', ' '], "yy", 1),
+                    _ => (0..next(5)).for_each(|k| new.insert(at, format!("    n{k}\n"))),
+                }
+            }
+            let (old, new) = (old.concat(), new.concat());
+            let mut whole = vec![];
+            for hunk in crate::editor::diff::lines_with(&old, &new, false) {
+                let kind = if hunk.left.is_empty() { LineChange::Added } else { LineChange::Modified };
+                match hunk.right.is_empty() {
+                    true => whole.push((hunk.right.start, LineChange::Deleted, false)),
+                    false => whole.extend(hunk.right.map(|line| (line, kind, false))),
+                }
+            }
+            let marks = mark(&Base::Text { head: old.clone(), index: None }, &Rope::from_str(&new));
+            assert_eq!(*marks, whole, "round {round}\n{old}\n---\n{new}");
+        }
+    }
 
     #[test]
     fn parses_porcelain_entries_and_renames() {
