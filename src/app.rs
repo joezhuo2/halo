@@ -1394,6 +1394,7 @@ impl eframe::App for Halo {
 impl Halo {
     pub(crate) fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        crate::terminal::begin_frame();
         if let Some(at) = self.reveal_at {
             if ctx.cumulative_frame_nr() >= at {
                 crate::windows::conceal(false);

@@ -1,10 +1,9 @@
-use alacritty_terminal::event::{EventListener, OnResize, WindowSize};
+use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, EventedReadWrite};
 use alacritty_terminal::vte::ansi::{Processor, Timeout};
-use eframe::egui;
 use crate::terminal_images::{Found, Picture};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -200,13 +199,13 @@ pub struct Tap<T: EventListener, P = tty::Pty> {
     pty: P,
     term: Arc<FairMutex<Term<T>>>,
     integration: Arc<Mutex<Integration>>,
-    ctx: egui::Context,
+    listener: T,
     pump: Pump,
 }
 
 impl<T: EventListener, P> Tap<T, P> {
-    pub fn new(pty: P, term: Arc<FairMutex<Term<T>>>, integration: Arc<Mutex<Integration>>, ctx: egui::Context) -> Self {
-        Self { pty, term, integration, ctx, pump: Pump::default() }
+    pub fn new(pty: P, term: Arc<FairMutex<Term<T>>>, integration: Arc<Mutex<Integration>>, listener: T) -> Self {
+        Self { pty, term, integration, listener, pump: Pump::default() }
     }
 }
 
@@ -308,7 +307,7 @@ impl<T: EventListener, P: EventedReadWrite> Read for Tap<T, P> {
             }
         }
         if processed > 0 {
-            self.ctx.request_repaint();
+            self.listener.send_event(Event::Wakeup);
         }
         Ok(0)
     }
@@ -541,7 +540,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         let (tx, rx) = channel();
         let term = Arc::new(FairMutex::new(Term::new(alacritty_terminal::term::Config::default(), &Size(24, 80), Exits(tx.clone()))));
-        let tap = Tap::new(pty, term.clone(), Arc::new(Mutex::new(Integration::default())), egui::Context::default());
+        let tap = Tap::new(pty, term.clone(), Arc::new(Mutex::new(Integration::default())), Exits(tx.clone()));
         EventLoop::new(term, Exits(tx), tap, false, false).unwrap().spawn();
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Some(7)));
     }
