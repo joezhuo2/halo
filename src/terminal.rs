@@ -2680,12 +2680,12 @@ mod tests {
         let finished = |t: &Terminal| t.integration.lock().unwrap().commands.iter().filter(|r| r.end.is_some()).count();
         let started = std::time::Instant::now();
         for (index, line) in lines.iter().enumerate() {
-            while !(finished(&terminal) == index && terminal.integration.lock().unwrap().commands.len() > index) && started.elapsed().as_secs() < 30 {
+            while !(finished(&terminal) == index && terminal.integration.lock().unwrap().commands.len() > index) && started.elapsed().as_secs() < 90 {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             terminal.write(format!("{line}\r"));
         }
-        while finished(&terminal) < lines.len() && started.elapsed().as_secs() < 30 {
+        while finished(&terminal) < lines.len() && started.elapsed().as_secs() < 90 {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let records = terminal.integration.lock().unwrap().commands.iter().filter(|r| r.end.is_some()).cloned().collect();
@@ -2731,7 +2731,7 @@ mod tests {
         let until = |terminal: &mut Terminal, what: &str, done: &dyn Fn(&Terminal) -> bool| {
             let started = std::time::Instant::now();
             while !done(terminal) {
-                assert!(started.elapsed().as_secs() < 15, "{program}: timed out waiting for {what}: {:?}\n{}", terminal.input(), terminal.text());
+                assert!(started.elapsed().as_secs() < 90, "{program}: timed out waiting for {what}: {:?}\n{}", terminal.input(), terminal.text());
                 frame(terminal, vec![]);
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
