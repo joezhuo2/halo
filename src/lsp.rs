@@ -843,10 +843,11 @@ fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 's
             if let Some(distro) = &distro {
                 map_strings(&mut message, &|text| from_wsl(distro, text));
             }
+            let quiet = matches!(message["method"].as_str(), Some("$/progress" | "window/logMessage"));
             if messages.send(message).is_err() {
                 return;
             }
-            repaint.request_repaint();
+            repaint.request_repaint_after(std::time::Duration::from_millis(if quiet { 100 } else { 0 }));
         }
         let _ = messages.send(json!({"method": "$/exit"}));
         repaint.request_repaint();
@@ -1022,13 +1023,28 @@ impl Lsp {
         true
     }
 
+    pub fn takes_lines(&self, path: &Path) -> bool {
+        let Some(server) = self.index_of(path).map(|index| &self.servers[index]).filter(|s| s.ready) else { return false };
+        let sync = &server.caps["textDocumentSync"];
+        sync.as_u64().or_else(|| sync["change"].as_u64()) == Some(2)
+    }
+
     pub fn change(&mut self, path: &Path, text: String) {
+        self.change_parts(path, json!([{"text": text}]));
+    }
+
+    pub fn change_lines(&mut self, path: &Path, lines: Vec<(usize, usize, String)>) {
+        let part = |(line, end, text): (usize, usize, String)| json!({"range": range_json((line, 0), (line, end)), "text": text});
+        self.change_parts(path, lines.into_iter().map(part).collect());
+    }
+
+    fn change_parts(&mut self, path: &Path, parts: Value) {
         let Some(index) = self.index_of(path) else { return };
         let server = &mut self.servers[index];
         let Some(entry) = server.open.get_mut(&key(path)) else { return };
         entry.1 += 1;
         let document = json!({"uri": entry.0, "version": entry.1});
-        server.notify("textDocument/didChange", json!({"textDocument": document, "contentChanges": [{"text": text}]}));
+        server.notify("textDocument/didChange", json!({"textDocument": document, "contentChanges": parts}));
         self.pull(index, path);
     }
 

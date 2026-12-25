@@ -1,4 +1,4 @@
-use super::buffer::{After, Document, Kind, Sel, is_word};
+use super::buffer::{After, Document, Kind, Sel, is_word, is_word_in, word_separators};
 use super::load::Place;
 use super::markdown::{self, Block, Kind as MdKind, MdTab, Span, Style};
 use super::{Editors, Tab, decor, image_hover, linked, links, notice, path_complete, snippet};
@@ -13,7 +13,7 @@ use eframe::egui::{
     ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2, vec2,
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +34,7 @@ pub(super) struct Lens {
 #[derive(Default)]
 pub(super) struct Lang {
     pub synced: u64,
+    pub odd_breaks: bool,
     pub attached: bool,
     pub lines: usize,
     pub requested: u64,
@@ -204,12 +205,33 @@ fn on_word(buf: &Document, head: usize) -> bool {
 pub(super) fn sync(lsp: &mut Lsp, buf: &Document, lang: &mut Lang, ctx: &egui::Context) {
     let Some(path) = buf.path.as_deref().filter(|_| !buf.read_only && !buf.large) else { return };
     if lang.synced == 0 {
-        lang.attached = buf.rope.len_bytes() < 2_000_000 && lsp.open(path, || buf.rope.to_string(), ctx);
+        let mut whole = || {
+            let text = buf.rope.to_string();
+            lang.odd_breaks = odd_breaks(&text);
+            text
+        };
+        lang.attached = buf.rope.len_bytes() < 2_000_000 && lsp.open(path, &mut whole, ctx);
         lang.lines = buf.lines();
     } else if lang.attached && lang.synced != buf.version {
-        lsp.change(path, buf.rope.to_string());
+        match changed_lines(buf, lang.synced).filter(|_| !lang.odd_breaks && lsp.takes_lines(path)) {
+            Some(lines) => lsp.change_lines(path, lines),
+            None => {
+                let text = buf.rope.to_string();
+                lang.odd_breaks = odd_breaks(&text);
+                lsp.change(path, text);
+            }
+        }
     }
     lang.synced = buf.version;
+}
+
+fn odd_breaks(text: &str) -> bool {
+    text.contains(['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'])
+}
+
+fn changed_lines(buf: &Document, since: u64) -> Option<Vec<(usize, usize, String)>> {
+    let lines = buf.touched(since)?.into_iter().map(|(line, was)| (line, was.trim_end_matches('\n').encode_utf16().count(), buf.line_text(line)));
+    Some(lines.collect())
 }
 
 fn tone(name: &str) -> u8 {
@@ -327,7 +349,10 @@ fn local_items(buf: &Document, words: bool) -> Vec<Completion> {
     if words && buf.rope.len_bytes() < 2_000_000 {
         let text = buf.rope.to_string();
         let starts = |word: &&str| word.len() >= 3 && !word.starts_with(|c: char| c.is_ascii_digit());
-        let found: std::collections::BTreeSet<&str> = text.split(|c: char| !is_word(c)).filter(starts).collect();
+        let separators = word_separators();
+        let found: HashSet<&str> = text.split(|c: char| !is_word_in(c, separators)).filter(starts).collect();
+        let mut found: Vec<&str> = found.into_iter().collect();
+        found.sort_unstable();
         items.extend(found.into_iter().take(3000).map(|word| item(word, word, 1, "")));
     }
     items
@@ -2416,6 +2441,33 @@ mod tests {
         let doc = editors.docs.values().next().unwrap();
         assert!(doc.buf.version != start && doc.lang.synced == doc.buf.version);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn servers_that_take_ranges_get_only_the_edited_lines() {
+        let path = std::env::temp_dir().join("halo-lines-test.rs");
+        let mut buf = Document::from_text("one\n\u{1f600} two\nthree\n", String::new());
+        buf.path = Some(path.clone());
+        let (mut lsp, mut lang, mut sels) = (Lsp::default(), Lang::default(), vec![]);
+        let ctx = egui::Context::default();
+        let (sent, _reply) = lsp.fake(&path, json!({"textDocumentSync": {"openClose": true, "change": 2}}));
+        (lang.synced, lang.attached) = (buf.version, true);
+        let mut edit = |lang: &mut Lang, edits: Vec<(usize, usize, &str)>| {
+            buf.apply(&mut sels, edits.into_iter().map(|e| (e.0, e.1, e.2.to_owned())).collect(), Kind::Other, After::Carets);
+            sync(&mut lsp, &buf, lang, &ctx);
+            let message: Value = serde_json::from_str(sent.try_recv().unwrap().split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(message["method"], "textDocument/didChange");
+            (message["params"]["contentChanges"].clone(), buf.rope.to_string())
+        };
+        let part = |line: usize, end: usize, text: &str| json!({"range": lsp::range_json((line, 0), (line, end)), "text": text});
+        assert_eq!(edit(&mut lang, vec![(5, 5, "x")]).0, json!([part(1, 6, "\u{1f600}x two")]));
+        assert_eq!(edit(&mut lang, vec![(0, 1, ""), (11, 13, "TH")]).0, json!([part(0, 3, "ne"), part(2, 5, "THree")]));
+        let (whole, text) = edit(&mut lang, vec![(0, 0, "a\nb")]);
+        assert_eq!(whole, json!([{"text": text}]));
+        let (whole, text) = edit(&mut lang, vec![(0, 0, "\u{2028}")]);
+        assert_eq!(whole, json!([{"text": text}]));
+        let (whole, text) = edit(&mut lang, vec![(0, 0, "c")]);
+        assert_eq!(whole, json!([{"text": text}]), "line numbers differ between the server and Halo here");
     }
 
     #[test]

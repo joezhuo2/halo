@@ -336,7 +336,11 @@ pub(super) fn is_word_in(c: char, mask: [u64; 2]) -> bool {
 }
 
 pub fn is_word(c: char) -> bool {
-    is_word_in(c, SEPARATORS.each_ref().map(|s| s.load(std::sync::atomic::Ordering::Relaxed)))
+    is_word_in(c, word_separators())
+}
+
+pub(super) fn word_separators() -> [u64; 2] {
+    SEPARATORS.each_ref().map(|s| s.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 fn map_pos(edits: &[(usize, usize, String)], pos: usize) -> usize {
