@@ -9,12 +9,22 @@ pub(super) type Cache = (Option<u64>, Vec<FoldRange>);
 
 pub(super) fn cached<'a>(buf: &Document, lang: &Lang, cache: &'a mut Cache) -> &'a [FoldRange] {
     if cache.0 != Some(buf.version) {
-        let lines: Vec<Cow<str>> = buf.rope.lines().map(Cow::from).collect();
         let (open, close) = comment_tokens(buf.path.as_deref());
-        let line_comment = close.is_none().then_some(open);
-        *cache = (Some(buf.version), ranges(&lines, lang.folding.as_deref(), line_comment, block_tokens(buf.path.as_deref())));
+        let (line_comment, block) = (close.is_none().then_some(open), block_tokens(buf.path.as_deref()));
+        if !cache.0.is_some_and(|since| buf.unchanged(since, |line| shape(line, line_comment, block))) {
+            let lines: Vec<Cow<str>> = buf.rope.lines().map(Cow::from).collect();
+            cache.1 = ranges(&lines, lang.folding.as_deref(), line_comment, block);
+        }
+        cache.0 = Some(buf.version);
     }
     &cache.1
+}
+
+fn shape(line: &str, line_comment: Option<&str>, block: Option<(&str, &str)>) -> (Option<bool>, Option<usize>, bool, Option<(bool, bool)>) {
+    let text = line.trim_end();
+    let indent = text.len() - text.trim_start_matches([' ', '\t']).len();
+    let block = block.map(|(open, close)| (line.trim_start().strip_prefix(open).is_some_and(|rest| !rest.contains(close)), line.contains(close)));
+    (marker(line), (indent < text.len()).then_some(indent), line_comment.is_some_and(|open| line.trim().starts_with(open)), block)
 }
 
 fn ranges(lines: &[Cow<str>], server: Option<&[FoldRange]>, line_comment: Option<&str>, block: Option<(&str, &str)>) -> Vec<FoldRange> {
@@ -133,6 +143,20 @@ mod tests {
 
     fn lines(text: &str) -> Vec<Cow<'_, str>> {
         text.split_inclusive('\n').map(Cow::Borrowed).collect()
+    }
+
+    #[test]
+    fn an_edit_that_keeps_the_shape_of_its_line_keeps_the_ranges() {
+        let mut buf = Document::from_text("fn a() {\n    // one\n    // two\n    // three\n    b();\n}\n/* c\n d */\n", "a.rs".into());
+        buf.path = Some("a.rs".into());
+        let (lang, mut sels, mut cache) = (Lang::default(), vec![], (None, vec![]));
+        for (line, col, text) in [(4, 5, "x"), (2, 4, "x"), (2, 4, "\u{8}"), (4, 0, "    "), (5, 1, " // end"), (7, 3, "*/"), (6, 4, "*/"), (0, 0, "/* "), (3, 0, "\n"), (1, 4, "#region ")] {
+            let at = buf.line_start(line) + col;
+            let edit = if text == "\u{8}" { (at, at + 1, String::new()) } else { (at, at, text.to_owned()) };
+            cached(&buf, &lang, &mut cache);
+            buf.apply(&mut sels, vec![edit], super::super::buffer::Kind::Other, super::super::buffer::After::Carets);
+            assert_eq!(cached(&buf, &lang, &mut cache), cached(&buf, &lang, &mut (None, vec![])), "{line} {text:?}\n{}", buf.rope);
+        }
     }
 
     #[test]

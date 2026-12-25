@@ -1,6 +1,10 @@
-use ropey::Rope;
+use ropey::{Rope, RopeSlice};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+const MOST_LINES: usize = 64;
+const LONG_LINE: usize = 10_000;
 
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
 
@@ -188,7 +192,7 @@ pub struct Document {
     saved: u64,
     nodes: Vec<Node>,
     cur: usize,
-    moves: Vec<(u64, u64, EditList)>,
+    moves: Vec<(u64, u64, EditList, Option<Vec<(usize, String)>>)>,
     pub edited: Option<(u64, usize)>,
     pub dirty_from: Option<usize>,
     pub note: Option<String>,
@@ -701,9 +705,18 @@ impl Document {
         let mut delta = 0isize;
         let mut changes = Vec::with_capacity(merged.len());
         let mut ends = Vec::with_capacity(merged.len());
+        let count = self.lines();
+        let mut was: Option<Vec<(usize, String)>> = Some(vec![]);
         for (start, end, text) in &merged {
             let at = (*start as isize + delta) as usize;
             let until = at + (end - start);
+            let line = self.line_of(at);
+            was = was.filter(|w| w.len() < MOST_LINES && self.line_of(until) == line && !text.contains(['\r', '\n']) && self.rope.line(line).len_bytes() < LONG_LINE);
+            if let Some(was) = &mut was
+                && was.last().is_none_or(|w| w.0 != line)
+            {
+                was.push((line, self.rope.line(line).to_string()));
+            }
             let removed = self.rope.slice(at..until).to_string();
             if until > at {
                 self.rope.remove(at..until);
@@ -714,6 +727,7 @@ impl Document {
             let inserted = text.chars().count();
             ends.push(at + inserted);
             delta += inserted as isize - (end - start) as isize;
+            was = was.filter(|_| self.lines() == count);
             changes.push(Change { pos: at, removed, inserted: text.clone() });
         }
         *sels = match after {
@@ -729,8 +743,87 @@ impl Document {
         if self.moves.len() >= 8 {
             self.moves.remove(0);
         }
-        self.moves.push((from, self.version, merged));
+        self.moves.push((from, self.version, merged, was));
         true
+    }
+
+    pub fn touched(&self, since: u64) -> Option<Vec<(usize, &str)>> {
+        let (mut version, mut lines) = (since, Vec::<(usize, &str)>::new());
+        for (from, to, _, was) in &self.moves {
+            if *from == version {
+                for (line, text) in was.as_ref()? {
+                    if lines.iter().all(|l| l.0 != *line) {
+                        lines.push((*line, text));
+                    }
+                }
+                version = *to;
+            }
+        }
+        (version == self.version).then_some(lines)
+    }
+
+    pub fn unchanged<T: PartialEq>(&self, since: u64, of: impl Fn(&str) -> T) -> bool {
+        self.touched(since).is_some_and(|lines| lines.iter().all(|(line, was)| of(was) == of(&Cow::from(self.rope.line(*line)))))
+    }
+
+    pub fn widest(&self, since: u64, widest: usize) -> usize {
+        let len = |line: RopeSlice| line.len_chars() - usize::from(line.len_chars() > 0 && line.char(line.len_chars() - 1) == '\n');
+        let known = self.touched(since).and_then(|lines| {
+            lines.iter().try_fold(widest, |most, (line, was)| {
+                let now = len(self.rope.line(*line));
+                (now >= widest || was.trim_end_matches('\n').chars().count() < widest).then_some(most.max(now))
+            })
+        });
+        known.unwrap_or_else(|| self.rope.lines().map(len).max().unwrap_or(0))
+    }
+
+    pub fn nest(&self, since: u64, depths: &mut Vec<u32>) {
+        let after = |line: RopeSlice, depth: u32| {
+            line.chars().fold(depth, |depth, c| match c {
+                '(' | '[' | '{' => depth + 1,
+                ')' | ']' | '}' => depth.saturating_sub(1),
+                _ => depth,
+            })
+        };
+        let Some(lines) = self.touched(since).filter(|_| depths.len() == self.lines()) else {
+            let mut depth = 0;
+            let before = |line| {
+                let next = after(line, depth);
+                std::mem::replace(&mut depth, next)
+            };
+            *depths = self.rope.lines().map(before).collect();
+            return;
+        };
+        let lines = lines.iter().map(|l| l.0);
+        let Some((first, last)) = lines.clone().min().zip(lines.max()) else { return };
+        let mut depth = depths[first];
+        for (line, text) in (first..).zip(self.rope.lines_at(first)) {
+            if line > last && depths[line] == depth {
+                break;
+            }
+            depths[line] = depth;
+            depth = after(text, depth);
+        }
+    }
+
+    pub fn scopes(&self, from: usize) -> Vec<usize> {
+        let blank = |l: usize| self.indent_of(l) >= self.line_len(l);
+        let mut indent = (from..self.lines().min(from + 40)).find(|l| !blank(*l)).map_or(0, |l| self.indent_of(l));
+        let (mut chain, mut lines) = (vec![], self.rope.lines_at(from.min(self.lines())));
+        for line in (0..from).rev().take(5000) {
+            if indent == 0 {
+                break;
+            }
+            let Some(text) = lines.prev() else { break };
+            let lead = text.chars().take(indent).position(|c| c != ' ' && c != '\t');
+            if let Some(at) = lead.filter(|at| text.char(*at) != '\n') {
+                indent = at;
+                chain.push(line);
+            }
+        }
+        chain.reverse();
+        chain.truncate(5);
+        chain
     }
 
     pub fn mapped(&self, version: u64, pos: usize) -> Option<usize> {
@@ -738,7 +831,7 @@ impl Document {
     }
 
     pub fn mapped_unless(&self, mut version: u64, mut pos: usize, stays: impl Fn(&str) -> bool) -> Option<usize> {
-        for (from, to, edits) in &self.moves {
+        for (from, to, edits, _) in &self.moves {
             if *from == version {
                 if edits.iter().any(|e| e.0 < pos && pos < e.1) {
                     return None;
@@ -1831,6 +1924,10 @@ impl Document {
         merge_sels(sels);
     }
 
+    pub fn conflict_mark(line: &str) -> Option<usize> {
+        ["<<<<<<<", "|||||||", "=======", ">>>>>>>"].iter().position(|mark| line.starts_with(mark))
+    }
+
     pub fn conflicts(&self) -> Vec<[usize; 4]> {
         let mut out = vec![];
         let mut open: Option<[usize; 3]> = None;
@@ -1912,6 +2009,67 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_edit_leaves_known_matches_a_full_scan() {
+        let mut seed = 9u64;
+        let mut next = |limit: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % limit
+        };
+        let naive = |buf: &Document, from: usize| {
+            let blank = |l: usize| buf.indent_of(l) >= buf.line_len(l);
+            let mut indent = (from..buf.lines().min(from + 40)).find(|l| !blank(*l)).map_or(0, |l| buf.indent_of(l));
+            let mut chain = vec![];
+            for l in (0..from).rev().filter(|l| !blank(*l)) {
+                if buf.indent_of(l) < indent {
+                    indent = buf.indent_of(l);
+                    chain.push(l);
+                }
+            }
+            chain.reverse();
+            chain.truncate(5);
+            chain
+        };
+        let body = "fn a() {\n    if (b) {\n\tc[1]();\n        // d\n    }\n\n}\n<<<<<<< x\n=======\n    e\n>>>>>>> y";
+        let (mut kept, mut edits) = (0, 0);
+        for _ in 0..40 {
+            let mut buf = Document::from_text(&body.repeat(3), String::new());
+            let mut sels = vec![Sel::caret(0)];
+            let (mut seen, mut depths, mut widest, mut marks) = (0, vec![], 0, vec![]);
+            for step in 0..40 {
+                widest = buf.widest(seen, widest);
+                buf.nest(seen, &mut depths);
+                if !buf.unchanged(seen, Document::conflict_mark) {
+                    marks = buf.conflicts();
+                }
+                kept += usize::from(buf.touched(seen).is_some());
+                seen = buf.version;
+                let text = buf.rope.to_string();
+                assert_eq!(widest, text.split('\n').map(|l| l.chars().count()).max().unwrap(), "step {step}\n{text}");
+                let (mut fresh, from) = (vec![], next(buf.lines()));
+                buf.nest(u64::MAX, &mut fresh);
+                assert_eq!(depths, fresh, "step {step}\n{text}");
+                assert_eq!(marks, buf.conflicts(), "step {step}\n{text}");
+                assert_eq!(buf.scopes(from), naive(&buf, from), "line {from}\n{text}");
+                for _ in 0..next(3) {
+                    let count = 1 + next(2);
+                    let list = (0..count).map(|_| {
+                        let at = next(buf.len());
+                        let to = (at + [0, 0, 1, 9][next(4)]).min(buf.len());
+                        (at, to, ["x", "(", "}", "=", "\n", "", " ", "long text", "()"][next(9)].to_owned())
+                    });
+                    let list = list.collect();
+                    edits += 1;
+                    match next(8) {
+                        0 => drop(buf.undo(&mut sels)),
+                        _ => drop(buf.apply(&mut sels, list, Kind::Other, After::Carets)),
+                    }
+                }
+            }
+        }
+        assert!(kept > 600 && edits > 1000, "{kept} of 1600 after {edits} edits");
+    }
 
     fn doc(text: &str) -> Document {
         Document::from_text(text, "t".into())
