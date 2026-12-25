@@ -23,11 +23,22 @@ pub type Spans = Arc<Vec<(usize, Color32)>>;
 pub struct Highlighter {
     syntax: Option<&'static SyntaxReference>,
     pub language: String,
-    checkpoints: Vec<(ParseState, HighlightState)>,
-    cache: HashMap<usize, Spans>,
-    prose: HashMap<usize, Arc<Vec<Range<usize>>>>,
+    checkpoints: Vec<Arc<State>>,
+    cache: HashMap<usize, Painted>,
+    old: HashMap<usize, Painted>,
+    lines: usize,
     spell: bool,
     key: Option<Key>,
+}
+
+type State = (ParseState, HighlightState);
+
+struct Painted {
+    before: Arc<State>,
+    after: Arc<State>,
+    text: Box<str>,
+    spans: Spans,
+    prose: Arc<Vec<Range<usize>>>,
 }
 
 type Key = ([Color32; 15], usize, u8);
@@ -343,7 +354,8 @@ impl Highlighter {
             language: syntax.map_or("Plain Text", |s| s.name.as_str()).to_owned(),
             checkpoints: vec![],
             cache: HashMap::new(),
-            prose: HashMap::new(),
+            old: HashMap::new(),
+            lines: 0,
             spell: false,
             key: None,
         }
@@ -367,53 +379,74 @@ impl Highlighter {
 
     pub fn invalidate(&mut self, line: usize) {
         self.checkpoints.truncate(line / STEP + 1);
-        self.cache.retain(|l, _| *l < line);
-        self.prose.retain(|l, _| *l < line);
+        self.old.extend(self.cache.extract_if(|l, _| *l >= line));
+    }
+
+    fn clear(&mut self) {
+        self.cache.clear();
+        self.old.clear();
     }
 
     pub fn set_spell(&mut self, on: bool) {
         if std::mem::replace(&mut self.spell, on) != on {
-            self.cache.clear();
-            self.prose.clear();
+            self.clear();
         }
     }
 
     pub fn prose(&self, line: usize) -> Option<&Arc<Vec<Range<usize>>>> {
-        self.prose.get(&line)
+        self.cache.get(&line).filter(|_| self.spell).map(|l| &l.prose)
     }
 
     pub fn get(&self, line: usize) -> Option<&Spans> {
-        self.cache.get(&line)
+        self.cache.get(&line).map(|l| &l.spans)
     }
 
     pub fn ensure(&mut self, rope: &Rope, lines: Range<usize>, theme: &Theme, budget: Duration) -> bool {
         let Some(syntax) = self.syntax else { return true };
         if self.key != Some(key(theme)) {
             self.checkpoints.clear();
-            self.cache.clear();
-            self.prose.clear();
+            self.clear();
             self.key = Some(key(theme));
         }
         let end = lines.end.min(rope.len_lines());
-        let Some(first) = (lines.start..end).find(|l| !self.cache.contains_key(l)) else { return true };
+        let missing = |l: &usize| !self.cache.contains_key(l);
+        let Some((first, last)) = (lines.start..end).find(missing).zip((lines.start..end).rfind(missing)) else {
+            if self.old.is_empty() {
+                self.lines = rope.len_lines();
+            }
+            return true;
+        };
         let set = syntaxes();
         let colors = syn_theme(theme);
         let highlighter = SynHighlighter::new(&colors);
         if self.checkpoints.is_empty() {
-            self.checkpoints.push((ParseState::new(syntax), HighlightState::new(&highlighter, ScopeStack::new())));
+            self.checkpoints.push(Arc::new((ParseState::new(syntax), HighlightState::new(&highlighter, ScopeStack::new()))));
         }
         let index = (first / STEP).min(self.checkpoints.len() - 1);
-        let (mut parse, mut state) = self.checkpoints[index].clone();
+        let (keep, shift) = (first / STEP * STEP, self.lines as isize - rope.len_lines() as isize);
+        let mut now = self.checkpoints[index].clone();
         let started = Instant::now();
-        let mut line = index * STEP;
-        while line < end {
+        for line in index * STEP..=last {
             if line.is_multiple_of(STEP) && line / STEP >= self.checkpoints.len() {
-                self.checkpoints.push((parse.clone(), state.clone()));
+                self.checkpoints.push(now.clone());
                 if started.elapsed() > budget {
                     return false;
                 }
             }
+            if let Some(painted) = self.cache.get(&line) {
+                now = painted.after.clone();
+                continue;
+            }
             let slice = rope.line(line);
+            let same = line.checked_add_signed(shift).and_then(|l| self.old.remove(&l)).filter(|o| o.before == now && slice == *o.text);
+            if let Some(painted) = same {
+                now = painted.after.clone();
+                self.cache.insert(line, painted);
+                continue;
+            }
+            let before = (line >= keep).then(|| now.clone());
+            let (parse, state) = Arc::make_mut(&mut now);
+            let mut kept = Box::default();
             let mut spans: Vec<(usize, Color32)> = vec![];
             let mut prose = vec![];
             if slice.len_bytes() <= MAX_LINE {
@@ -424,7 +457,7 @@ impl Highlighter {
                 }
                 let flags = self.key.map_or(0, |k| k.2);
                 let comments = if flags != 0 { comment_spans(&text, state.path.clone(), &ops) } else { vec![] };
-                for (style, _, range) in RangedHighlightIterator::new(&mut state, &ops, &text, &highlighter) {
+                for (style, _, range) in RangedHighlightIterator::new(state, &ops, &text, &highlighter) {
                     let c = style.foreground;
                     let c = Color32::from_rgb(c.r, c.g, c.b);
                     match spans.last_mut() {
@@ -435,19 +468,22 @@ impl Highlighter {
                 if !comments.is_empty() {
                     spans = decorate(&text, spans, &comments, theme, flags);
                 }
-            }
-            if line >= lines.start {
-                self.cache.insert(line, Arc::new(spans));
-                if self.spell {
-                    self.prose.insert(line, Arc::new(prose));
+                if before.is_some() {
+                    kept = text.into();
                 }
             }
-            line += 1;
+            if let Some(before) = before {
+                if now == before {
+                    now = before.clone();
+                }
+                self.cache.insert(line, Painted { before, after: now.clone(), text: kept, spans: Arc::new(spans), prose: Arc::new(prose) });
+            }
         }
+        self.old.clear();
+        self.lines = rope.len_lines();
         if self.cache.len() > 3000 {
             let (low, high) = (lines.start.saturating_sub(300), end + 300);
             self.cache.retain(|l, _| *l >= low && *l < high);
-            self.prose.retain(|l, _| *l >= low && *l < high);
         }
         true
     }
@@ -501,6 +537,44 @@ mod tests {
         let plain = painted("a.rs", "// TODO: x\n// ! y\n");
         comments(true, true);
         assert!(plain.iter().flatten().all(|s| s.1 == t.syntax.comment), "{plain:?}");
+    }
+
+    #[test]
+    fn edits_leave_the_same_colors_as_a_fresh_highlight() {
+        let theme = Theme::dark();
+        let body = "fn a(x: &str) -> u32 {\n    // note TODO\n    let s = \"one\";\n    /* two\n    three */ let y = 'c';\n    r#\"raw\n    text\"#;\n}\n\n";
+        let mut rope = Rope::from_str(&body.repeat(40));
+        let mut h = Highlighter::new(Some(Path::new("a.rs")), &rope);
+        h.set_spell(true);
+        let check = |h: &mut Highlighter, rope: &Rope, lines: Range<usize>, what: &str| {
+            assert!(h.ensure(rope, lines.clone(), &theme, Duration::MAX));
+            let mut fresh = Highlighter::new(Some(Path::new("a.rs")), rope);
+            fresh.set_spell(true);
+            assert!(fresh.ensure(rope, 0..rope.len_lines(), &theme, Duration::MAX));
+            for l in lines {
+                assert_eq!(h.get(l), fresh.get(l), "{what}: line {l}");
+                assert_eq!(h.prose(l), fresh.prose(l), "{what}: line {l}");
+            }
+        };
+        check(&mut h, &rope, 100..160, "first view");
+        check(&mut h, &rope, 90..150, "scrolled up");
+        check(&mut h, &rope, 170..230, "scrolled down");
+        for (line, text) in [(120, "x"), (110, "/*"), (112, "*/"), (111, "\n\n"), (175, "\""), (175, "\""), (100, "r#\""), (5, "/* "), (180, "\n")] {
+            rope.insert(rope.line_to_char(line), text);
+            h.invalidate(line);
+            check(&mut h, &rope, 100..160, text);
+            check(&mut h, &rope, 160..200, text);
+        }
+        for line in [111, 150, 6] {
+            rope.remove(rope.line_to_char(line)..rope.line_to_char(line + 2));
+            h.invalidate(line);
+            check(&mut h, &rope, 100..160, "removed");
+        }
+        rope.insert(rope.line_to_char(150), "a\n");
+        h.invalidate(150);
+        rope.insert(rope.line_to_char(105), "b\n");
+        h.invalidate(105);
+        check(&mut h, &rope, 100..160, "two edits between frames");
     }
 
     #[test]
