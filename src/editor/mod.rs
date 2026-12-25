@@ -71,7 +71,7 @@ use buffer::{After, Kind, Motion, Sel, Take, hidden, is_word, merge_sels};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, Event, EventFilter, FontId, Id, Key, Layout, PointerButton,
-    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, ViewportCommand, pos2,
+    Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, ViewportCommand, pos2,
     scroll_area::{ScrollBarVisibility, ScrollSource}, vec2,
 };
 use highlight::{Highlighter, Spans};
@@ -81,6 +81,7 @@ pub use table_view::{NULL, quote as quote_field};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub fn configure(settings: &Settings) {
@@ -3933,7 +3934,15 @@ impl Editors {
             let (count, step) = if scale >= 1.0 { (total, scale) } else { (mm.height() as usize, 1.0) };
             let color = ui::with_alpha(theme.text_dim, 0.4);
             let column_w = 0.75 * char_w / glyph_w;
-            for i in 0..count {
+            let map = Id::new(("minimap_bars", g));
+            let key = (secret.is_none() && styled.lines.is_empty()).then(|| {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                (buf.version, color, [mm.min.x, mm.min.y, mm.max.x, mm.max.y, column_w, ctx.pixels_per_point()].map(f32::to_bits)).hash(&mut hasher);
+                hasher.finish()
+            });
+            let known = ctx.data(|d| d.get_temp::<(Option<u64>, Arc<egui::Mesh>)>(map)).filter(|(at, _)| key.is_some() && *at == key);
+            let mut bars = vec![];
+            for i in 0..if known.is_some() { 0 } else { count } {
                 let line = if scale >= 1.0 { i } else { (i as f32 / scale) as usize };
                 if line >= total {
                     break;
@@ -3962,7 +3971,7 @@ impl Editors {
                         let (a, b) = (columns[a.min(shown_chars)], columns[b.min(shown_chars)]);
                         if a == b { continue }
                         let r = Rect::from_min_max(pos2(x + a as f32 * column_w, y), pos2(x + b as f32 * column_w, y + step.max(1.0)));
-                        p.rect_filled(r, CornerRadius::ZERO, theme.mark_styles[style as usize]);
+                        bars.push(Shape::rect_filled(r, CornerRadius::ZERO, theme.mark_styles[style as usize]));
                     }
                 }
                 if indent >= len {
@@ -3970,7 +3979,21 @@ impl Editors {
                 }
                 let y = mm.top() + i as f32 * step;
                 let bar = Rect::from_min_max(pos2(mm.left() + 6.0 + indent as f32 * column_w, y), pos2(mm.left() + 6.0 + len as f32 * column_w, y + (step - 0.5).max(1.0)));
-                p.rect_filled(bar, CornerRadius::ZERO, color);
+                bars.push(Shape::rect_filled(bar, CornerRadius::ZERO, color));
+            }
+            match (known, key) {
+                (Some((_, mesh)), _) => drop(p.add(mesh)),
+                (None, None) => p.extend(bars),
+                (None, Some(_)) => {
+                    let mut mesh = egui::Mesh::default();
+                    let mut tessellator = egui::epaint::Tessellator::new(ctx.pixels_per_point(), ctx.tessellation_options(|o| *o), [0, 0], vec![]);
+                    bars.into_iter().for_each(|bar| tessellator.tessellate_shape(bar, &mut mesh));
+                    mesh.vertices.shrink_to_fit();
+                    mesh.indices.shrink_to_fit();
+                    let mesh = Arc::new(mesh);
+                    ctx.data_mut(|d| d.insert_temp(map, (key, mesh.clone())));
+                    p.add(mesh);
+                }
             }
             for (line, kind, staged) in changes.iter().flat_map(|c| c.iter()) {
                 let color = match kind {
