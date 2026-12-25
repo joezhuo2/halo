@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 const SHOWN_GAP: Duration = Duration::from_millis(16);
 const HIDDEN_GAP: Duration = Duration::from_millis(500);
 const BURST: Duration = Duration::from_millis(48);
+const EGUI_EARLY: Duration = Duration::from_micros(16_667);
 
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 
@@ -92,7 +93,7 @@ impl Proxy {
         let gap = if self.shared.drawn.load(Ordering::Relaxed) + 1 < frame { HIDDEN_GAP } else { SHOWN_GAP };
         let wait = self.shared.pace.lock().unwrap().wait(Instant::now(), frame, gap);
         if let Some(wait) = wait {
-            self.ctx.request_repaint_after(wait);
+            self.ctx.request_repaint_after(wait + EGUI_EARLY);
         }
     }
 }
@@ -2480,6 +2481,17 @@ mod tests {
         assert!(planned[0] > ms(400));
         assert!(late(&mut pace, 100, 1).is_some_and(|w| w > ms(300)), "a frame that ran in between plans it again");
         assert!(pace.wait(start + ms(101), 2, SHOWN_GAP).is_some_and(|w| w <= SHOWN_GAP), "showing the terminal ends the wait");
+
+        let (ctx, delays) = (egui::Context::default(), Arc::new(Mutex::new(vec![])));
+        let seen = delays.clone();
+        ctx.set_request_repaint_callback(move |info| seen.lock().unwrap().push(info.delay));
+        let now = Instant::now();
+        let pace = Mutex::new(Pace { next: Some(now + ms(10_000)), ..Default::default() });
+        let shared = Shared { pace, drawn: AtomicU64::new(0), exited: AtomicBool::new(false), title: Mutex::default(), sender: Mutex::default(), code: Mutex::default(), window: Mutex::new(START) };
+        (0..4).for_each(|_| drop(ctx.run_ui(Default::default(), |_| {})));
+        delays.lock().unwrap().clear();
+        Proxy { ctx, shared: Arc::new(shared) }.output();
+        assert!(delays.lock().unwrap()[0] > ms(10), "egui takes a frame's time off each delay: {delays:?}");
     }
 
     #[test]
