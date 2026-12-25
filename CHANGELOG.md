@@ -6,6 +6,8 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.27] - 2026-12-25
+
 ### Changed
 
 - Typing and scrolling in large files take less of the processor. In a file of
