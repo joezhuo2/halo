@@ -6,6 +6,8 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.26] - 2026-12-25
+
 ### Added
 
 - Right-click a line that is already staged and choose Unstage Selected Lines.
