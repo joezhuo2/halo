@@ -25,11 +25,48 @@ use eframe::egui::{
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const SHOWN_GAP: Duration = Duration::from_millis(16);
+const HIDDEN_GAP: Duration = Duration::from_millis(500);
+const BURST: Duration = Duration::from_millis(48);
+
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+
+pub fn begin_frame() {
+    FRAMES.fetch_add(1, Ordering::Relaxed);
+}
+
+#[derive(Default)]
+struct Pace {
+    next: Option<Instant>,
+    planned: Option<Instant>,
+    frame: u64,
+}
+
+impl Pace {
+    fn wait(&mut self, now: Instant, frame: u64, gap: Duration) -> Option<Duration> {
+        let waiting = self.planned.filter(|at| *at > now);
+        if waiting.is_some() && self.frame == frame {
+            return None;
+        }
+        let at = waiting.unwrap_or_else(|| {
+            let floor = now.checked_sub(BURST).unwrap_or(now);
+            let from = self.next.map_or(floor, |at| at.clamp(floor, now + gap));
+            self.next = Some(from + gap);
+            from.max(now)
+        });
+        (self.planned, self.frame) = (Some(at), frame);
+        Some((at - now).min(gap))
+    }
+}
 
 struct Shared {
+    pace: Mutex<Pace>,
+    drawn: AtomicU64,
     exited: AtomicBool,
     title: Mutex<Option<String>>,
     sender: Mutex<Option<EventLoopSender>>,
@@ -49,6 +86,15 @@ impl Proxy {
             let _ = sender.send(Msg::Input(text.into_bytes().into()));
         }
     }
+
+    fn output(&self) {
+        let frame = FRAMES.load(Ordering::Relaxed);
+        let gap = if self.shared.drawn.load(Ordering::Relaxed) + 1 < frame { HIDDEN_GAP } else { SHOWN_GAP };
+        let wait = self.shared.pace.lock().unwrap().wait(Instant::now(), frame, gap);
+        if let Some(wait) = wait {
+            self.ctx.request_repaint_after(wait);
+        }
+    }
 }
 
 impl EventListener for Proxy {
@@ -58,9 +104,9 @@ impl EventListener for Proxy {
             TermEvent::ResetTitle => *self.shared.title.lock().unwrap() = None,
             TermEvent::ChildExit(status) => *self.shared.code.lock().unwrap() = status.code(),
             TermEvent::Exit => self.shared.exited.store(true, Ordering::Relaxed),
-            TermEvent::PtyWrite(text) => self.reply(text),
-            TermEvent::TextAreaSizeRequest(format) => self.reply(format(*self.shared.window.lock().unwrap())),
-            _ => {}
+            TermEvent::PtyWrite(text) => return self.reply(text),
+            TermEvent::TextAreaSizeRequest(format) => return self.reply(format(*self.shared.window.lock().unwrap())),
+            _ => return self.output(),
         }
         self.ctx.request_repaint();
     }
@@ -369,10 +415,9 @@ fn run<P: EventedPty + OnResize + Send + 'static>(
     term: &Arc<FairMutex<Term<Proxy>>>,
     proxy: Proxy,
     integration: Arc<Mutex<Integration>>,
-    ctx: egui::Context,
     drain: bool,
 ) -> std::io::Result<EventLoopSender> {
-    let event_loop = EventLoop::new(term.clone(), proxy, Tap::new(pty, term.clone(), integration, ctx), drain, false)?;
+    let event_loop = EventLoop::new(term.clone(), proxy.clone(), Tap::new(pty, term.clone(), integration, proxy), drain, false)?;
     let sender = event_loop.channel();
     event_loop.spawn();
     Ok(sender)
@@ -428,13 +473,15 @@ impl Terminal {
         options.env.insert("TERM".to_owned(), "xterm-256color".to_owned());
         options.env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
         let shared = Arc::new(Shared {
+            pace: Mutex::default(),
+            drawn: AtomicU64::new(0),
             exited: AtomicBool::new(false),
             title: Mutex::new(None),
             sender: Mutex::new(None),
             code: Mutex::new(None),
             window: Mutex::new(START),
         });
-        let proxy = Proxy { ctx: ctx.clone(), shared: shared.clone() };
+        let proxy = Proxy { ctx, shared: shared.clone() };
         let config = Config { scrolling_history: look().scrollback, ..Default::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &Size { cols: 80, rows: 24 }, proxy.clone())));
         crate::terminal_restore::print(&mut term.lock(), prelude);
@@ -453,14 +500,14 @@ impl Terminal {
             link => link,
         };
         let (sender, pid, host) = match link {
-            Backend::Attach(remote, hosted) => (run(remote, &term, proxy, integration.clone(), ctx, false)?, None, Some(hosted)),
+            Backend::Attach(remote, hosted) => (run(remote, &term, proxy, integration.clone(), false)?, None, Some(hosted)),
             _ => {
                 let pty = tty::new(&options, START, id)?;
                 #[cfg(windows)]
                 let pid = pty.child_watcher().pid().map(|p| p.get());
                 #[cfg(not(windows))]
                 let pid = Some(pty.child().id());
-                (run(pty, &term, proxy, integration.clone(), ctx, task.is_some())?, pid, None)
+                (run(pty, &term, proxy, integration.clone(), task.is_some())?, pid, None)
             }
         };
         *shared.sender.lock().unwrap() = Some(sender.clone());
@@ -939,6 +986,9 @@ impl Terminal {
         let rect = ui.available_rect_before_wrap().shrink2(vec2(10.0, 4.0));
         let id = Id::new(("terminal", self.id));
         let resp = ui.interact(rect, id, Sense::click_and_drag());
+        if ctx.input(|i| i.viewport().minimized) != Some(true) {
+            self.shared.drawn.store(FRAMES.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
         crate::a11y::line_node(ui, id, ui::Role::Terminal, &self.title(), || self.caret_line());
         let look = look();
         let size = if look.size > 0.0 { look.size } else { font_size };
@@ -2404,6 +2454,32 @@ mod tests {
         assert!(filter.shows(path, &warning));
         filter.text = "clang".into();
         assert!(filter.shows(path, &warning));
+    }
+
+    #[test]
+    fn paces_repaints_for_output() {
+        let (start, ms) = (Instant::now() + Duration::from_secs(1), Duration::from_millis);
+        let mut pace = Pace::default();
+        assert_eq!(pace.wait(start, 0, SHOWN_GAP), Some(ms(0)), "the first output is drawn at once");
+        assert_eq!(pace.wait(start + ms(400), 0, SHOWN_GAP), Some(ms(0)), "and so is a keystroke's echo");
+        assert_eq!(pace.wait(start + ms(401), 0, SHOWN_GAP), Some(ms(0)), "in all its parts");
+        let mut frames = 0;
+        for i in 0..1000 {
+            let now = start + ms(1000 + i);
+            let Some(wait) = pace.wait(now, 0, SHOWN_GAP) else { continue };
+            assert!(wait <= SHOWN_GAP);
+            frames += 1;
+        }
+        assert!((60..70).contains(&frames), "{frames}");
+
+        let mut pace = Pace::default();
+        let late = |pace: &mut Pace, at: u64, frame| pace.wait(start + ms(at), frame, HIDDEN_GAP);
+        assert_eq!(late(&mut pace, 0, 0), Some(ms(0)));
+        let planned = (1..100).filter_map(|at| late(&mut pace, at, 0)).collect::<Vec<_>>();
+        assert_eq!(planned.len(), 1, "one frame is planned while hidden");
+        assert!(planned[0] > ms(400));
+        assert!(late(&mut pace, 100, 1).is_some_and(|w| w > ms(300)), "a frame that ran in between plans it again");
+        assert!(pace.wait(start + ms(101), 2, SHOWN_GAP).is_some_and(|w| w <= SHOWN_GAP), "showing the terminal ends the wait");
     }
 
     #[test]
