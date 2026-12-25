@@ -338,23 +338,32 @@ const io = (t) => t < .5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2, out = (t) => 1
 
 const FULL = [0, 0, 4320, 2700], CODE = [1000, 60, 3320, 2580], WORDS = [1000, 730, 2400, 490], THEME = [1000, 60, 3320, 2560];
 const shots = {
-  wa: [FULL, -9, 1.6], ks: [FULL, -9, 1], nb: [FULL, -9, 1], db: [FULL, -9, 1], s0: [CODE, 2.4, 6.9], pk: [CODE, 3.4, 5.6],
+  wa: [FULL, -9, 4.1], ks: [FULL, -9, 1], nb: [FULL, -9, 1], db: [FULL, -9, 1], s0: [CODE, 2.4, 6.9], pk: [CODE, 3.4, 5.6],
   s1: [WORDS, 4, 6], s2: [WORDS, 4, 6], s3: [WORDS, 4, 6], s4: [WORDS, 4, 6], s5: [WORDS, 4, 6.3], t1: [WORDS, 4.4, 6.5], t2: [WORDS, 4.4, 6.5], t3: [WORDS, 4.4, 6.5], t4: [WORDS, 4.4, 6.5], t5: [WORDS, 4.4, 7],
   cb: [[0, 0, 3400, 2640], 5.6, 8.4], ca: [FULL, 5.6, 8.4], ai: [[880, 60, 3440, 1840], 13.4, 16], kl: [THEME, 11.4, 14.4], ae: [THEME, 11.9, 15.2],
   rn: [[0, 0, 4320, 2640], 14.4, 17.2], w5: [[0, 0, 4320, 2640], 15.6, 20], te: [[0, 90, 2600, 1620], 8, 12.8], fi: [[0, 90, 2600, 1620], 8.2, 12.8],
   ht: [[0, 0, 3400, 2120], 8.6, 12.8], mg: [[0, 0, 2700, 1690], 9, 12.8], pv: [[0, 0, 2460, 1540], 9.4, 12.8], se: [[0, 0, 2700, 1690], 9.8, 12.8],
 };
+for (const n of ['te', 'fi', 'nb', 'ht', 'mg', 'pv', 'se', 'kl']) shots[n + '@'] = [shots[n][0], 8, 12.9];
+for (const n of ['te', 'fi', 'ht', 'mg', 'pv', 'se']) shots[n][1] = shots[n][2] = 99;
 const light = new Set(['ks', 'db', 'cb', 'ca', 'kl', 'te', 'fi']);
 const pics = {}, small = Math.min(innerWidth, innerHeight) < 600;
 let dirty = 2;
+const srcOf = (name) => `img/${small ? 's/' : ''}${name.replace('@', '')}.webp`, blobs = {};
+const blob = (src) => blobs[src] ??= fetch(src).then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); }).catch((e) => { delete blobs[src]; throw e; });
+async function warm() {
+  if (location.protocol === 'file:' || navigator.connection?.saveData) return;
+  for (const n of Object.keys(shots).sort((a, b) => shots[a][1] - shots[b][1])) await blob(srcOf(n)).catch(() => {});
+}
 function load(name) {
   if (pics[name]) return pics[name].ready;
-  const im = new Image(); im.decoding = 'async'; im.src = `img/${small ? 's/' : ''}${name}.webp`;
-  const p = pics[name] = { im, ok: false };
-  return p.ready = im.decode().then(() => { p.ok = true; dirty = 2; }, () => {});
+  const src = srcOf(name), p = pics[name] = { im: null, ok: false };
+  const plain = () => { const im = new Image(); im.src = src; return im.decode().then(() => im); };
+  const got = location.protocol === 'file:' || VIEWS.includes(name) ? plain() : blob(src).then((b) => name.endsWith('@') ? createImageBitmap(b, { resizeWidth: Math.round(shots[name][0][2] * L.toolScale * D), resizeQuality: 'high' }) : createImageBitmap(b)).catch(plain);
+  return p.ready = got.then((im) => { if (pics[name] !== p) { im.close?.(); return; } p.im = im; p.ok = true; dirty = 2; }, () => {});
 }
 function put(name, cx, cy, sx, sy, k) {
-  g.fillStyle = light.has(name) ? PALE : DARK; g.fillRect(-9, -9, W + 18, H + 18);
+  g.fillStyle = light.has(name.replace('@', '')) ? PALE : DARK; g.fillRect(-9, -9, W + 18, H + 18);
   const p = pics[name] || (load(name), pics[name]); if (!p.ok) return;
   const r = shots[name][0]; g.drawImage(p.im, cx + (r[0] - sx) * k, cy + (r[1] - sy) * k, r[2] * k, r[3] * k);
 }
@@ -437,7 +446,8 @@ function measure() {
   L.dx = P ? W / 2 : W * .27; L.r0 = P ? Math.min(84, W * .23) : Math.min(168, H * .19, W * .13); L.len = P ? Math.min(170, H * .2) : Math.min(H * .38, 340, W * .22);
   L.dy = P ? N + L.r0 + L.len * .62 : N + (H - N) / 2;
   L.dial = P ? { x: M, y: L.dy + L.r0 + 12, w: W - 2 * M, h: 0 } : { x: L.dx + L.r0 + 18, y: 0, w: W - M - (L.dx + L.r0 + 18), h: 0 };
-  L.dial.h = P ? H - L.dial.y - 76 : Math.min(L.dial.w / 1.56, H - N - 130); if (!P) L.dial.y = L.dy - L.dial.h / 2;
+  L.dial.h = P ? H - L.dial.y - 76 : Math.min(L.dial.w / 1.56, H - N - 158); if (!P) L.dial.y = L.dy - L.dial.h / 2;
+  L.toolScale = P ? Math.max(L.len / 1300, L.dial.w / 1450, L.dial.h / 1620) : Math.max(L.len / 1300, L.dial.w / 2400);
   const y9 = under('#t-dark', P ? 24 : 40);
   L.theme = { x: -2, y: y9, w: W + 4, h: H - y9 + 2 };
   const k9 = P ? W / 1300 : Math.max(W / 3140, L.theme.h / 2300);
@@ -450,7 +460,7 @@ function measure() {
   else { const s = W * .6; L.aiA = { x: -2, y: y10, w: s - 6, h: b10 - y10 }; L.aiB = { x: s + 8, y: y10, w: W - s - 6, h: b10 - y10 }; const kb = L.aiB.w / 1130, ka = Math.max(L.aiA.w / 2270, L.aiA.h / 1780); L.aiCam = [[900 + L.aiA.w / 2 / ka, 80 + L.aiA.h / 2 / ka, ka], [3180 + L.aiB.w / 2 / kb, 80 + L.aiB.h / 2 / kb, kb]]; }
   const y11 = under('#t-remote', P ? 24 : 44);
   if (P) { L.ru = Math.min(.23, W / 3.5 / 461); const r = L.ru * 204; L.mach = [0, 1, 2].map((i) => [W * (.18 + .32 * i), y11 + r]); L.rwin = { x: M, y: y11 + r * 2 + Math.min(210, H * .22), w: W, h: H }; L.rwinCam = [W / .6 - 60, 1100, .3]; L.dock = [W * .5, L.rwin.y + 6]; }
-  else { L.ru = Math.min(.36, (H - y11 - 90) / 3 / 408); const r = L.ru * 204, gap = Math.min(r * 2 + 34, (H - y11 - 50) / 3); L.mach = [0, 1, 2].map((i) => [M + L.ru * 231, y11 + r + 8 + gap * i]); L.rwin = { x: W * .54, y: y11, w: W * .46 + 2, h: H - y11 + 2 }; const k = Math.max(.32, L.rwin.h / 2560); L.rwinCam = [L.rwin.w / 2 / k, 20 + L.rwin.h / 2 / k, k]; L.dock = [L.rwin.x + 40 * k, L.rwin.y + (890 - 20) * k]; }
+  else { L.low = false; L.ru = Math.min(.36, (H - y11 - 90) / 3 / 408); const r = L.ru * 204, gap = Math.min(r * 2 + 34, (H - y11 - 50) / 3); L.mach = [0, 1, 2].map((i) => [M + L.ru * 231, y11 + r + 8 + gap * i]); L.rwin = { x: W * .54, y: y11, w: W * .46 + 2, h: H - y11 + 2 }; const k = Math.max(.32, L.rwin.h / 2560); L.rwinCam = [L.rwin.w / 2 / k, 20 + L.rwin.h / 2 / k, k]; L.dock = [L.rwin.x + 40 * k, L.rwin.y + (890 - 20) * k]; if (L.ru < .2) { L.low = true; L.ru = .2; L.mach = [0, 1, 2].map((i) => [M + 47 + 104 * i, y11 + 41]); L.dock[1] = H - 60; } }
   const y12 = under('#t-share', 28);
   L.R = P ? Math.min(W * .37, (H - y12) * .3) : Math.min((H - y12 - 36) / 2, W * .23); L.sx = W / 2; L.sy = P ? mix(y12, H, .43) : y12 + (H - y12) / 2 - 8; L.sk = P ? .3 : L.R / 720;
   const end = $('.end');
@@ -467,12 +477,12 @@ function measure() {
   const nm = $('#names'), lh = L.r0 * 1.5; nm.style.width = L.r0 * 1.9 + 'px'; nm.style.height = lh + 'px'; nm.style.transform = `translate(${L.dx - L.r0 * .95}px,${L.dy - lh / 2}px)`;
   $$('#names li').forEach((li) => { li.style.height = lh + 'px'; });
   L.lh = lh;
-  const span = story.offsetHeight - H; $$('.spot').forEach((s) => { s.style.top = s.dataset.t / END * span + 'px'; });
+  const span = L.span = story.offsetHeight - H; $$('.spot').forEach((s) => { s.style.top = s.dataset.t / END * span + 'px'; });
   dirty = 3;
 }
 
 const VIEWS = ['wa', 'ks', 'nb', 'db'], heroPics = [0, 0, 0, 0], shut = [null, null, null, null], hov = [0, 0, 0, 0];
-let mouse = null, op = 0, opStar = 0, now = 0, seenHero = false;
+let mouse = null, op = 0, opStar = 0, now = 0, drawnAt = 0, seenHero = false;
 function heroOpen(i) {
   const s = shut[i]; if (!s) return 1;
   const t = cl((now - s.at) / 620);
@@ -513,7 +523,7 @@ function memory(T) {
   if (T < 2.1) hero(T); else ground(WHITE);
   const cy = L.my;
   hex(L.mx, mix(H / 2, cy, back), grow < 1 ? L.cover * grow ** 1.5 : geo(L.cover, L.big, back), SLATE);
-  const q = 1 - seg(T, 3.34, 3.44), midOld = cy - (h + s) / 2 + 4, midNew = cy + (h + s) / 2 - 4, room = h - s, own = old.offsetHeight || 200, k = Math.min(.62, room * (P ? .92 : .74) / own);
+  const q = 1 - seg(T, 3.34, 3.44), midOld = cy - (h + s) / 2 + 4, midNew = cy + (h + s) / 2 - 4, room = h - s, own = old.offsetHeight || 200, wide = Math.max(old.offsetWidth, neu.offsetWidth), k = Math.min(.62, room * (P ? .92 : .74) / own, (230 * L.big - .577 * (h + s) / 2 - 10) / (wide / 2 + .29 * own));
   place(old, L.mx, mix(H / 2 + N * .2, midOld, back), mix(1, k, back), seg(T, 1.72, 1.9) * q);
   place(neu, L.mx, midNew + (1 - pop) * 14, k, pop * q);
   if (pop <= 0) return;
@@ -585,7 +595,7 @@ function debug(T) {
   inside(() => lens(mix(W * -.02, -2, open), mid, mix(W * 1.02, W + 2, open), mid, mix(line * slit, f.h / 2, open), boxy(1 + open * .994)), () => put('db', W / 2, mid, sx, sy, k), INK_LINE);
 }
 
-const TOOLS = [['te', 1250, 800, 2500, 850], ['fi', 1250, 800, 2500, 850], ['nb', 2350, 900, 2500, 1900], ['ht', 1620, 1010, 3240, 800], ['mg', 1300, 800, 2560, 900], ['pv', 1230, 770, 2400, 1560], ['se', 1330, 830, 2560, 800], ['kl', 2260, 1900, 2400, 1740]];
+const TOOLS = [['te@', 1250, 800, 2500, 850], ['fi@', 1250, 800, 2500, 850], ['nb@', 2350, 900, 2500, 1900], ['ht@', 1620, 1010, 3240, 800], ['mg@', 1300, 800, 2560, 900], ['pv@', 1230, 770, 2400, 1560], ['se@', 1330, 830, 2560, 800], ['kl@', 2260, 1900, 2400, 1740]];
 const names = $('#names'), stop = (i) => 9.86 + .36 * i;
 let dialAt = 0;
 $$('#names li').forEach((li, i) => {
@@ -615,7 +625,7 @@ function dial(T) {
     }
     if (first && enter < 1) {
       const thin = Math.abs(enter - .5) * 2, late = enter > .5, a = L.debug, b = L.dial, ax = P ? L.dx : mix(a.x, b.x, enter), w = mix(a.w, b.w, enter), h = mix(a.h, b.h, enter), y = mix(a.y, b.y, enter), x = mix(a.x, b.x, enter);
-      inside(() => boxLens({ x, y, w, h }, late ? thin * 2 : 2 - (1 - thin) * 2, P), () => late ? put('te', x + w / 2, y + h / 2, sx, sy, k) : put('db', x + w / 2, y + h / 2, ...L.debugCam), INK_LINE); continue;
+      inside(() => boxLens({ x, y, w, h }, late ? thin * 2 : 2 - (1 - thin) * 2, P), () => late ? put('te@', x + w / 2, y + h / 2, sx, sy, k) : put('db', x + w / 2, y + h / 2, ...L.debugCam), INK_LINE); continue;
     }
     inside(() => lens(mx - ux * len / 2, my - uy * len / 2, mx + ux * len / 2, my + uy * len / 2, thk, boxy(1 + open)), () => put(pic, mx, my, sx, sy, k), INK_LINE);
   }
@@ -679,9 +689,9 @@ function remote(T) {
   });
   const w = L.rwin, o = on * (1 - off) * 2;
   if (o > .01) { const [sx, sy, k] = L.rwinCam; inside(() => P ? lens(w.x, w.y + w.h / 2, w.x + w.w, w.y + w.h / 2, w.h / 2 * Math.min(1, o), boxy(Math.max(1, o))) : leaf(w.x, w.y, w.x + w.w, w.y + w.h, o), () => put('rn', w.x + w.w / 2, P ? w.y : w.y + w.h / 2, sx, P ? 0 : sy, k), ICE_LINE); }
-  const lo = L.mach[i0], hi = L.mach[Math.min(2, i0 + 1)], t = sel - i0, hx = L.ru * (P ? 0 : 231), hy = P ? L.ru * 204 : 0;
+  const lo = L.mach[i0], hi = L.mach[Math.min(2, i0 + 1)], t = sel - i0, down = P || L.low, hx = L.ru * (down ? 0 : 231), hy = down ? L.ru * 204 : 0;
   const a0 = [mix(lo[0], hi[0], t) + hx, mix(lo[1], hi[1], t) + hy], b0 = L.dock, len = Math.hypot(b0[0] - a0[0], b0[1] - a0[1]);
-  const turn = seg(T, 16.88, 17.24), v = L.R * Math.SQRT1_2, fat = mix(.36, .2, Math.abs(Math.sin(Math.PI * (sel % 1))));
+  const turn = seg(T, 16.88, 17.24), v = L.R * Math.SQRT1_2, fat = (L.low ? .5 : 1) * mix(.36, .2, Math.abs(Math.sin(Math.PI * (sel % 1))));
   const A = [mix(a0[0], L.sx, turn), mix(a0[1], L.sy + v, turn)], B = [mix(b0[0], L.sx, turn), mix(b0[1], L.sy - v, turn)];
   const thk = mix(len * fat * .5 * on, L.R * (1 - Math.SQRT1_2), turn) , mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2;
   const slim = Math.min(thk, Math.hypot(B[0] - A[0], B[1] - A[1]) * .2075);
@@ -795,8 +805,17 @@ let cueAt = 1e12, pressedMark = false;
 
 const RESTS = [0, 1.2, 2.1, 3.1, 4.92, 6.4, 7.5, 7.9, 9.1, ...TOOLS.map((_, i) => stop(i)), 13.2, 14.2, 15.3, 16.06, 16.34, 16.62, 17.9, END];
 let T = 0, last = 0, drawn = -1;
-const raw = () => cl(scrollY / Math.max(1, story.offsetHeight - H)) * END;
-function near(list) { return pics && Object.entries(shots).forEach(([n, [, a, b]]) => { if (T > a - 1 && T < b + .6) load(n); }); }
+const raw = () => cl(scrollY / Math.max(1, L.span)) * END;
+const AGAIN = { ca: [16.4, 20], wa: [17.8, 20], db: [7.6, 9.8] };
+let queued = null, restAt = 0;
+function near() {
+  let next = null, best = 9;
+  for (const n in shots) {
+    const [, a, b] = shots[n], g2 = AGAIN[n], away = Math.min(Math.max(a - T, T - b, 0), g2 ? Math.max(g2[0] - T, T - g2[1], 0) : 99);
+    if (away > 2.5) { if (pics[n]?.ok && a > -9) { pics[n].im.close?.(); delete pics[n]; } } else if (away < 1.4 && !pics[n] && away < best) { best = away; next = n; }
+  }
+  if (next && !queued && now > restAt) { queued = next; load(next).then(() => { queued = null; restAt = now + 50; dirty = 2; }); }
+}
 function frame(t) {
   requestAnimationFrame(frame);
   if (document.hidden) { last = t; return; }
@@ -810,7 +829,7 @@ function frame(t) {
   if (T < 1.3 && !calm.matches) {
     const f = L.flower, inHero = mouse && T < .1 && mouse[1] > f.y;
     for (let i = 0; i < 4; i++) { const qx = f.x + f.w * (i === 0 || i === 3 ? .28 : .72), qy = f.y + f.h * (i < 2 ? .28 : .72), d = inHero ? Math.hypot(mouse[0] - qx, mouse[1] - qy) / (f.w * .42) : 9, want = d < 1 ? (1 - d * d) ** 2 : 0; hov[i] += (want - hov[i]) * (1 - Math.exp(-dt * 9)); if (Math.abs(want - hov[i]) > .001) live = true; }
-    if (T < .9) live = true;
+    if (T < .9 && now - drawnAt > 24) live = true;
   }
   if (shut.some(Boolean)) live = true;
   if (T > 7 && T < 8.5) { doneTo = pressed || T > 7.72 ? 1 : 0; if (T < 7.3) pressed = false; if (done !== doneTo) { done = calm.matches ? doneTo : cl(done + Math.sign(doneTo - done) * dt / .62); live = true; } }
@@ -826,7 +845,7 @@ function frame(t) {
     live = true; const q = cl((now - play.at) / (play.to ? 322 : 460)); play.v = mix(play.from, play.to, play.to ? out(q) : io(q));
     if (q >= 1) { if (play.auto && play.to) { if (now - play.at > 322 + 1500) play = { v: 1, from: 1, to: 0, at: now, job: 1 }; } else play.job = 0; }
   }
-  if (live || T !== drawn) { chrome(T); draw(T); drawn = T; near(); }
+  if (live || T !== drawn) { chrome(T); draw(T); drawn = T; drawnAt = now; near(); }
 }
 let pulse = 0;
 
@@ -852,15 +871,15 @@ function finish() { try { sessionStorage.opened = 1; } catch {} Promise.allSettl
 function skip() { opening.speed = 10; opening.star = 1; start(); anims().forEach((a) => a.updatePlaybackRate(10)); }
 function start() { if (opening.go) return; opening.go = true; opening.star = 1; root.dataset.go = ''; if (opening.speed > 1) anims().forEach((a) => a.updatePlaybackRate(opening.speed)); }
 
-addEventListener('resize', () => { measure(); T = raw(); });
+addEventListener('resize', () => { measure(); T = raw(); for (const n in pics) if (n.endsWith('@') && pics[n].ok) { pics[n].im.close?.(); delete pics[n]; } dirty = 2; });
 document.fonts.ready.then(() => { measure(); T = raw(); });
 measure(); T = raw();
-if (calm.matches || T > .02) { op = opStar = opening.star = 1; opening.go = true; root.dataset.go = ''; root.dataset.opening = 'done'; cueAt = 0; }
+if (calm.matches || T > .02) { op = opStar = opening.star = 1; opening.go = true; root.dataset.go = ''; root.dataset.opening = 'done'; cueAt = 0; addEventListener('load', warm); }
 else {
   for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) addEventListener(type, skip, { once: true, passive: true });
   opening.star = .45;
   const quick = opening.speed > 1;
-  Promise.race([Promise.all([load('wa').then(() => { opening.star = .8; }), document.fonts.ready, wait(quick ? 0 : 420)]), wait(4000)]).then(start);
+  Promise.race([Promise.all([load('wa').then(() => { opening.star = .8; }), document.fonts.ready, wait(quick ? 0 : 420)]), wait(4000)]).then(start).then(warm);
 }
 slideMark($('nav .links'), $('nav .links i'), { hover: true });
 coastScroll(); travelLinks();
