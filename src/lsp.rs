@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 pub type Pos = (usize, usize);
 
@@ -770,7 +771,12 @@ fn capability(method: &str) -> Option<&'static str> {
     })
 }
 
+type Newest = Arc<Mutex<HashMap<String, Value>>>;
+
+const NEWEST: &str = "$/newestDiagnostics";
+
 struct Server {
+    newest: Newest,
     command: String,
     name: String,
     wsl: Option<String>,
@@ -826,7 +832,7 @@ impl Drop for Server {
     }
 }
 
-fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 'static, ctx: &egui::Context, distro: Option<String>) -> (Sender<String>, Receiver<Value>, Sender<Value>) {
+fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 'static, ctx: &egui::Context, distro: Option<String>, newest: Newest) -> (Sender<String>, Receiver<Value>, Sender<Value>) {
     let (tx, out_rx) = channel::<String>();
     let (in_tx, rx) = channel::<Value>();
     std::thread::spawn(move || {
@@ -842,6 +848,16 @@ fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 's
         while let Some(mut message) = read_message(&mut reader) {
             if let Some(distro) = &distro {
                 map_strings(&mut message, &|text| from_wsl(distro, text));
+            }
+            if message["method"] == "textDocument/publishDiagnostics"
+                && let Some(file) = message["params"]["uri"].as_str().map(str::to_owned)
+            {
+                let next = json!({"method": NEWEST, "params": file});
+                let unread = newest.lock().unwrap().insert(file, message);
+                if unread.is_some() {
+                    continue;
+                }
+                message = next;
             }
             let quiet = matches!(message["method"].as_str(), Some("$/progress" | "window/logMessage"));
             if messages.send(message).is_err() {
@@ -888,7 +904,8 @@ fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, Stri
         (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
         _ => return Err("its pipes could not be opened".into()),
     };
-    let (tx, rx, in_tx) = connect(stdin, stdout, ctx, wsl.clone());
+    let newest = Newest::default();
+    let (tx, rx, in_tx) = connect(stdin, stdout, ctx, wsl.clone(), newest.clone());
     std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             if in_tx.send(json!({"method": "$/stderr", "params": line})).is_err() {
@@ -897,6 +914,7 @@ fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, Stri
         }
     });
     Ok(Server {
+        newest,
         command: command.to_owned(),
         name: Path::new(name).file_stem().unwrap_or_default().to_string_lossy().into_owned(),
         wsl,
@@ -1162,7 +1180,7 @@ impl Lsp {
         let ((tx, out), (back, rx)) = (channel(), channel());
         let open = HashMap::from([(key(path), (uri(path), 1))]);
         let (command, name) = ("fake".to_owned(), "fake".to_owned());
-        self.servers.push(Server { command, name, wsl: None, child: None, tx, rx, init: 0, ready: true, dead: false, queued: vec![], caps, open, progress: BTreeMap::new() });
+        self.servers.push(Server { newest: Newest::default(), command, name, wsl: None, child: None, tx, rx, init: 0, ready: true, dead: false, queued: vec![], caps, open, progress: BTreeMap::new() });
         (out, back)
     }
 
@@ -1225,7 +1243,12 @@ impl Lsp {
     pub fn poll(&mut self) {
         for index in 0..self.servers.len() {
             let messages: Vec<Value> = self.servers[index].rx.try_iter().collect();
-            for message in messages {
+            for mut message in messages {
+                if message["method"] == NEWEST {
+                    let file = message["params"].as_str().unwrap_or_default();
+                    let Some(newest) = self.servers[index].newest.lock().unwrap().remove(file) else { continue };
+                    message = newest;
+                }
                 self.handle(index, message);
             }
         }
@@ -1248,7 +1271,8 @@ impl Lsp {
     pub(crate) fn fake_server(&mut self, command: &str, pull: bool, ctx: &egui::Context) -> (Receiver<(std::time::Instant, Value)>, Sender<()>) {
         let (client_reads, mut server_writes) = std::io::pipe().unwrap();
         let (server_reads, client_writes) = std::io::pipe().unwrap();
-        let (tx, rx, _) = connect(client_writes, client_reads, ctx, None);
+        let newest = Newest::default();
+        let (tx, rx, _) = connect(client_writes, client_reads, ctx, None, newest.clone());
         let ((seen_tx, seen), (go, go_rx)) = (channel(), channel::<()>());
         std::thread::spawn(move || {
             let mut reader = BufReader::new(server_reads);
@@ -1274,7 +1298,7 @@ impl Lsp {
         });
         let (name, open, progress) = (command.to_owned(), HashMap::new(), BTreeMap::new());
         let caps = if pull { json!({"diagnosticProvider": {"interFileDependencies": false, "workspaceDiagnostics": false}}) } else { json!({}) };
-        self.servers.push(Server { command: name.clone(), name, wsl: None, child: None, tx, rx, init: 0, ready: true, dead: false, queued: vec![], caps, open, progress });
+        self.servers.push(Server { newest, command: name.clone(), name, wsl: None, child: None, tx, rx, init: 0, ready: true, dead: false, queued: vec![], caps, open, progress });
         (seen, go)
     }
 
@@ -1400,6 +1424,19 @@ mod tests {
         assert_eq!(worst(&map, &root.join("src").join("other.cpp")), None);
         map.remove(&key(&main));
         assert_eq!((worst(&map, &root.join("src")), worst(&map, &root)), (None, Some(2)));
+    }
+
+    #[test]
+    fn diagnostics_that_were_replaced_before_a_frame_are_dropped() {
+        let publish = |file: &str, count: usize| frame(&json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": file, "diagnostics": vec![json!({"message": "m"}); count]}}));
+        let sent: String = (1..300).map(|count| publish("file:///a.rs", count)).chain([publish("file:///b.rs", 1), publish("file:///a.rs", 0)]).collect();
+        let newest = Newest::default();
+        let (_tx, rx, _) = connect(std::io::sink(), std::io::Cursor::new(sent), &egui::Context::default(), None, newest.clone());
+        let seen: Vec<Value> = rx.iter().take_while(|m| m["method"] != "$/exit").collect();
+        assert_eq!(seen, [json!({"method": NEWEST, "params": "file:///a.rs"}), json!({"method": NEWEST, "params": "file:///b.rs"})]);
+        let newest = newest.lock().unwrap();
+        assert_eq!(newest["file:///a.rs"]["params"]["diagnostics"], json!([]));
+        assert_eq!(newest["file:///b.rs"]["params"]["diagnostics"].as_array().unwrap().len(), 1);
     }
 
     #[test]
