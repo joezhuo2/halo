@@ -6,6 +6,18 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Right-click a line that is already staged and choose Unstage Selected Lines.
+  `Ctrl+K Ctrl+Alt+S` stages the selected lines, or unstages them when they
+  are all staged (#109).
+
+### Fixed
+
+- Reference counts above functions stay in place while you type. They update
+  once, about 3 seconds after an edit, with one shimmer through the text
+  (#108).
+
 ## [0.2.25] - 2026-12-23
 
 ### Added

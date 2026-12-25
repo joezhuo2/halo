@@ -160,7 +160,8 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   under 900 px wide), and Toggle Ignore Trim Whitespace hides changes that
   are only leading or trailing spaces. `Alt+F5` and `Shift+Alt+F5` step
   through changes. Stage, unstage or revert a single hunk or the selected
-  lines (also in the right-click menu of the editor). Click a change mark in the gutter to peek at the change. `F7` and
+  lines (also in the right-click menu of the editor). `Ctrl+K Ctrl+Alt+S`
+  stages the selected lines, or unstages them when they are all staged. Click a change mark in the gutter to peek at the change. `F7` and
   `Shift+F7` open the **accessible diff viewer**, which lists one change at
   a time, line by line, for screen readers. Unchanged runs longer than a few
   lines are collapsed; click the caret in the gutter to show one, or use
@@ -333,7 +334,8 @@ file extension.
 - **Code lenses:** reference counts sit on a line above each function,
   method and type, next to the server's own lenses such as rust-analyzer's
   Run and Debug. Click a count to peek at the places, Run to run in the
-  terminal, or Debug to debug a single test.
+  terminal, or Debug to debug a single test. Counts stay in place while
+  you type and update about 3 seconds after an edit.
 - **Rename Symbol** (`F2`) across files, **Quick Fix** and refactorings
   (`Ctrl+.`, or the lightbulb in the gutter when the line has some), and
   **Organize Imports** (`Shift+Alt+O`). Renaming or moving a file in the

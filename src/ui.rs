@@ -631,12 +631,21 @@ pub fn shimmer_text(painter: &egui::Painter, theme: &Theme, pos: egui::Pos2, gal
         painter.galley(pos, galley, theme.text_dim);
         return;
     }
-    painter.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     let phase = (painter.ctx().input(|i| i.time) % 1.2 / 1.2) as f32;
+    sweep_text(painter, theme, pos, galley, with_alpha(theme.text_dim, 0.55), phase);
+}
+
+pub fn sweep_text(painter: &egui::Painter, theme: &Theme, pos: egui::Pos2, galley: std::sync::Arc<egui::Galley>, color: Color32, phase: f32) {
+    let rect = Rect::from_min_size(pos, galley.size());
+    if crate::a11y::reduced() || !painter.clip_rect().intersects(rect) {
+        painter.galley(pos, galley, color);
+        return;
+    }
+    painter.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     let band = (rect.width() * 0.4).max(24.0);
     let x = rect.left() - band + phase * (rect.width() + band);
     let lit = Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + band, rect.bottom()));
-    painter.galley(pos, galley.clone(), with_alpha(theme.text_dim, 0.55));
+    painter.galley(pos, galley.clone(), color);
     painter.with_clip_rect(lit.intersect(painter.clip_rect())).galley(pos, galley, theme.text);
 }
 
