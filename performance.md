@@ -134,11 +134,11 @@ over it before each run, and puts the original back at the end.
 
 ## Typing, scrolling and terminals
 
-Median of 3 runs per row, v0.2.26 against the changes after it, run in turns
+Median of 3 runs per row, v0.2.26 against v0.2.27, run in turns
 on a 12-core laptop on 2026-12-25. Processor time is for the Halo process, as
 a share of one core:
 
-| While | v0.2.26 | After |
+| While | v0.2.26 | v0.2.27 |
 | --- | --- | --- |
 | Typing in a 94,500-line file (4.4 MB) | 135% (44.7 ms per key) | 42% (13.8 ms per key) |
 | Typing in a 5,800-line file | 90% (29.9 ms per key) | 54% (17.9 ms per key) |
