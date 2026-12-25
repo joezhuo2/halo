@@ -2488,7 +2488,7 @@ mod tests {
         let now = Instant::now();
         let pace = Mutex::new(Pace { next: Some(now + ms(10_000)), ..Default::default() });
         let shared = Shared { pace, drawn: AtomicU64::new(0), exited: AtomicBool::new(false), title: Mutex::default(), sender: Mutex::default(), code: Mutex::default(), window: Mutex::new(START) };
-        (0..4).for_each(|_| drop(ctx.run_ui(Default::default(), |_| {})));
+        (0..4).for_each(|_| ctx.run_ui(Default::default(), |_| {}).textures_delta.clear());
         delays.lock().unwrap().clear();
         Proxy { ctx, shared: Arc::new(shared) }.output();
         assert!(delays.lock().unwrap()[0] > ms(10), "egui takes a frame's time off each delay: {delays:?}");
