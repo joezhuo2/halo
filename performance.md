@@ -4,6 +4,7 @@ How fast Halo starts and how much memory it uses, with the scripts that
 measure it.
 
 - [Startup and memory](#startup-and-memory)
+- [Typing, scrolling and terminals](#typing-scrolling-and-terminals)
 - [Compared with VS Code](#compared-with-vs-code)
 - [Compared with Zed](#compared-with-zed)
 
@@ -130,6 +131,29 @@ your own test folder and run from the repository root:
 
 The script backs up `%APPDATA%\halo\session.json`, copies the given session
 over it before each run, and puts the original back at the end.
+
+## Typing, scrolling and terminals
+
+Median of 3 runs per row, v0.2.26 against the changes after it, run in turns
+on a 12-core laptop on 2026-12-25. Processor time is for the Halo process, as
+a share of one core:
+
+| While | v0.2.26 | After |
+| --- | --- | --- |
+| Typing in a 94,500-line file (4.4 MB) | 135% (44.7 ms per key) | 42% (13.8 ms per key) |
+| Typing in a 5,800-line file | 90% (29.9 ms per key) | 54% (17.9 ms per key) |
+| Scrolling the 94,500-line file | 62% | 41% |
+| Terminal printing 200 lines/s, panel closed | 57.7%, GPU 13.3% | 3.7%, GPU 0.3% |
+| Terminal printing 200 lines/s, on screen | 41.8%, GPU 14.5% | 37.1%, GPU 10.9% |
+| Terminal printing without a pause, on screen | 77.4%, GPU 19.9% | 58.6%, GPU 11.3% |
+
+- Opening a small Rust project with many errors took 4.6 and 5.1 GB of private
+  memory at its peak in v0.2.26, and 400 MB in both runs after. rust-analyzer
+  repeats all errors of a file each time cargo check finds one more, and Halo
+  now keeps only the newest list.
+- Each run is in test mode, with keys and wheel steps posted to the window for
+  6 seconds. The process is held to 8 hardware threads, and the language server
+  is off except in the Rust project.
 
 ## Compared with VS Code
 
