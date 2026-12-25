@@ -795,6 +795,7 @@ fn defaults() -> Vec<Binding> {
         k(C, Key::O, OpenFolder),
         k(C, Key::S, OpenKeybindings),
         k(C, Key::T, ToggleTheme),
+        k(ca, Key::S, StageSelectedRanges),
         k(NONE, Key::S, SaveAll),
         k(NONE, Key::F, CloseFolder),
         k(NONE, Key::Z, ToggleZenMode),
@@ -1174,7 +1175,9 @@ pub fn reload() {
 
 pub fn shortcut_text(ctx: &egui::Context, command: &Command) -> Option<String> {
     let bindings = bindings();
-    let binding = bindings.iter().find(|b| &b.command == command)?;
+    let find = |command: &Command| bindings.iter().find(|b| &b.command == command);
+    let stage = || find(&Command::StageSelectedRanges).filter(|_| *command == Command::UnstageSelectedRanges);
+    let binding = find(command).or_else(stage)?;
     Some([Some(binding.shortcut), binding.chord].iter().flatten().map(|s| ctx.format_shortcut(s)).collect::<Vec<_>>().join(" "))
 }
 
