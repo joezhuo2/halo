@@ -27,6 +27,10 @@ All notable changes to Halo are documented here. The format follows
   panel gets the errors in them.
 - Reading `.env` files for database connections no longer holds up the window
   when a folder is on WSL or a slow network drive.
+- Suggestions no longer list the word you are typing as a suggestion for
+  itself. When the language server has nothing to offer, or there is none, the
+  list has the other words of the file and now the language's keywords too, so
+  `flo` offers `float`.
 
 ## [0.2.26] - 2026-12-25
 
