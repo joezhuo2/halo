@@ -141,6 +141,11 @@ struct Request {
 
 type Failure = (String, Option<(usize, usize)>);
 
+fn refused(message: &str) -> bool {
+    let message = message.to_lowercase();
+    ["password", "access denied", "authentication", "login failed"].iter().any(|t| message.contains(t))
+}
+
 struct Done {
     id: String,
     ask: Ask,
@@ -364,6 +369,10 @@ impl Database {
     fn submit(&mut self, req: Request, confirmed: bool, settings: &Settings, ctx: &egui::Context) {
         let Some(entry) = self.entries(settings).into_iter().find(|e| e.id == req.id) else { return ui::notify("The database connection is no longer available.") };
         if !self.trusted() {
+            if matches!(req.ask, Ask::Tables) {
+                self.catalogs.remove(&req.id);
+                self.open.remove(&req.id);
+            }
             return ui::notify("Database tools do not run in Restricted Mode. Trust this folder to connect.");
         }
         let query = matches!(req.ask, Ask::Query { .. });
@@ -622,6 +631,9 @@ impl Database {
                     if ok {
                         self.passwords.insert(id.clone(), std::mem::take(text));
                         result = Some(DialogResult::Run(req.clone()));
+                    } else if self.catalogs.get(id).is_some_and(|c| c.tables.is_none()) {
+                        self.catalogs.remove(id);
+                        self.open.remove(id);
                     }
                 }
             }
@@ -814,6 +826,11 @@ impl Halo {
     fn database_done(&mut self, done: Done) {
         let Some(entry) = self.database.entries(&self.settings).into_iter().find(|e| e.id == done.id) else { return };
         let kind = entry.conn.kind;
+        if let Err((message, _)) = &done.result
+            && refused(message)
+        {
+            self.database.passwords.remove(&done.id);
+        }
         let catalog = self.database.catalogs.entry(done.id.clone()).or_default();
         let rows = |out: &[Outcome], at: usize| match out.get(at) {
             Some(Outcome::Rows(r)) => r.rows.iter().map(|r| r.iter().map(|f| f.clone().unwrap_or_default()).collect::<Vec<_>>()).collect(),
@@ -1036,6 +1053,7 @@ mod tests {
         let mut db = Database::default();
         let catalog = Catalog { tables: Some(Ok(vec![Table { schema: "main".into(), name: "users".into(), view: false }])), columns: HashMap::from([(("main".into(), "users".into()), Ok(cols))]) };
         db.catalogs.insert("c".into(), catalog);
+        assert!(refused("FATAL:  password authentication failed for user \"a\"") && refused("ERROR 1045 (28000): Access denied for user") && !refused("could not connect to server"));
         assert!(db.names().is_empty());
         db.active = Some("c".into());
         assert_eq!(db.names(), ["id", "name", "users"]);
