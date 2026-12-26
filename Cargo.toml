@@ -18,7 +18,7 @@ polling = "3.11"
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts", "persistence", "x11", "wayland", "accesskit"] }
 egui-phosphor = "0.14.0"
 rfd = "0.18.0"
-ropey = "1"
+ropey = { version = "1", default-features = false, features = ["simd", "cr_lines"] }
 skrifa = "0.44"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

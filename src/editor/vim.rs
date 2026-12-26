@@ -69,11 +69,13 @@ fn class(c: char, big: bool) -> u8 {
     }
 }
 
+const MAX_COUNT: usize = 1_000_000;
+
 fn count(s: &str) -> (Option<usize>, &str) {
     let digits = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
     match s.starts_with('0') || digits == 0 {
         true => (None, s),
-        false => (s[..digits].parse().ok(), &s[digits..]),
+        false => (Some(s[..digits].parse().map_or(MAX_COUNT, |n: usize| n.min(MAX_COUNT))), &s[digits..]),
     }
 }
 

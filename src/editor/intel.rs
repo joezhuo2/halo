@@ -255,7 +255,7 @@ pub(super) fn sync(lsp: &mut Lsp, buf: &Document, lang: &mut Lang, ctx: &egui::C
 }
 
 fn odd_breaks(text: &str) -> bool {
-    text.contains(['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'])
+    text.contains('\r')
 }
 
 fn changed_lines(buf: &Document, since: u64) -> Option<Vec<(usize, usize, String)>> {
@@ -540,7 +540,7 @@ pub(super) enum Want {
     Hover { doc: u64, word: (usize, usize) },
     Locations { doc: u64, pos: usize, title: &'static str, peek: bool },
     Lens { doc: u64, lens: u64, impls: bool },
-    Rename,
+    Rename(Vec<(u64, u64)>),
     FileRename { old: PathBuf, new: PathBuf },
     Actions { doc: u64, apply: bool },
     Format { doc: u64, version: u64, save: bool },
@@ -1149,7 +1149,10 @@ impl Editors {
                     self.apply_workspace_edit(changes);
                 }
             }
-            Want::Rename => match lsp::workspace_edit(&value) {
+            Want::Rename(versions) => match lsp::workspace_edit(&value) {
+                changes if changes.iter().any(|(path, _)| self.find_doc(path).is_some_and(|id| versions.iter().any(|(doc, version)| *doc == id && self.docs[&id].buf.version != *version))) => {
+                    self.banner = notice("The text changed before the rename was ready, so nothing was renamed. Try again.".into());
+                }
                 changes if changes.is_empty() => self.banner = notice("The language server could not rename this symbol.".into()),
                 changes => self.apply_workspace_edit(changes),
             },
@@ -2082,7 +2085,10 @@ impl Editors {
                     let mut params = lsp::at(&path, to_lsp(buf, pos));
                     params["newName"] = json!(name);
                     match self.lsp.request(&path, "textDocument/rename", params) {
-                        Some(request) => self.intel.wants.push((request, Want::Rename)),
+                        Some(request) => {
+                            let versions = self.docs.iter().map(|(id, d)| (*id, d.buf.version)).collect();
+                            self.intel.wants.push((request, Want::Rename(versions)));
+                        }
                         None => self.banner = notice("The language server does not support Rename Symbol.".into()),
                     }
                 }
@@ -2502,7 +2508,7 @@ mod tests {
         assert_eq!(edit(&mut lang, vec![(0, 1, ""), (11, 13, "TH")]).0, json!([part(0, 3, "ne"), part(2, 5, "THree")]));
         let (whole, text) = edit(&mut lang, vec![(0, 0, "a\nb")]);
         assert_eq!(whole, json!([{"text": text}]));
-        let (whole, text) = edit(&mut lang, vec![(0, 0, "\u{2028}")]);
+        let (whole, text) = edit(&mut lang, vec![(0, 0, "\r")]);
         assert_eq!(whole, json!([{"text": text}]));
         let (whole, text) = edit(&mut lang, vec![(0, 0, "c")]);
         assert_eq!(whole, json!([{"text": text}]), "line numbers differ between the server and Halo here");
