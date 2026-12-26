@@ -155,6 +155,18 @@ a share of one core:
   6 seconds. The process is held to 8 hardware threads, and the language server
   is off except in the Rust project.
 
+After v0.2.27, letting go of a key no longer draws frames of its own, and lines
+that did not change keep their layout. Mean of 2 runs per row on 2026-12-26 in a
+5,800-line file, in processor cycles because they do not move with the clock
+speed:
+
+| While | v0.2.27 | After |
+| --- | --- | --- |
+| Typing 8 keys/s | 401 million/s | 293 million/s |
+| Typing 30 keys/s | 763 million/s | 644 million/s |
+| Scrolling | 519 million/s | 505 million/s |
+| Idle | 9 million/s | 8 million/s |
+
 ## Compared with VS Code
 
 Halo uses about a thirteenth of the memory VS Code does on the same folder, measured as private working set, the figure Task Manager shows as Memory. Median of 5 runs per row after one discarded warm-up, VS Code 1.147.0 against Halo v0.2.0, each opening a small folder (`README.md`, `docs/notes.txt`, `data.json`) with no files open:

@@ -6,6 +6,11 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Typing takes about a quarter less of the processor: Halo draws fewer frames
+  for each key and keeps the lines that did not change.
+
 ## [0.2.27] - 2026-12-25
 
 ### Changed
