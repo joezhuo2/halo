@@ -977,12 +977,12 @@ impl Halo {
             CloseTab(group, tab) => self.editors.close_open_tab(group, tab),
             CloseAllEditors => self.editors.close_all_tabs(),
             RefreshExplorer => {
-                self.explorer.refresh();
+                self.explorer.rescan(ctx);
                 self.git.refresh(ctx);
             }
             PathChanged(old, new) => {
                 self.editors.path_changed(&old, new.as_deref());
-                self.explorer.refresh();
+                self.explorer.rescan(ctx);
                 self.git.refresh(ctx);
             }
             RunRecentLine => {
@@ -1105,7 +1105,7 @@ impl Halo {
             live.poke();
         }
         self.git.refresh(ctx);
-        self.explorer.refresh();
+        self.explorer.rescan(ctx);
         let active = self.editors.active_path();
         if active.as_ref().is_some_and(|p| crate::layers::watches(p)) {
             self.reload_settings(ctx);
@@ -1434,10 +1434,10 @@ impl Halo {
         let window = ui.max_rect();
         if crate::shell_integration::take_finished() {
             self.git.refresh(&ctx);
-            self.explorer.refresh();
+            self.explorer.rescan(&ctx);
         }
         if self.git.poll() {
-            self.explorer.refresh();
+            self.explorer.rescan(&ctx);
             self.editors.reload_clean();
             self.editors.refresh_blame();
             self.timeline.reload();
@@ -1445,7 +1445,7 @@ impl Halo {
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         self.git.watch((!minimized).then_some(std::time::Duration::from_secs(if self.focused { 1 } else { 3 })), &ctx);
         if self.git.take_outside() {
-            self.explorer.refresh();
+            self.explorer.rescan(&ctx);
         }
         if self.editors.watch_disk(&ctx) {
             self.git.refresh(&ctx);
@@ -1468,6 +1468,7 @@ impl Halo {
         if self.accounts.poll() {
             self.git.refresh_prs();
         }
+        self.cmds.extend(self.git.take_trashed().into_iter().map(|path| Command::PathChanged(path, None)));
         for (title, text) in self.git.take_texts() {
             self.editors.open_text(&title, &text, Some(std::path::Path::new("changes.diff")));
         }

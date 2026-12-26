@@ -32,6 +32,59 @@ struct Entry {
     is_dir: bool,
 }
 
+type Stamp = Option<std::time::SystemTime>;
+
+enum Found {
+    Same,
+    Gone,
+    Read(Stamp, Vec<Entry>),
+}
+
+struct Lister {
+    roots: Vec<PathBuf>,
+    exclude: Vec<String>,
+    sort: String,
+}
+
+impl Lister {
+    fn read_dir(&self, dir: &Path, limit: usize) -> Vec<Entry> {
+        let Ok(reader) = std::fs::read_dir(dir) else { return vec![] };
+        let root = self.roots.iter().filter(|r| dir.starts_with(r)).max_by_key(|r| r.components().count()).map_or(dir, |r| r.as_path());
+        let mut entries: Vec<Entry> = reader
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let kind = e.file_type().ok()?;
+                let path = e.path();
+                let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                if crate::glob::excluded(&self.exclude, &relative) {
+                    return None;
+                }
+                let is_dir = if kind.is_symlink() { path.is_dir() } else { kind.is_dir() };
+                Some(Entry { path, name, is_dir })
+            })
+            .take(limit)
+            .collect();
+        sort_entries(&mut entries, &self.sort);
+        entries
+    }
+
+    fn look(&self, dir: &Path, known: Stamp) -> Found {
+        match std::fs::metadata(dir) {
+            Ok(meta) if meta.is_dir() => {
+                let modified = meta.modified().ok();
+                match self.sort != "modified" && modified.is_some() && known == modified {
+                    true => Found::Same,
+                    false => Found::Read(modified, self.read_dir(dir, usize::MAX)),
+                }
+            }
+            _ => Found::Gone,
+        }
+    }
+}
+
+type Scan = (Vec<(PathBuf, Found)>, HashMap<PathBuf, Vec<Entry>>);
+
 #[derive(Clone, Default)]
 struct Row {
     path: PathBuf,
@@ -131,6 +184,9 @@ pub struct Explorer {
     title: Option<String>,
     children: HashMap<PathBuf, Vec<Entry>>,
     stamps: HashMap<PathBuf, std::time::SystemTime>,
+    peeked: HashMap<PathBuf, Vec<Entry>>,
+    scan: Option<Receiver<Scan>>,
+    rescan: bool,
     expanded: HashSet<PathBuf>,
     rows: Vec<Row>,
     dirty: bool,
@@ -387,6 +443,9 @@ impl Explorer {
             title: None,
             children: HashMap::new(),
             stamps: HashMap::new(),
+            peeked: HashMap::new(),
+            scan: None,
+            rescan: false,
             expanded: HashSet::new(),
             rows: vec![],
             dirty: true,
@@ -480,62 +539,91 @@ impl Explorer {
         self.title.is_some() && self.roots.iter().any(|(r, _)| r == path)
     }
 
-    fn read_dir(&self, dir: &Path, limit: usize) -> Vec<Entry> {
-        let Ok(reader) = std::fs::read_dir(dir) else { return vec![] };
-        let root = self.root_of(dir).map_or(dir, |r| r.as_path());
-        let mut entries: Vec<Entry> = reader
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let kind = e.file_type().ok()?;
-                let path = e.path();
-                let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                if crate::glob::excluded(&self.exclude, &relative) {
-                    return None;
-                }
-                let is_dir = if kind.is_symlink() { path.is_dir() } else { kind.is_dir() };
-                Some(Entry { path, name, is_dir })
-            })
-            .take(limit)
-            .collect();
-        sort_entries(&mut entries, &self.sort);
-        entries
+    fn lister(&self) -> Lister {
+        Lister { roots: self.roots.iter().map(|(r, _)| r.clone()).collect(), exclude: self.exclude.clone(), sort: self.sort.clone() }
     }
 
     fn load(&mut self, dir: &Path) {
         if !self.children.contains_key(dir) {
             let modified = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
-            self.reload(dir, modified);
+            let entries = self.lister().read_dir(dir, usize::MAX);
+            self.keep(dir, Found::Read(modified, entries));
         }
     }
 
-    fn reload(&mut self, dir: &Path, modified: Option<std::time::SystemTime>) {
-        match modified.filter(|m| m.elapsed().is_ok_and(|age| age.as_secs() >= 2)) {
-            Some(stamp) => self.stamps.insert(dir.to_path_buf(), stamp),
-            None => self.stamps.remove(dir),
-        };
-        let entries = self.read_dir(dir, usize::MAX);
-        self.children.insert(dir.to_path_buf(), entries);
+    fn keep(&mut self, dir: &Path, found: Found) {
+        match found {
+            Found::Same => {}
+            Found::Gone => {
+                self.children.remove(dir);
+                self.stamps.remove(dir);
+            }
+            Found::Read(modified, entries) => {
+                match modified.filter(|m| m.elapsed().is_ok_and(|age| age.as_secs() >= 2)) {
+                    Some(stamp) => self.stamps.insert(dir.to_path_buf(), stamp),
+                    None => self.stamps.remove(dir),
+                };
+                self.children.insert(dir.to_path_buf(), entries);
+            }
+        }
     }
 
     pub fn refresh(&mut self) {
-        let loaded: Vec<PathBuf> = self.children.keys().cloned().collect();
-        for dir in loaded {
-            match std::fs::metadata(&dir) {
-                Ok(meta) if meta.is_dir() => {
-                    let modified = meta.modified().ok();
-                    if self.sort == "modified" || modified.is_none() || self.stamps.get(&dir) != modified.as_ref() {
-                        self.reload(&dir, modified);
-                    }
-                }
-                _ => {
-                    self.children.remove(&dir);
-                    self.stamps.remove(&dir);
-                }
-            }
+        (self.scan, self.rescan) = (None, false);
+        self.peeked.clear();
+        let lister = self.lister();
+        for dir in self.children.keys().cloned().collect::<Vec<_>>() {
+            let found = lister.look(&dir, self.stamps.get(&dir).copied());
+            self.keep(&dir, found);
         }
+        self.scanned();
+    }
+
+    fn scanned(&mut self) {
         self.flipped.retain(|p| p.parent().is_some_and(|d| self.children.contains_key(d)));
         self.dirty = true;
+    }
+
+    pub fn rescan(&mut self, ctx: &egui::Context) {
+        if self.scan.is_some() {
+            self.rescan = true;
+            return;
+        }
+        let dirs: Vec<(PathBuf, Stamp)> = self.children.keys().map(|dir| (dir.clone(), self.stamps.get(dir).copied())).collect();
+        let peeks: Vec<PathBuf> = self.peeked.keys().cloned().collect();
+        if dirs.is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (lister, ctx) = (self.lister(), ctx.clone());
+        std::thread::spawn(move || {
+            let found = dirs.into_iter().map(|(dir, known)| (lister.look(&dir, known), dir)).map(|(found, dir)| (dir, found)).collect();
+            let peeked = peeks.into_iter().map(|dir| (lister.read_dir(&dir, 2), dir)).map(|(entries, dir)| (dir, entries)).collect();
+            let _ = tx.send((found, peeked));
+            ctx.request_repaint();
+        });
+        self.scan = Some(rx);
+    }
+
+    fn poll_scan(&mut self, ctx: &egui::Context) {
+        let Some(result) = self.scan.as_ref().map(Receiver::try_recv) else { return };
+        match result {
+            Ok((found, peeked)) => {
+                for (dir, found) in found {
+                    if self.children.contains_key(&dir) {
+                        self.keep(&dir, found);
+                    }
+                }
+                self.peeked = peeked;
+                self.scanned();
+            }
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {}
+        }
+        self.scan = None;
+        if std::mem::take(&mut self.rescan) {
+            self.rescan(ctx);
+        }
     }
 
     pub fn has_focus(&self) -> bool {
@@ -649,7 +737,8 @@ impl Explorer {
             return;
         }
         let rows = std::mem::take(&mut self.rows);
-        let visible = |p: &Path| rows.iter().any(|r| r.holds(p));
+        let shown: HashSet<&Path> = rows.iter().flat_map(|r| r.chain.iter().chain([&r.path])).map(PathBuf::as_path).collect();
+        let visible = |p: &Path| shown.contains(p);
         self.sel.paths.retain(|p| visible(p));
         if let Some(cursor) = self.sel.cursor.clone() && !visible(&cursor) {
             match rows.iter().rev().find(|r| cursor.starts_with(&r.path)).map(|r| r.path.clone()) {
@@ -714,8 +803,11 @@ impl Explorer {
                 if self.edit.as_ref().is_some_and(|e| e.kind != EditKind::Rename && e.target == last) {
                     break;
                 }
-                let entries = self.children.get(&last).map_or_else(|| std::borrow::Cow::Owned(self.read_dir(&last, 2)), std::borrow::Cow::Borrowed);
-                let only = match &entries[..] {
+                if !self.children.contains_key(&last) && !self.peeked.contains_key(&last) {
+                    let entries = self.lister().read_dir(&last, 2);
+                    self.peeked.insert(last.clone(), entries);
+                }
+                let only = match self.children.get(&last).unwrap_or_else(|| &self.peeked[&last]).as_slice() {
                     [only] if only.is_dir => only.clone(),
                     _ => break,
                 };
@@ -1077,10 +1169,14 @@ impl Explorer {
         }
     }
 
+    fn known_dir(&self, path: &Path) -> bool {
+        self.children.contains_key(path) || self.row_of(path).map_or_else(|| path.is_dir(), |i| self.rows[i].is_dir)
+    }
+
     fn dir_for_new(&self, path: Option<&Path>) -> PathBuf {
         let root = self.root.clone().or_else(|| self.roots.first().map(|(r, _)| r.clone())).unwrap_or_default();
         match path {
-            Some(p) if p.is_dir() => p.to_path_buf(),
+            Some(p) if self.known_dir(p) => p.to_path_buf(),
             Some(p) => p.parent().map(Path::to_path_buf).unwrap_or(root),
             None => root,
         }
@@ -1157,7 +1253,7 @@ impl Explorer {
         };
         if let Some(path) = path {
             ui.separator();
-            if !many && !path.is_dir() {
+            if !many && !self.known_dir(path) {
                 if ui::menu_item(ui, "Select for Compare").clicked() {
                     *action = Some(Action::Compare(Command::SelectComparePath(path.to_owned())));
                     ui.close();
@@ -1212,7 +1308,7 @@ impl Explorer {
             *action = Some(Action::Reveal(targets[0].clone()));
             ui.close();
         }
-        if let Some(path) = path.filter(|p| !many && (p.is_dir() || crate::live_server::is_html(p)))
+        if let Some(path) = path.filter(|p| !many && (self.known_dir(p) || crate::live_server::is_html(p)))
             && ui::menu_item(ui, "Open with Live Server").clicked()
         {
             *action = Some(Action::Compare(Command::OpenWithLiveServerAt(path.to_path_buf())));
@@ -1376,6 +1472,7 @@ impl Explorer {
             self.dirty = true;
         }
         self.poll(cmds);
+        self.poll_scan(ui.ctx());
         if active != self.last_active.as_deref() {
             self.last_active = active.map(Path::to_path_buf);
             if let Some(active) = active {

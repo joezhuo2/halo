@@ -50,7 +50,8 @@ impl Selection {
 }
 
 pub fn top_level(paths: &[PathBuf]) -> Vec<PathBuf> {
-    paths.iter().filter(|p| !paths.iter().any(|o| o != *p && p.starts_with(o))).cloned().collect()
+    let all: std::collections::HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    paths.iter().filter(|p| !p.ancestors().skip(1).any(|a| all.contains(a))).cloned().collect()
 }
 
 pub fn unique_name(dir: &Path, name: &str, is_dir: bool, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
