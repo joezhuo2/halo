@@ -95,6 +95,7 @@ pub struct Halo {
     pub(crate) live: Option<crate::live_server::Server>,
     pub(crate) share: crate::live_share::LiveShare,
     replay: Option<crate::replay::Replay>,
+    releases: Vec<egui::Event>,
 }
 
 pub(crate) struct Startup {
@@ -277,6 +278,7 @@ impl Halo {
             live: None,
             share: Default::default(),
             replay: crate::replay::Replay::load(),
+            releases: vec![],
         };
         app.editors.style_marks.clone_from(&app.session.style_marks);
         app.search.recent.clone_from(&app.session.recent_commands);
@@ -1381,6 +1383,9 @@ impl eframe::App for Halo {
             self.cmds.extend(command::all().into_iter().filter(|c| run.contains(&c.id())));
         }
         crate::ui::direct_wheel(&mut raw_input.events, line, self.settings.smooth_scrolling && !crate::a11y::reduced());
+        if raw_input.viewport_id == egui::ViewportId::ROOT {
+            crate::ui::hold_releases(&mut raw_input.events, &mut self.releases);
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
