@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(500);
+const STOP_WAIT: Duration = Duration::from_secs(1);
 const ACCEPT: Duration = Duration::from_millis(100);
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const NAME: &str = "halo-live-share";
@@ -77,11 +78,11 @@ impl Shared {
 
     fn stop(&self) {
         self.stop.store(true, Relaxed);
-        loop {
-            let next = lock(&self.threads).pop();
-            let Some(handle) = next else { break };
-            let _ = handle.join();
+        let end = Instant::now() + STOP_WAIT;
+        while lock(&self.threads).iter().any(|h| !h.is_finished()) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
         }
+        lock(&self.threads).clear();
     }
 }
 

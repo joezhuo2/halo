@@ -308,6 +308,7 @@ pub struct Session {
     seed: String,
     count: u64,
     pub broken: bool,
+    pub written: std::collections::HashMap<String, String>,
 }
 
 impl Drop for Session {
@@ -328,7 +329,7 @@ impl Session {
             return Err("Could not connect to the process pipes.".into());
         };
         let seed = format!("{:x}{:x}", RandomState::new().hash_one(std::process::id()), RandomState::new().hash_one(child.id()));
-        let mut session = Session { child, input, output: BufReader::new(output), seed, count: 0, broken: false };
+        let mut session = Session { child, input, output: BufReader::new(output), seed, count: 0, broken: false, written: Default::default() };
         match session.hello() {
             Ok(info) => Ok((session, err, info)),
             Err(error) => {

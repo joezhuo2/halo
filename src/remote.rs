@@ -233,11 +233,14 @@ fn run(s: &mut Session, job: Job) -> Event {
             Err(error) => Event::Failed(error),
         },
         Job::Save { path, local, expect, version, force } => {
-            let changed = if force { Ok(false) } else { s.stat(&path).map(|sig| sig.as_deref() != Some(expect.as_str())) };
+            let changed = if force { Ok(false) } else { s.stat(&path).map(|sig| sig.as_deref() != Some(expect.as_str()) && (sig.is_none() || sig.as_ref() != s.written.get(&path))) };
             match changed {
                 Ok(true) => Event::Conflict(Job::Save { path, local, expect, version, force: true }),
                 Ok(false) => {
                     let result = read_local(&local).and_then(|bytes| s.write(&path, &bytes));
+                    if let Ok(sig) = &result {
+                        s.written.insert(path, sig.clone());
+                    }
                     Event::Saved { local, version, result }
                 }
                 Err(error) => Event::Saved { local, version, result: Err(error) },
@@ -1615,6 +1618,13 @@ mod tests {
         assert!(app.editors.held.contains(&local));
         assert!(settle(&mut app, &ctx, &|a| !a.editors.held.contains(&local)));
         assert_eq!(host_text(), "two\n");
+        for text in ["quick\n", "quicker\n"] {
+            std::fs::write(&local, text).unwrap();
+            app.remote_saved(std::slice::from_ref(&local), &ctx);
+        }
+        assert!(settle(&mut app, &ctx, &|a| !a.editors.held.contains(&local) || a.remote.dialog.is_some()));
+        settle(&mut app, &ctx, &|_| host_text() == "quicker\n");
+        assert!(app.remote.dialog.is_none(), "a second save before the first ends is not a conflict");
         std::fs::write(dir.join("notes.txt"), "edited on host\n").unwrap();
         std::fs::write(&local, "three\n").unwrap();
         app.remote_saved(std::slice::from_ref(&local), &ctx);

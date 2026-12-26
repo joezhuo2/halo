@@ -334,18 +334,20 @@ fn broadcast(clients: &Mutex<Vec<TcpStream>>, message: &str) {
 
 fn watch_loop(root: PathBuf, ignore: Vec<String>, full_reload: bool, stop: Arc<AtomicBool>, poke: Arc<AtomicBool>, clients: Clients) {
     let mut known = scan(&root, &ignore);
-    let (mut scanned, mut pinged) = (Instant::now(), Instant::now());
+    let (mut scanned, mut pinged, mut gap) = (Instant::now(), Instant::now(), Duration::from_millis(400));
     while !stop.load(Relaxed) {
         std::thread::sleep(Duration::from_millis(100));
         if pinged.elapsed() >= Duration::from_secs(15) {
             pinged = Instant::now();
             broadcast(&clients, ": ping\n\n");
         }
-        if !poke.swap(false, Relaxed) && scanned.elapsed() < Duration::from_millis(400) {
+        if !poke.swap(false, Relaxed) && (scanned.elapsed() < gap || clients.lock().unwrap().is_empty()) {
             continue;
         }
+        let began = Instant::now();
         let now = scan(&root, &ignore);
         scanned = Instant::now();
+        gap = (began.elapsed() * 10).max(Duration::from_millis(400));
         let mut changed = changes(&known, &now);
         if changed.is_empty() {
             continue;
