@@ -6,6 +6,46 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Replace All in Files works through the files a few at a time and shows its
+  progress, so the window no longer freezes on a large search.
+- The Explorer reads folder changes in the background, so slow drives and WSL
+  no longer hold up the window.
+- Running tasks, the debug console, Live Server without a browser and lines of
+  many thousand characters take much less of the processor.
+- Comparing two large files with little in common is much faster. Parts that
+  differ too much are shown as one change.
+
+### Fixed
+
+- "Output: Show Output Channels..." froze Halo.
+- Halo closed at once when most of a large file was deleted in a side-by-side
+  diff.
+- Pressing `Ctrl+Enter` twice in Source Control could also commit files that
+  were not staged. A message typed while a commit runs is now kept.
+- Discarding new and changed files together works, and names such as
+  `[id].txt` no longer match other files. Large selections can be staged,
+  unstaged and discarded.
+- Quick Open and Find in Files list files whose names have accents or other
+  characters outside English.
+- When unsaved text cannot be backed up, Halo says so and asks before it
+  closes.
+- Changing a setting no longer overwrites a settings or workspace file that
+  Halo cannot read, or edits made to it elsewhere.
+- Replace All leaves files alone that are not valid UTF-8, saving to Western
+  (ISO 8859-1) names a character it cannot hold and no longer writes `?`, and
+  a file you opened with another encoding keeps it when it changes on disk.
+- Rename Symbol does nothing when the text changed before the language server
+  answered, so it no longer edits the wrong place.
+- Line numbers match the language server and Git in files with form feeds or
+  Unicode line separators.
+- Pressing `F5` again no longer starts a second copy of the same debug session.
+- Saving a remote file twice quickly no longer reports a false conflict, and a
+  wrong database password is asked for again.
+- Test runs no longer lose a message now and then, and the test output follows
+  the folder you switch to.
+
 ## [0.2.28] - 2026-12-26
 
 ### Changed
