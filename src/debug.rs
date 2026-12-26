@@ -405,11 +405,14 @@ pub fn add_configuration(folder: &Path, file: Option<&Path>) -> Result<PathBuf, 
     Ok(path)
 }
 
+const LONGEST: usize = 64 * 1024;
+
 #[derive(Default)]
 pub struct Console {
     pub active: bool,
     pub shown: bool,
     lines: Vec<(String, String)>,
+    heights: (f32, f32, Vec<f32>),
     input: String,
     history: Vec<String>,
     at: Option<usize>,
@@ -420,6 +423,7 @@ impl Console {
     fn begin(&mut self, name: &str) {
         (self.active, self.shown) = (true, true);
         self.lines.clear();
+        self.heights.2.clear();
         self.push("console", &format!("Starting {name}\n"));
     }
 
@@ -429,13 +433,17 @@ impl Console {
 
     fn tagged(&mut self, tag: &str, category: &str, text: &str) {
         let head = if tag.is_empty() { String::new() } else { format!("[{tag}] ") };
-        let last = if tag.is_empty() { self.lines.last_mut() } else { self.lines.iter_mut().rev().find(|l| l.1.starts_with(&head)) };
-        match last.filter(|l| l.0 == category && !l.1.ends_with('\n')) {
-            Some(last) => last.1.push_str(text),
+        let last = if tag.is_empty() { self.lines.len().checked_sub(1) } else { self.lines.iter().rposition(|l| l.1.starts_with(&head)) };
+        match last.filter(|&i| self.lines[i].0 == category && !self.lines[i].1.ends_with('\n') && self.lines[i].1.len() < LONGEST) {
+            Some(i) => {
+                self.lines[i].1.push_str(text);
+                self.heights.2.get_mut(i).into_iter().for_each(|h| *h = 0.0);
+            }
             None => self.lines.push((category.to_owned(), head + text)),
         }
         let extra = self.lines.len().saturating_sub(5000);
         self.lines.drain(..extra);
+        self.heights.2.drain(..extra.min(self.heights.2.len()));
     }
 
     #[cfg(test)]
@@ -449,7 +457,18 @@ impl Console {
         let list = body.shrink2(vec2(14.0, 4.0)).with_max_y(body.bottom() - input_h);
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             ScrollArea::vertical().id_salt("debug_console").auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
-                for (category, text) in &self.lines {
+                let selecting = ui.ctx().with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false);
+                let (width, clip) = (ui.available_width(), ui.clip_rect());
+                if (self.heights.0, self.heights.1) != (width, font_size) {
+                    self.heights = (width, font_size, vec![]);
+                }
+                self.heights.2.resize(self.lines.len(), 0.0);
+                for ((category, text), height) in self.lines.iter().zip(&mut self.heights.2) {
+                    let row = Rect::from_min_size(ui.cursor().min, vec2(width, *height));
+                    if *height > 0.0 && !selecting && !row.intersects(clip) {
+                        ui.allocate_space(row.size());
+                        continue;
+                    }
                     let color = match category.as_str() {
                         "stderr" => theme.error,
                         "important" => theme.warning,
@@ -457,7 +476,7 @@ impl Console {
                         "input" => theme.accent,
                         _ => theme.text,
                     };
-                    ui.add(egui::Label::new(RichText::new(text.trim_end_matches('\n')).font(font.clone()).color(color)).wrap());
+                    *height = ui.add(egui::Label::new(RichText::new(text.trim_end_matches('\n')).font(font.clone()).color(color)).wrap()).rect.height();
                 }
             });
         });
@@ -2495,6 +2514,29 @@ mod tests {
         console.tagged("A", "stdout", "done\n");
         console.push("stdout", "plain\n");
         assert_eq!(console.text(), "[A] one done\n[B] two\nplain\n");
+    }
+
+    #[test]
+    fn the_console_draws_only_the_rows_in_view() {
+        let ctx = egui::Context::default();
+        let mut console = Console::default();
+        (0..3000).for_each(|i| console.push("stdout", &format!("row {i}\n")));
+        let texts = |console: &mut Console| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| console.ui(ui, ui.max_rect(), &Theme::dark(), 13.0));
+            out.textures_delta.clear();
+            let shown: Vec<String> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_owned()) } else { None }).collect();
+            shown
+        };
+        (0..3).for_each(|_| drop(texts(&mut console)));
+        let height: f32 = console.heights.2.iter().sum();
+        let shown = texts(&mut console);
+        assert!(shown.len() < 40 && shown.last().is_some_and(|t| t == "row 2999"), "{} rows, last {:?}", shown.len(), shown.last());
+        console.push("stdout", "more");
+        console.push("stdout", " text");
+        texts(&mut console);
+        let shown = texts(&mut console);
+        assert!(shown.last().is_some_and(|t| t == "more text") && console.heights.2.iter().sum::<f32>() > height, "{:?}", shown.last());
     }
 
     #[test]
