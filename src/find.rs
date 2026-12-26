@@ -6,8 +6,10 @@ use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Key, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, pos2, vec2};
 use fancy_regex::Regex;
 use crate::workspace::resolve;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
 
 const ROW: f32 = 22.0;
 pub(crate) const MAX_HITS: usize = 5000;
@@ -38,6 +40,15 @@ pub(crate) struct Query {
     pub(crate) exclude: String,
 }
 
+struct Replacing {
+    paths: VecDeque<PathBuf>,
+    total: usize,
+    failed: Vec<String>,
+    query: Query,
+    with: String,
+    preserve: bool,
+}
+
 #[derive(Default)]
 pub struct FindPanel {
     query: Query,
@@ -52,6 +63,7 @@ pub struct FindPanel {
     confirm: Option<Option<usize>>,
     focused: Option<u64>,
     go: bool,
+    replacing: Option<Replacing>,
 }
 
 fn glob(text: &str) -> Option<Regex> {
@@ -217,23 +229,45 @@ impl FindPanel {
         self.focused.is_some_and(|pass| pass + 1 >= ctx.cumulative_pass_nr())
     }
 
-    fn run_replace(&mut self, target: Option<usize>, roots: &[(PathBuf, String)], editors: &mut Editors, cmds: &mut Vec<Command>, ctx: &egui::Context) {
-        let q = &self.searched;
-        let Ok(pattern) = Pattern::new(&q.text, q.case, q.word, q.regex && !q.structural) else { return };
-        let mut structural = q.structural.then(|| Structural::new(&q.text));
-        let (with, preserve) = (&self.with, self.preserve);
+    fn run_replace(&mut self, target: Option<usize>, roots: &[(PathBuf, String)], ctx: &egui::Context) {
+        if self.replacing.is_some() {
+            return;
+        }
         let files = self.results.iter().enumerate().filter(|(index, _)| target.is_none_or(|only| only == *index));
-        let paths: Vec<PathBuf> = files.filter_map(|(_, file)| resolve(roots, &file.path)).collect();
-        let failed: Vec<String> = paths
-            .iter()
-            .filter_map(|path| {
-                let edits = |buf: &crate::editor::Document| match structural.as_mut() {
-                    Some(structural) => structural.edits(buf, with),
-                    None => buf.find_all(&pattern, None).into_iter().map(|(a, b)| (a, b, pattern.replacement(&buf.text_of(a, b), with, preserve))).collect(),
-                };
-                editors.replace_in(path, edits).err()
-            })
-            .collect();
+        let paths: VecDeque<PathBuf> = files.filter_map(|(_, file)| resolve(roots, &file.path)).collect();
+        self.replacing = Some(Replacing { total: paths.len(), paths, failed: vec![], query: self.searched.clone(), with: self.with.clone(), preserve: self.preserve });
+        ctx.request_repaint();
+    }
+
+    pub fn replacing(&self) -> bool {
+        self.replacing.is_some()
+    }
+
+    pub fn replace_step(&mut self, limit: Duration, roots: &[(PathBuf, String)], editors: &mut Editors, cmds: &mut Vec<Command>, ctx: &egui::Context) {
+        let Some(job) = self.replacing.as_mut() else { return };
+        let (q, with, preserve) = (&job.query, &job.with, job.preserve);
+        let pattern = Pattern::new(&q.text, q.case, q.word, q.regex && !q.structural);
+        let mut structural = q.structural.then(|| Structural::new(&q.text));
+        let started = Instant::now();
+        while let Ok(pattern) = &pattern
+            && let Some(path) = job.paths.pop_front()
+        {
+            let edits = |buf: &crate::editor::Document| match structural.as_mut() {
+                Some(structural) => structural.edits(buf, with),
+                None => buf.find_all(pattern, None).into_iter().map(|(a, b)| (a, b, pattern.replacement(&buf.text_of(a, b), with, preserve))).collect(),
+            };
+            job.failed.extend(editors.replace_in(&path, edits).err());
+            if started.elapsed() >= limit {
+                break;
+            }
+        }
+        ctx.request_repaint();
+        if pattern.is_ok() && !job.paths.is_empty() {
+            self.note = format!("Replacing in file {} of {}...", job.total - job.paths.len(), job.total);
+            return;
+        }
+        let failed = std::mem::take(&mut job.failed);
+        self.replacing = None;
         if !failed.is_empty() {
             ui::notify(failed.join("\n"));
         }
@@ -444,7 +478,7 @@ impl FindPanel {
         if let Some(replace) = choice {
             self.confirm = None;
             if replace {
-                self.run_replace(target, roots, editors, cmds, &ctx);
+                self.run_replace(target, roots, &ctx);
             }
         }
     }
@@ -504,6 +538,19 @@ mod tests {
         let edits = |buf: &crate::editor::Document| buf.find_all(&any, None).into_iter().map(|(a, b)| (a, b, any.replacement(&buf.text_of(a, b), "bar", true))).collect();
         assert_eq!(editors.replace_in(&dir.join("sub/a.txt"), edits), Ok(2));
         assert_eq!(std::fs::read_to_string(dir.join("sub/a.txt")).unwrap(), "one bar\r\nBar two\r\n");
+        std::fs::write(dir.join("latin.txt"), b"bar \xe9\n").unwrap();
+        let (ctx, roots) = (egui::Context::default(), [(dir.clone(), String::new())]);
+        let searched = Query { text: "bar".into(), ..Default::default() };
+        let results = ["sub/a.txt", "latin.txt"].map(|p| FileHits { path: p.into(), hits: vec![], open: true }).into_iter().collect();
+        let mut panel = FindPanel { query: searched.clone(), searched, with: "new".into(), results, ..Default::default() };
+        panel.run_replace(None, &roots, &ctx);
+        let mut cmds = vec![];
+        panel.replace_step(Duration::ZERO, &roots, &mut editors, &mut cmds, &ctx);
+        assert!(panel.replacing.is_some() && cmds.is_empty(), "one file for each step");
+        panel.replace_step(Duration::ZERO, &roots, &mut editors, &mut cmds, &ctx);
+        assert!(panel.replacing.is_none() && cmds == [Command::RefreshExplorer]);
+        assert_eq!(std::fs::read_to_string(dir.join("sub/a.txt")).unwrap(), "one new\r\nnew two\r\n");
+        assert_eq!(std::fs::read(dir.join("latin.txt")).unwrap(), b"bar \xe9\n", "a file that is not valid UTF-8 is left alone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

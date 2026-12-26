@@ -526,6 +526,12 @@ impl Document {
         Self::from_bytes(path, &bytes, encoding, false).ok_or_else(|| format!("{name} looks like a binary file and was not opened."))
     }
 
+    pub fn load_again(&self, path: &Path) -> Result<Self, String> {
+        let fresh = Self::load(path)?;
+        let unsure = fresh.note.is_some() || (self.encoding == Encoding::Latin1 && fresh.rope.len_bytes() == fresh.rope.len_chars());
+        if unsure && fresh.encoding != self.encoding { Self::load_as(path, Some(self.encoding)) } else { Ok(fresh) }
+    }
+
     pub fn from_bytes(path: &Path, bytes: &[u8], encoding: Option<Encoding>, force: bool) -> Option<Self> {
         let name = title_of(path);
         let editorconfig = crate::editorconfig::lookup(path);
@@ -572,6 +578,11 @@ impl Document {
         let mut text = self.rope.to_string();
         if self.crlf {
             text = text.replace('\n', "\r\n");
+        }
+        if self.encoding == Encoding::Latin1
+            && let Some(c) = text.chars().find(|c| *c as u32 > 0xFF)
+        {
+            return Err(format!("Cannot save {}: {} cannot hold \"{c}\". Pick UTF-8 in the status bar and save again.", title_of(&path), self.encoding.label()));
         }
         let bytes = self.encoding.encode(&text);
         crate::wsl::write_file(&path, &bytes).map_err(|e| format!("Cannot save {}: {e}", title_of(&path)))?;
@@ -2576,6 +2587,10 @@ ab
         assert_eq!(std::fs::read(&path).unwrap(), [b'h', 0xE9, b'\n']);
         assert!(Document::load(&path).unwrap().note.is_some());
         assert_eq!(Document::load_as(&path, Some(Encoding::Latin1)).unwrap().rope.to_string(), "h\u{e9}\n");
+        assert_eq!(d.load_again(&path).unwrap().rope.to_string(), "h\u{e9}\n");
+        d.apply(&mut vec![Sel::caret(0)], vec![(0, 0, "\u{2019}".into())], Kind::Other, After::Map);
+        assert!(d.save().unwrap_err().contains('\u{2019}') && d.is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), [b'h', 0xE9, b'\n']);
         for encoding in Encoding::ALL {
             assert_eq!(encoding.decode(&encoding.encode("a\u{e9}")), ("a\u{e9}".to_owned(), false));
         }
