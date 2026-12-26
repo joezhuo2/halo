@@ -1199,9 +1199,11 @@ impl Halo {
             let v = i.viewport();
             (v.close_requested(), v.focused.unwrap_or(true))
         });
-        if close_requested && self.settings.hot_exit && !crate::windows::secondary() && !self.editors.hex_dirty() {
+        let kept = close_requested && self.settings.hot_exit && !crate::windows::secondary() && !self.editors.hex_dirty() && {
             self.save_session();
-        } else if close_requested && !self.exiting && self.editors.any_dirty() {
+            !self.editors.unbacked
+        };
+        if !kept && close_requested && !self.exiting && self.editors.any_dirty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.confirm_exit = true;
         }
@@ -1518,7 +1520,7 @@ impl Halo {
         if save && self.editors.any_dirty() {
             self.editors.auto_save(&self.settings, &ctx);
             self.git.refresh(&ctx);
-        } else if self.settings.auto_save == "afterDelay" && self.editors.any_dirty() {
+        } else if self.settings.auto_save == "afterDelay" && self.editors.auto_save_waits() {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay.max(0.05)));
         }
 

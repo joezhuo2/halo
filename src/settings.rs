@@ -531,7 +531,7 @@ pub(crate) fn write<T: Serialize>(path: &Path, value: &T) {
     }
 }
 
-fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut temp = target.clone().into_os_string();
     temp.push(format!(".{}.tmp", std::process::id()));

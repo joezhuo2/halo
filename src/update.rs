@@ -279,6 +279,9 @@ impl crate::app::Halo {
             return crate::ui::notify("Some files could not be saved, so Halo did not restart.".to_owned());
         }
         self.save_session();
+        if save.is_none() && self.editors.unbacked {
+            return;
+        }
         let secondary = crate::windows::secondary();
         let folder = self.session.folder.clone().filter(|_| secondary).map(|path| crate::cli::Target { path, ..Default::default() });
         let args = crate::cli::Args { new_window: secondary, paths: folder.into_iter().collect(), ..Default::default() };

@@ -323,7 +323,6 @@ struct Layers {
     untitled: Map<String, Value>,
     roots: Vec<PathBuf>,
     target: usize,
-    raw: [Option<Map<String, Value>>; 3],
     plain: [Map<String, Value>; 3],
     langs: [Langs; 3],
     effective: Map<String, Value>,
@@ -380,7 +379,14 @@ pub fn set_target(index: usize) {
 }
 
 fn read_file(path: &Path, errors: &mut Vec<String>) -> Option<Map<String, Value>> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Some(Map::new()) };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Map::new()),
+        Err(e) => {
+            errors.push(format!("{} could not be read, so it is not used and Halo will not change it: {e}", path.display()));
+            return None;
+        }
+    };
     match crate::jsonc::parse(&text) {
         Ok(Value::Object(map)) => Some(map),
         Ok(_) => {
@@ -437,7 +443,7 @@ pub fn load() -> Settings {
     let origin = if multi { "workspace settings" } else { ".vscode/settings.json" };
     let base = [(user.as_ref().unwrap_or(&empty), "settings.json"), (workspace.as_ref().unwrap_or(&empty), origin)];
     let (mut settings, plain, langs) = resolve(&base, &mut errors);
-    let (mut folder_raw, mut folder_plain, mut folder_langs) = (None, Map::new(), Langs::new());
+    let (mut folder_plain, mut folder_langs) = (Map::new(), Langs::new());
     let shared = settings.clone();
     for (index, root) in roots.iter().enumerate().filter(|_| trusted) {
         let raw = read_file(&settings_file(root), &mut errors);
@@ -453,7 +459,7 @@ pub fn load() -> Settings {
         };
         settings.folders.insert(root.clone(), scoped);
         if index == target {
-            (folder_raw, folder_plain, folder_langs) = (raw, p, l);
+            (folder_plain, folder_langs) = (p, l);
         }
     }
     errors.into_iter().for_each(crate::ui::notify);
@@ -461,7 +467,6 @@ pub fn load() -> Settings {
     let [user_langs, workspace_langs]: [Langs; 2] = langs.try_into().unwrap_or_default();
     with(|l| {
         l.effective = serde_json::to_value(&settings).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
-        l.raw = [user, workspace, folder_raw];
         l.plain = [user_plain, workspace_plain, folder_plain];
         l.langs = [user_langs, workspace_langs, folder_langs];
         l.scoped = BTreeMap::new();
@@ -522,21 +527,22 @@ pub fn write(layer: Layer, lang: Option<&str>, edits: &[(String, Option<Value>)]
             false => "Open a folder to change workspace settings.".to_owned(),
         });
     };
-    let Some(mut raw) = with(|l| l.raw[layer as usize].clone()) else {
-        return crate::ui::notify(format!("{} could not be read, so it was not changed.", path.display()));
-    };
-    apply(&mut raw, layer, lang, edits);
-    if multi && layer == Layer::Workspace {
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let Ok(Value::Object(mut whole)) = crate::jsonc::parse(&text) else {
-            return crate::ui::notify(format!("{} could not be read, so it was not changed.", path.display()));
-        };
-        whole.insert("settings".into(), Value::Object(raw.clone()));
-        crate::settings::write(&path, &whole);
-    } else {
-        crate::settings::write(&path, &raw);
+    if !change(&path, multi && layer == Layer::Workspace, layer, lang, edits) {
+        crate::ui::notify(format!("{} could not be read, so it was not changed.", path.display()));
     }
-    with(|l| l.raw[layer as usize] = Some(raw));
+}
+
+fn change(path: &Path, nested: bool, layer: Layer, lang: Option<&str>, edits: &[(String, Option<Value>)]) -> bool {
+    let Some(mut whole) = read_file(path, &mut vec![]) else { return false };
+    if nested {
+        let mut raw = whole.get("settings").and_then(Value::as_object).cloned().unwrap_or_default();
+        apply(&mut raw, layer, lang, edits);
+        whole.insert("settings".into(), Value::Object(raw));
+    } else {
+        apply(&mut whole, layer, lang, edits);
+    }
+    crate::settings::write(path, &whole);
+    true
 }
 
 pub fn scoped(layer: Layer, lang: Option<&str>) -> Settings {
@@ -608,6 +614,29 @@ mod tests {
         let (e, ..) = resolve(&[(&user, "settings.json"), (&workspace, "workspace"), (&Map::new(), "empty")], &mut errors);
         assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::to_value(&s).unwrap());
         assert_eq!((e.langs.keys().collect::<Vec<_>>(), e.lang("rust").rulers.clone()), (s.langs.keys().collect(), vec![120]));
+    }
+
+    #[test]
+    fn a_change_keeps_what_others_wrote_and_leaves_an_unreadable_file_alone() {
+        let dir = std::env::temp_dir().join(format!("halo-layers-write-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        let edits = [("tab_size".to_owned(), Some(json!(3)))];
+        let read = || Value::Object(read_file(&file, &mut vec![]).unwrap());
+        assert!(change(&file, false, Layer::User, None, &edits));
+        std::fs::write(&file, r#"{"tab_size": 3, "theme": "light"}"#).unwrap();
+        assert!(change(&file, false, Layer::User, None, &[("minimap".to_owned(), Some(json!(false)))]));
+        assert_eq!(read(), json!({"tab_size": 3, "theme": "light", "minimap": false}));
+        std::fs::write(&file, r#"{"folders": [], "settings": {"editor.fontSize": 15}}"#).unwrap();
+        assert!(change(&file, true, Layer::Workspace, None, &edits));
+        assert_eq!(read(), json!({"folders": [], "settings": {"editor.fontSize": 15, "editor.tabSize": 3}}));
+        let latin = b"{\"theme\": \"light\"} // caf\xe9";
+        std::fs::write(&file, latin).unwrap();
+        let mut errors = vec![];
+        assert!(read_file(&file, &mut errors).is_none() && errors.len() == 1);
+        assert!(!change(&file, false, Layer::User, None, &edits));
+        assert_eq!(std::fs::read(&file).unwrap(), latin);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
