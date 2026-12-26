@@ -464,7 +464,7 @@ impl Editors {
 
 fn under_cursor(buf: &Document, sel: &Sel) -> String {
     let line = buf.line_of(sel.head);
-    let text = buf.line_text(line);
+    let text = if buf.line_len(line) > MAX_LINE { String::new() } else { buf.line_text(line) };
     let column = sel.head - buf.line_start(line);
     let byte = text.char_indices().nth(column).map_or(text.len(), |c| c.0);
     let part = tokens(&text).into_iter().find(|r| sel.is_empty() && r.start <= byte && byte <= r.end);

@@ -165,8 +165,11 @@ impl StreamView {
                     Ok(true) => ctx.request_repaint(),
                     Ok(false) => {}
                     Err(e) => {
-                        i.lock().unwrap().error = Some(e);
-                        ctx.request_repaint();
+                        let mut index = i.lock().unwrap();
+                        if index.error.as_ref() != Some(&e) {
+                            index.error = Some(e);
+                            ctx.request_repaint();
+                        }
                     }
                 }
                 std::thread::sleep(Duration::from_millis(400));
@@ -296,7 +299,6 @@ impl StreamView {
         }
         if self.follow {
             self.top = max_top;
-            ui.ctx().request_repaint_after(Duration::from_millis(400));
         }
         self.top = self.top.min(max_top);
         if (self.cache.0, self.cache.1, self.cache.2) != (self.top, rows, scanned) {
