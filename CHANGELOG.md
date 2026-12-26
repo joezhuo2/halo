@@ -6,6 +6,8 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.29] - 2026-12-26
+
 ### Changed
 
 - Replace All in Files works through the files a few at a time and shows its
