@@ -633,6 +633,7 @@ pub(super) fn paint_pads(
 fn paint_left(ui: &Ui, theme: &Theme, d: &mut DiffTab, rect: Rect, starts: &[u32], settings: &Settings) {
     let kind = settings.hide_secrets.then(|| d.secret()).flatten();
     let right_len = starts.len() - 1;
+    let right = |r: usize| starts[r.min(right_len)];
     let font = &FontId::monospace(settings.font_size);
     let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(font, 'm'));
     let style = typography::FontStyle::new(settings, char_w);
@@ -647,7 +648,7 @@ fn paint_left(ui: &Ui, theme: &Theme, d: &mut DiffTab, rect: Rect, starts: &[u32
     let (mut next, mut behind) = (starts[right_len], 0);
     for (i, row) in d.rows.1.iter().enumerate().rev() {
         match row.right {
-            Some(r) => (next, behind, place[i]) = (starts[r], 0, starts[r]),
+            Some(r) => (next, behind, place[i]) = (right(r), 0, right(r)),
             None => {
                 behind += 1;
                 place[i] = next.saturating_sub(behind);
@@ -656,7 +657,7 @@ fn paint_left(ui: &Ui, theme: &Theme, d: &mut DiffTab, rect: Rect, starts: &[u32
     }
     let first = (d.scroll / line_h).floor().max(0.0) as u32;
     let last = first + (rect.height() / line_h) as u32 + 2;
-    let visible = |row: &diff::Row| row.right.is_none_or(|r| starts[r + 1] > starts[r]);
+    let visible = |row: &diff::Row| row.right.is_none_or(|r| right(r + 1) > right(r));
     let window = place.partition_point(|p| *p < first)..place.partition_point(|p| *p <= last);
     let shown: Vec<(u32, diff::Row)> = window.map(|i| (place[i], d.rows.1[i])).filter(|(_, row)| visible(row)).collect();
     let lines = shown.iter().filter_map(|(_, r)| r.left);
@@ -1469,6 +1470,26 @@ mod tests {
         assert!(editors.compare("a.txt (staged)", &strings(&["diff", "--cached", "--", "a.txt"]), &dir, false, &ctx));
         settle(&ctx, &mut editors, "the second diff", |e| titles(e)[0].0.as_deref() == Some("a.txt (staged)"));
         assert_eq!(titles(&editors), [(Some("a.txt (staged)".to_owned()), true)], "the next diff takes the place of the preview tab");
+    }
+
+    #[test]
+    fn deleting_all_text_in_a_side_by_side_diff_keeps_drawing() {
+        let ctx = egui::Context::default();
+        let text: String = (0..60).map(|i| format!("line {i} {}\n", "x".repeat(8000))).collect();
+        let dir = repo("shrink", &text);
+        std::fs::write(dir.join("a.txt"), format!("{text}new\n")).unwrap();
+        let mut editors = Editors::new();
+        assert!(editors.compare("a.txt (changes)", &strings(&["diff", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the diff", |e| !e.groups[0].tabs.is_empty() && hunks(e) == 1);
+        let id = editors.groups[0].tabs[0].doc;
+        for text in ["", "one\n", ""] {
+            let (doc, tab) = (editors.docs.get_mut(&id).unwrap(), &mut editors.groups[0].tabs[0]);
+            let all = doc.buf.len();
+            doc.buf.apply(&mut tab.sels, vec![(0, all, text.to_owned())], Kind::Other, After::Carets);
+            frame(&ctx, &mut editors, vec![]);
+        }
+        settle(&ctx, &mut editors, "the new diff", |e| e.groups[0].tabs[0].diff.as_ref().is_some_and(|d| d.model.hunks.len() == 1 && d.model.hunks[0].left.len() >= 60));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn hunks(editors: &Editors) -> usize {

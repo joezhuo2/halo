@@ -147,6 +147,8 @@ fn anchor(a: &[u32], b: &[u32], (mut a0, mut a1): (usize, usize), (mut b0, mut b
     out.extend((0..tail).map(|k| (a1 + k, b1 + k)));
 }
 
+const MAX_STEPS: isize = 3000;
+
 fn conquer(a: &[u32], b: &[u32], (mut a0, mut a1): (usize, usize), (mut b0, mut b1): (usize, usize), out: &mut Vec<(usize, usize)>) {
     while a0 < a1 && b0 < b1 && a[a0] == b[b0] {
         out.push((a0, b0));
@@ -156,19 +158,20 @@ fn conquer(a: &[u32], b: &[u32], (mut a0, mut a1): (usize, usize), (mut b0, mut 
     while a1 > a0 && b1 > b0 && a[a1 - 1] == b[b1 - 1] {
         (a1, b1, tail) = (a1 - 1, b1 - 1, tail + 1);
     }
-    if a0 < a1 && b0 < b1 {
-        let (x, y) = middle(&a[a0..a1], &b[b0..b1]);
+    if a0 < a1 && b0 < b1
+        && let Some((x, y)) = middle(&a[a0..a1], &b[b0..b1])
+    {
         conquer(a, b, (a0, a0 + x), (b0, b0 + y), out);
         conquer(a, b, (a0 + x, a1), (b0 + y, b1), out);
     }
     out.extend((0..tail).map(|k| (a1 + k, b1 + k)));
 }
 
-fn middle(a: &[u32], b: &[u32]) -> (usize, usize) {
+fn middle(a: &[u32], b: &[u32]) -> Option<(usize, usize)> {
     let (n, m) = (a.len() as isize, b.len() as isize);
     let delta = n - m;
     let odd = delta & 1 != 0;
-    let max = (n + m + 1) / 2;
+    let max = ((n + m + 1) / 2).min(MAX_STEPS);
     let off = max + 1;
     let (mut vf, mut vb) = (vec![0isize; (2 * max + 3) as usize], vec![0isize; (2 * max + 3) as usize]);
     for d in 0..=max {
@@ -182,7 +185,7 @@ fn middle(a: &[u32], b: &[u32]) -> (usize, usize) {
             vf[i] = x;
             let c = delta - k;
             if odd && c.abs() < d && vf[i] + vb[(c + off) as usize] >= n {
-                return (start as usize, (start - k) as usize);
+                return Some((start as usize, (start - k) as usize));
             }
         }
         for k in (-d..=d).step_by(2) {
@@ -195,11 +198,11 @@ fn middle(a: &[u32], b: &[u32]) -> (usize, usize) {
             vb[i] = x;
             let c = delta - k;
             if !odd && c.abs() <= d && vf[(c + off) as usize] + vb[i] >= n {
-                return ((n - x) as usize, (m - y) as usize);
+                return Some(((n - x) as usize, (m - y) as usize));
             }
         }
     }
-    (a.len(), b.len())
+    None
 }
 
 pub fn tokens(text: &str) -> Vec<&str> {
@@ -604,6 +607,22 @@ mod tests {
         assert_eq!(splice(&left, &right, &hunks, |_| false, |_| true, true), new);
         assert_eq!(hunk_text(&left, &right, &hunks[0], |_| true, |_| false), "b\nc\n");
         assert_eq!(hunk_text(&split("a\nc"), &split("a\nb\n"), &hunk(1..2, 1..2), |_| true, |_| true), "c\nb\n");
+    }
+
+    #[test]
+    fn very_different_files_stop_early_and_still_line_up() {
+        let list = |step: usize| (0..40_000).map(|i| (i * step) % 997).collect::<Vec<usize>>();
+        let (a, b) = (list(7), list(13));
+        let hunks = diff(&a, &b);
+        let (mut at, mut made) = (0, vec![]);
+        for h in &hunks {
+            made.extend_from_slice(&a[at..h.left.start]);
+            made.extend_from_slice(&b[h.right.clone()]);
+            at = h.left.end;
+        }
+        made.extend_from_slice(&a[at..]);
+        assert_eq!(made, b);
+        assert!(diff(&a[..500], &b[..500]).iter().map(|h| h.left.len()).sum::<usize>() < 500, "small files are compared to the end");
     }
 
     #[test]
