@@ -189,6 +189,7 @@ struct Tab {
     md: Option<Box<markdown::MdTab>>,
     table: Option<Box<table_view::TableView>>,
     zone: Option<usize>,
+    drawn: intel::Rows,
 }
 
 #[derive(Default)]
@@ -3003,6 +3004,17 @@ impl Editors {
         };
         let buf_ref: &Document = buf;
         let lang_ref: &Lang = lang;
+        let mut drawn = std::mem::take(&mut tab.drawn);
+        drawn.begin(ctx.fonts_mut(|f| f.layout_no_wrap("m".into(), font.clone(), theme.text)));
+        let drawn = std::cell::RefCell::new(drawn);
+        let look = {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (&font, theme.text, theme.text_dim, hint_format.background, brackets, theme.semantic).hash(&mut hasher);
+            (theme.syntax.string, theme.syntax.comment, theme.syntax.type_name, theme.syntax.function, theme.syntax.constant).hash(&mut hasher);
+            (settings.font_ligatures, style.spacing.to_bits(), wrap_cols, settings.semantic_highlighting, settings.color_decorators, builtin, unicode).hash(&mut hasher);
+            (settings.inlay_hints && !crate::a11y::optimized()).hash(&mut hasher);
+            hasher.finish()
+        };
         let out = ui
             .scope_builder(UiBuilder::new().max_rect(text_rect), |ui| {
                 area.show_viewport(ui, |ui, viewport| {
@@ -3046,8 +3058,18 @@ impl Editors {
                         (a, elastic::pads(&lines, measure("	")))
                     });
                     let initial_sels = if secret.is_some() || search.is_some() { tab.sels.clone() } else { vec![] };
-                    let layout = |painter: &egui::Painter, line: usize, sels: &[Sel]| -> Row {
+                    let row_key = |line: usize| -> Option<u64> {
+                        if secret.is_some() || search.is_some() || elastic.is_some() || ai.as_ref().is_some_and(|s| s.line == line) {
+                            return None;
+                        }
+                        let from = lang_ref.hints.partition_point(|h| h.line < line);
+                        let hints: Vec<_> = lang_ref.hints[from..].iter().take_while(|h| h.line == line).map(|h| (h.col, &h.label)).collect();
+                        let (text, spans, tokens) = (buf_ref.rope.line(line), hl.get(line), lang_ref.tokens.get(&line));
+                        Some(egui::epaint::util::hash((look, line == 0, text, depths.get(line), spans, tokens, hints, decor::stamp(line, lang_ref))))
+                    };
+                    let make = |painter: &egui::Painter, line: usize, sels: &[Sel]| -> Row {
                         let text = visible_text(buf_ref, line);
+                        let links = if buf_ref.line_len(line) >= 10 { links(&buf_ref.line_text(line)) } else { vec![] };
                         if let Some(mask) = masked(buf_ref, line, sels) {
                             let len = text.chars().count();
                             let mut cuts = vec![0];
@@ -3059,7 +3081,7 @@ impl Editors {
                                 let galley = painter.layout_job(style.apply(LayoutJob::simple_singleline(shown, font.clone(), theme.text)));
                                 Piece { start, galley, hints: vec![] }
                             }).collect();
-                            return Row { len, pieces, swatches: vec![], odd: vec![] };
+                            return Row { len, pieces, swatches: vec![], odd: vec![], links };
                         }
                         let mut over = lang_ref.tokens.get(&line).filter(|_| settings.semantic_highlighting)
                             .map(|tokens| intel::semantic_colors(&text, tokens, theme)).unwrap_or_default();
@@ -3124,7 +3146,16 @@ impl Editors {
                                 Piece { start, galley, hints }
                             })
                             .collect();
-                        Row { len, pieces, swatches, odd }
+                        Row { len, pieces, swatches, odd, links }
+                    };
+                    let layout = |painter: &egui::Painter, line: usize, sels: &[Sel]| -> Arc<Row> {
+                        let Some(key) = row_key(line) else { return Arc::new(make(painter, line, sels)) };
+                        if let Some(row) = drawn.borrow_mut().get(key) {
+                            return row;
+                        }
+                        let row = Arc::new(make(painter, line, sels));
+                        drawn.borrow_mut().keep(key, &row);
+                        row
                     };
                     let hit = |painter: &egui::Painter, pos: Pos2| -> usize {
                         let (line, lens, piece) = row_at(pos.y);
@@ -3640,8 +3671,7 @@ impl Editors {
                             painter.rect_filled(Rect::from_min_max(pos2(clip.left(), y), pos2(clip.right(), bottom)), CornerRadius::ZERO, ui::with_alpha(theme.error, 0.08));
                             painter.text(after, Align2::LEFT_CENTER, message, FontId::proportional(settings.font_size), theme.error);
                         }
-                        let linked = if len >= 10 { buf_ref.line_text(line) } else { String::new() };
-                        for (x0, x1, y) in links(&linked).into_iter().flat_map(|link| spans(link.0, link.1)) {
+                        for (x0, x1, y) in row.links.iter().flat_map(|link| spans(link.0, link.1)) {
                             painter.hline(x0..=x1, y + line_h - 2.0, Stroke::new(1.0, ui::with_alpha(theme.accent, 0.7)));
                         }
                         if let Some((from, to)) = ctrl_span.filter(|span| span.0 >= start && span.1 <= start + len) {
@@ -3840,6 +3870,7 @@ impl Editors {
                 })
             })
             .inner;
+        tab.drawn = drawn.into_inner();
         tab.zone = zone.map(|z| z.2);
         if let Some(jump) = self.jump.as_mut().filter(|j| j.0 == doc_id && jumping.is_some()) {
             jump.2 = jump_targets;
@@ -4684,6 +4715,55 @@ end", "word ".repeat(100)))], &settings);
         assert!(again.backup(&dir.join("backups")).is_empty());
         assert_eq!(std::fs::read_dir(dir.join("backups")).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kept_rows_look_the_same_as_new_ones_after_every_kind_of_change() {
+        fn jobs(shape: &egui::Shape, out: &mut Vec<LayoutJob>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((*text.galley.job).clone()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| jobs(s, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut settings = Settings { lsp: false, inline_blame: false, ..Settings::default() };
+        let mut editors = Editors::new();
+        let mut buf = Document::from_text("fn a(x: u8) {\n    let s = \"one\"; // http://halo.dev/a\n}\n\nfn b() {}\nlet c = [1, (2)];\n", "a.rs".into());
+        buf.path = Some(PathBuf::from("a.rs"));
+        let id = editors.insert_doc(buf);
+        editors.place(id, false);
+        let mut theme = Theme::dark();
+        for step in 0..12 {
+            let mut events = vec![];
+            let lang = &mut editors.docs.get_mut(&id).unwrap().lang;
+            match step {
+                2 => events.push(Event::Text("(".into())),
+                3 => lang.hints = vec![lsp::Hint { line: 1, col: 9, pos: 0, label: ": &str".into() }],
+                4 => lang.hints[0].label = ": String".into(),
+                5 => drop(lang.tokens.insert(4, vec![(3, 1, 1)])),
+                6 => drop(lang.tokens.insert(4, vec![(3, 1, 2)])),
+                7 => lang.colors = Some(vec![lsp::ColorInfo { start: (5, 9), end: (5, 10), rgba: [1.0, 0.0, 0.0, 1.0] }]),
+                8 => theme = Theme::light(),
+                9 => settings.word_wrap = "on".into(),
+                10 => settings.font_size += 3.0,
+                11 => settings.inlay_hints = false,
+                _ => {}
+            }
+            editors.groups[0].tabs[0].sels = vec![Sel::caret(0)];
+            let draw = |events: Vec<Event>, editors: &mut Editors| {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), events, focused: true, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| editors.ui(ui, &theme, &settings, &Git::new(), &mut vec![]));
+                out.textures_delta.clear();
+                let mut found = vec![];
+                out.shapes.iter().for_each(|s| jobs(&s.shape, &mut found));
+                found
+            };
+            draw(events, &mut editors);
+            let kept = draw(vec![], &mut editors);
+            editors.groups[0].tabs[0].drawn = Default::default();
+            assert!(kept == draw(vec![], &mut editors), "step {step}");
+        }
     }
 
     #[test]

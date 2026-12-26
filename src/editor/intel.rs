@@ -10,7 +10,7 @@ use crate::ui::{self, icons};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Align2, Area, Color32, CornerRadius, Event, FontId, Frame, Galley, Id, Key, Layout, Order, Pos2, Rect, RichText,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2, vec2,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2, scroll_area::ScrollBarVisibility, vec2,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -140,6 +140,35 @@ pub(super) struct Row {
     pub pieces: Vec<Piece>,
     pub swatches: Vec<decor::Swatch>,
     pub odd: Vec<(usize, char, Option<char>)>,
+    pub links: Vec<(usize, usize)>,
+}
+
+#[derive(Default)]
+pub(super) struct Rows {
+    font: Option<Arc<Galley>>,
+    old: HashMap<u64, Arc<Row>>,
+    used: HashMap<u64, Arc<Row>>,
+}
+
+impl Rows {
+    pub fn begin(&mut self, font: Arc<Galley>) {
+        self.old = std::mem::take(&mut self.used);
+        if !self.font.as_ref().is_some_and(|known| Arc::ptr_eq(known, &font)) {
+            self.old.clear();
+        }
+        self.font = Some(font);
+    }
+
+    pub fn get(&mut self, key: u64) -> Option<Arc<Row>> {
+        if let Some(row) = self.old.remove(&key) {
+            self.used.insert(key, row);
+        }
+        self.used.get(&key).cloned()
+    }
+
+    pub fn keep(&mut self, key: u64, row: &Arc<Row>) {
+        self.used.insert(key, row.clone());
+    }
 }
 
 impl Row {
@@ -306,22 +335,27 @@ pub(crate) fn list_popup(
         popup_frame(theme).show(ui, |ui| {
             ui.set_width(460.0);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            ScrollArea::vertical().min_scrolled_height(height).max_height(height).show(ui, |ui| {
+            let long = rows.len() > max_rows;
+            let bar = if long { ScrollBarVisibility::AlwaysVisible } else { ScrollBarVisibility::AlwaysHidden };
+            ScrollArea::vertical().id_salt(long).scroll_bar_visibility(bar).min_scrolled_height(height).max_height(height).show(ui, |ui| {
                 for (index, (icon, label, detail)) in rows.iter().enumerate() {
                     let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                    ui::row_bg(ui, theme, r, row.id, row.hovered(), index == selected);
                     ui::list_item(ui, &row, label, index == selected, (index, rows.len()));
                     if index == selected {
                         crate::a11y::watch("completion", label);
+                        if reveal {
+                            ui.scroll_to_rect(r, None);
+                        }
                     }
+                    if !ui.is_rect_visible(r) {
+                        continue;
+                    }
+                    ui::row_bg(ui, theme, r, row.id, row.hovered(), index == selected);
                     let painter = ui.painter().with_clip_rect(r.shrink2(vec2(6.0, 0.0)));
                     painter.text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, *icon, FontId::proportional(ui::BODY), theme.accent);
                     let max = r.right() - 8.0;
                     let end = ui::fit(ui, r.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, label, font.clone(), theme.text, max - r.left() - 28.0);
                     ui::fit(ui, pos2(end.right() + 12.0, r.center().y), Align2::LEFT_CENTER, detail, FontId::proportional(ui::NOTE), theme.text_dim, max - end.right() - 12.0);
-                    if index == selected && reveal {
-                        ui.scroll_to_rect(r, None);
-                    }
                     if row.clicked() {
                         clicked = Some(index);
                     }
