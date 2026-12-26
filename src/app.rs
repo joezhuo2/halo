@@ -1541,6 +1541,9 @@ impl Halo {
         self.floating(&ctx);
         self.debug_frame(&ctx, window.top() + 44.0);
         self.testing_frame(&ctx);
+        if self.find.replacing() {
+            self.find.replace_step(std::time::Duration::from_millis(8), &self.session.workspace.prefixed(), &mut self.editors, &mut self.cmds, &ctx);
+        }
         self.database_frame(&ctx);
         self.docker_frame(&ctx);
         self.remote_frame(&ctx);

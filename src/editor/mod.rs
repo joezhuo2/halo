@@ -457,13 +457,16 @@ fn emmet_expand(buf: &mut Document, tab: &mut Tab, unit: &str, strict: bool) -> 
 
 fn links(text: &str) -> Vec<(usize, usize)> {
     let (mut out, mut from) = (vec![], 0);
+    let (mut byte, mut column) = (0, 0);
     while let Some(at) = text[from..].find("http").map(|found| from + found) {
         let rest = &text[at..];
         let scheme = if rest.starts_with("https://") { 8 } else { 7 };
         let end = rest.find(|c: char| c.is_whitespace() || "\"'<>`()[]{}|\\^".contains(c)).unwrap_or(rest.len());
         let len = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']).len();
         if len > scheme && (scheme == 8 || rest.starts_with("http://")) {
-            out.push((text[..at].chars().count(), text[..at + len].chars().count()));
+            let start = column + text[byte..at].chars().count();
+            (byte, column) = (at + len, start + text[at..at + len].chars().count());
+            out.push((start, column));
         }
         from = at + len.max(4);
     }
@@ -485,11 +488,11 @@ fn notice(text: String) -> Option<(String, Option<Instant>)> {
 }
 
 fn visible_text(buf: &Document, line: usize) -> String {
-    let text = buf.line_text(line);
-    if text.len() <= MAX_COLS {
-        return text;
+    if buf.line_len(line) <= MAX_COLS {
+        return buf.line_text(line);
     }
-    text.chars().take(MAX_COLS).collect()
+    let start = buf.line_start(line);
+    buf.text_of(start, start + MAX_COLS)
 }
 
 fn build_rows(buf: &Document, wrap: Option<usize>, folds: &[(usize, usize)], lens: &[(usize, usize)], pads: &[(usize, u32)]) -> Vec<u32> {
@@ -1003,6 +1006,9 @@ impl Editors {
         };
         let Some(id) = self.find_doc(path).inspect(|id| self.load_now(*id)) else {
             let mut buf = Document::load(path)?;
+            if let Some(note) = &buf.note {
+                return Err(format!("{} was left as it is. {note}", buf.title));
+            }
             let count = replace(&mut buf, &mut vec![Sel::caret(0)]);
             if count > 0 {
                 let bytes = buf.save()?;
@@ -1011,6 +1017,9 @@ impl Editors {
             return Ok(count);
         };
         let Some(doc) = self.docs.get_mut(&id) else { return Ok(0) };
+        if !doc.content.is_text() || doc.buf.read_only || doc.buf.note.is_some() {
+            return Err(format!("{} was left as it is: Halo cannot edit it safely.", doc.buf.title));
+        }
         let clean = !doc.buf.is_dirty();
         let count = match self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id) {
             Some(tab) => replace(&mut doc.buf, &mut tab.sels),
@@ -1976,7 +1985,7 @@ impl Editors {
                 self.open_kept(path);
                 let id = self.find_doc(path)?;
                 self.load_now(id);
-                Some(id)
+                self.docs.get(&id).is_some_and(|d| d.content.is_text() && !d.buf.read_only).then_some(id)
             });
             match id.and_then(|id| self.docs.get_mut(&id)) {
                 Some(doc) if doc.buf.rope == text.as_str() => {}
@@ -2065,7 +2074,7 @@ impl Editors {
             if !all && buffer::disk_time(&path) == doc.buf.disk {
                 continue;
             }
-            match Document::load(&path) {
+            match doc.buf.load_again(&path) {
                 Ok(buf) if buf.rope != doc.buf.rope => {
                     doc.hl = Highlighter::new(Some(&path), &buf.rope);
                     doc.max_cols = (0, 0);
@@ -3088,7 +3097,7 @@ impl Editors {
                     };
                     let make = |painter: &egui::Painter, line: usize, sels: &[Sel]| -> Row {
                         let text = visible_text(buf_ref, line);
-                        let links = if buf_ref.line_len(line) >= 10 { links(&buf_ref.line_text(line)) } else { vec![] };
+                        let links = if buf_ref.line_len(line) >= 10 { links(&text) } else { vec![] };
                         if let Some(mask) = masked(buf_ref, line, sels) {
                             let len = text.chars().count();
                             let mut cuts = vec![0];
@@ -3599,9 +3608,11 @@ impl Editors {
                             }
                         }
                         if let Some((at_sel, needle)) = &same {
-                            let text = buf_ref.line_text(line);
+                            let text = visible_text(buf_ref, line);
+                            let (mut byte, mut column) = (0, 0);
                             for (at, _) in text.match_indices(needle.as_str()) {
-                                let column = text[..at].chars().count();
+                                column += text[byte..at].chars().count();
+                                byte = at;
                                 if start + column == *at_sel {
                                     continue;
                                 }
@@ -4249,7 +4260,7 @@ impl Editors {
             });
             match (choice, buf.path.clone()) {
                 (Some(0), _) => self.disk_jobs.push((doc_id, true)),
-                (Some(1), Some(path)) => match Document::load(&path) {
+                (Some(1), Some(path)) => match buf.load_again(&path) {
                     Ok(fresh) => {
                         *hl = Highlighter::new(Some(&path), &fresh.rope);
                         *max_cols = (0, 0);
