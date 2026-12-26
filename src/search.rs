@@ -84,14 +84,21 @@ fn picks(query: &str, items: &[Choice]) -> Vec<Item> {
 }
 
 pub(crate) fn score(query: &str, text: &str) -> Option<i32> {
+    if query.is_ascii() && text.is_ascii() {
+        return score_in(query, text.as_bytes(), |c, q| c.eq_ignore_ascii_case(&(q as u8)), |c| c.is_ascii_alphanumeric());
+    }
     let chars: Vec<char> = text.chars().collect();
+    score_in(query, &chars, |c, q| c.to_lowercase().eq(q.to_lowercase()), |c| c.is_alphanumeric())
+}
+
+fn score_in<T: Copy>(query: &str, chars: &[T], same: impl Fn(T, char) -> bool, alphanumeric: impl Fn(T) -> bool) -> Option<i32> {
     let (mut at, mut total) = (0, 0);
     for q in query.chars().filter(|c| !c.is_whitespace()) {
-        let found = (at..chars.len()).find(|&i| chars[i].to_lowercase().eq(q.to_lowercase()))?;
+        let found = (at..chars.len()).find(|&i| same(chars[i], q))?;
         if found == at && at > 0 {
             total += 8;
         }
-        if found == 0 || !chars[found - 1].is_alphanumeric() {
+        if found == 0 || !alphanumeric(chars[found - 1]) {
             total += 6;
         }
         total -= (found - at).min(4) as i32;
@@ -552,6 +559,12 @@ mod tests {
     #[test]
     fn ranks_parses_and_picks_modes() {
         assert!(score("xyz", "src/app.rs").is_none());
+        for (query, text) in [("sar", "src/App.rs"), ("S r", "src/app.rs"), ("zz", "abc"), ("_b", "a_b9c"), ("", "abc")] {
+            let plain = score(query, text);
+            let wide = score(query, &format!("{text}\u{e9}"));
+            assert_eq!(plain.is_some(), wide.is_some());
+            assert_eq!(plain.map(|s| s + text.len() as i32 / 8), wide.map(|s| s + (text.len() as i32 + 1) / 8));
+        }
         assert!(score_path("app", "src/app.rs") > score_path("app", "docs/a/p/p.md"));
         assert!(score_path("edmod", "src/editor/mod.rs").is_some());
         assert_eq!(line_suffix("app.rs:42"), ("app.rs", 42));
