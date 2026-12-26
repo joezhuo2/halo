@@ -198,14 +198,22 @@ impl Workspace {
     }
 
     pub fn save_as(&mut self, file: &Path) -> Result<(), String> {
-        std::fs::write(file, self.to_text(file)).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
+        if let Some(now) = self.file.as_deref().and_then(|now| Self::open(now).ok()) {
+            self.raw = now.raw;
+        }
+        crate::settings::replace(file, &self.to_text(file)).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
         self.file = Some(file.to_path_buf());
         Ok(())
     }
 
     pub fn save(&mut self) -> Result<(), String> {
         match self.file.clone() {
-            Some(file) => self.save_as(&file),
+            Some(file) => {
+                if file.exists() {
+                    Self::open(&file)?;
+                }
+                self.save_as(&file)
+            }
             None => Ok(()),
         }
     }
@@ -279,6 +287,15 @@ mod tests {
         assert_eq!(back["extensions"], json!({"recommendations": ["x.y"]}));
         assert_eq!(Workspace::open(&file).unwrap().roots(), w.roots());
         assert!(Workspace::parse("[1]", &file).is_err());
+
+        std::fs::write(&file, r#"{"folders": [{"path": "."}], "settings": {"editor.tabSize": 8}}"#).unwrap();
+        w.add(dir.join("proj").join("last"));
+        w.save().unwrap();
+        let back = Workspace::open(&file).unwrap();
+        assert_eq!((back.settings()["editor.tabSize"].clone(), back.roots()), (json!(8), w.roots()), "settings changed since the workspace was opened stay");
+        std::fs::write(&file, "{ half").unwrap();
+        assert!(w.save().is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ half");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

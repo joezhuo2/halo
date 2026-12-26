@@ -364,6 +364,7 @@ pub struct Editors {
     closing: Option<(usize, usize)>,
     banner: Option<(String, Option<Instant>)>,
     last_input: f64,
+    pub unbacked: bool,
     words: markdown_edit::Words,
     drag: Option<TabDrag>,
     drop: Option<DropAt>,
@@ -773,6 +774,7 @@ impl Editors {
             closing: None,
             banner: None,
             last_input: 0.0,
+            unbacked: false,
             words: Default::default(),
             drag: None,
             drop: None,
@@ -1920,11 +1922,15 @@ impl Editors {
     }
 
     pub fn auto_save_due(&mut self, now: f64, delay: f64) -> bool {
-        let due = now - self.last_input > delay && self.docs.values().any(|d| d.buf.is_dirty() && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)));
+        let due = now - self.last_input > delay && self.auto_save_waits();
         if due {
             self.last_input = now;
         }
         due
+    }
+
+    pub fn auto_save_waits(&self) -> bool {
+        self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)))
     }
 
     pub fn backup(&mut self, dir: &Path) -> Vec<Backup> {
@@ -1932,19 +1938,32 @@ impl Editors {
         let mut ids: Vec<u64> = self.groups.iter().flat_map(|group| &group.tabs).map(|tab| tab.doc).collect();
         ids.dedup();
         let mut out: Vec<Backup> = vec![];
+        let mut failed = None;
         for id in ids {
             let Some(doc) = self.docs.get_mut(&id).filter(|doc| doc.buf.is_dirty() && !doc.buf.read_only) else { continue };
             let file = dir.join(format!("{id}.bak"));
-            if out.iter().any(|kept| kept.file == file) || (doc.backed != doc.buf.version && std::fs::write(&file, doc.buf.rope.to_string()).is_err()) {
+            if out.iter().any(|kept| kept.file == file) {
                 continue;
             }
-            doc.backed = doc.buf.version;
+            if doc.backed != doc.buf.version {
+                match crate::settings::replace(&file, &doc.buf.rope.to_string()) {
+                    Ok(()) => doc.backed = doc.buf.version,
+                    Err(error) => failed = Some(format!("The unsaved changes in {} could not be backed up: {error}", doc.buf.title)),
+                }
+            }
+            if doc.backed == 0 {
+                continue;
+            }
             out.push(Backup { path: doc.buf.path.clone(), title: doc.buf.title.clone(), file });
         }
         for stale in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
             if !out.iter().any(|kept| kept.file == stale) {
                 let _ = std::fs::remove_file(stale);
             }
+        }
+        let known = std::mem::replace(&mut self.unbacked, failed.is_some());
+        if let Some(error) = failed.filter(|_| !known) {
+            ui::notify(error);
         }
         out
     }
@@ -4714,6 +4733,14 @@ end", "word ".repeat(100)))], &settings);
         again.discard_all();
         assert!(again.backup(&dir.join("backups")).is_empty());
         assert_eq!(std::fs::read_dir(dir.join("backups")).unwrap().count(), 0);
+
+        assert!(!editors.unbacked);
+        std::fs::write(dir.join("blocked"), "").unwrap();
+        frame_with(&ctx, &mut editors, vec![Event::Text(" more".into())], &settings);
+        editors.backup(&dir.join("blocked"));
+        assert!(editors.unbacked, "a backup that fails is known before the window closes");
+        assert_eq!(editors.backup(&dir.join("backups")).len(), 2);
+        assert!(!editors.unbacked);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
