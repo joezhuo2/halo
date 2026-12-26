@@ -56,6 +56,14 @@ pub(super) fn swatches(text: &str, line: usize, lang: &Lang, builtin: Option<boo
     scan(text, markdown).into_iter().map(|(a, b, c)| (text[..a].chars().count(), text[..b].chars().count(), c)).collect()
 }
 
+pub(super) fn stamp(line: usize, lang: &Lang) -> impl std::hash::Hash {
+    let found = |colors: &Vec<lsp::ColorInfo>| -> Vec<_> {
+        let from = colors.partition_point(|c| c.start.0 < line);
+        colors[from..].iter().take_while(|c| c.start.0 == line).map(|c| (c.start, c.end, c.rgba.map(f32::to_bits))).collect()
+    };
+    lang.colors.as_ref().map(|colors| (lang.recolored == Some(line), found(colors)))
+}
+
 pub(super) fn scan(text: &str, markdown: bool) -> Vec<(usize, usize, [f32; 4])> {
     let bytes = text.as_bytes();
     let word = |at: usize| at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_' || bytes[at] == b'-');
