@@ -742,6 +742,7 @@ struct Exec {
     scans: Vec<Scan>,
     seen: Vec<String>,
     polled: Instant,
+    read: u64,
 }
 
 struct Run {
@@ -942,9 +943,6 @@ impl Tasks {
         runs.retain(|r| !r.told || r.sched.busy());
         runs.append(&mut self.runs);
         self.runs = runs;
-        if !self.runs.is_empty() {
-            ctx.request_repaint_after(POLL);
-        }
     }
 
     fn step(&mut self, run: &mut Run, bottom: &mut BottomPanel, ctx: &egui::Context) {
@@ -956,10 +954,16 @@ impl Tasks {
                 continue;
             };
             let code = pane.exit_code();
-            if code.is_none() && exec.polled.elapsed() < POLL {
+            let written = pane.written();
+            if exec.scans.is_empty() || (code.is_none() && (written == exec.read || exec.polled.elapsed() < POLL)) {
+                if code.is_some() {
+                    exited.push((exec.node, exec.pane, code));
+                } else if !exec.scans.is_empty() && written != exec.read {
+                    ctx.request_repaint_after(POLL);
+                }
                 continue;
             }
-            exec.polled = Instant::now();
+            (exec.polled, exec.read) = (Instant::now(), written);
             let (lines, complete) = pane.snapshot(code.is_some());
             let new = &lines[..complete];
             for line in &new[fresh(&exec.seen, new)..] {
@@ -1020,6 +1024,7 @@ impl Tasks {
         }
         if !run.told && let Some(ok) = run.sched.outcome() {
             run.told = true;
+            ctx.request_repaint();
             let error = (!ok).then(|| run.error.clone().unwrap_or_else(|| "The task failed.".to_owned()));
             run.waiters.drain(..).for_each(|w| drop(w.send(Outcome { ok, error: error.clone() })));
         }
@@ -1044,7 +1049,7 @@ impl Tasks {
         if def.background && !scans.iter().any(|s| s.matcher.background.is_some()) {
             run.sched.ready(node);
         }
-        run.execs.push(Exec { node, folder: def.folder.clone(), label, pane, cwd, scans, seen: vec![], polled: Instant::now() });
+        run.execs.push(Exec { node, folder: def.folder.clone(), label, pane, cwd, scans, seen: vec![], polled: Instant::now(), read: 0 });
         Ok(())
     }
 }

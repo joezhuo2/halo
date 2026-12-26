@@ -66,8 +66,8 @@ fn read_loop(reader: impl Read, tx: Sender<Incoming>, ctx: egui::Context) {
 
 fn lines_loop(reader: impl Read + Send + 'static, tx: Sender<Incoming>) {
     std::thread::spawn(move || {
-        for line in BufReader::new(reader).lines().map_while(Result::ok) {
-            if tx.send(Incoming::Stderr(line)).is_err() {
+        for line in BufReader::new(reader).split(b'\n').map_while(Result::ok) {
+            if tx.send(Incoming::Stderr(String::from_utf8_lossy(&line).trim_end_matches('\r').to_owned())).is_err() {
                 break;
             }
         }

@@ -67,6 +67,7 @@ impl Pace {
 
 struct Shared {
     pace: Mutex<Pace>,
+    written: AtomicU64,
     drawn: AtomicU64,
     exited: AtomicBool,
     title: Mutex<Option<String>>,
@@ -89,6 +90,7 @@ impl Proxy {
     }
 
     fn output(&self) {
+        self.shared.written.fetch_add(1, Ordering::Relaxed);
         let frame = FRAMES.load(Ordering::Relaxed);
         let gap = if self.shared.drawn.load(Ordering::Relaxed) + 1 < frame { HIDDEN_GAP } else { SHOWN_GAP };
         let wait = self.shared.pace.lock().unwrap().wait(Instant::now(), frame, gap);
@@ -475,6 +477,7 @@ impl Terminal {
         options.env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
         let shared = Arc::new(Shared {
             pace: Mutex::default(),
+            written: AtomicU64::new(0),
             drawn: AtomicU64::new(0),
             exited: AtomicBool::new(false),
             title: Mutex::new(None),
@@ -561,6 +564,10 @@ impl Terminal {
 
     pub fn exit_code(&self) -> Option<i32> {
         (!self.is_alive()).then(|| self.shared.code.lock().unwrap().unwrap_or(0))
+    }
+
+    pub fn written(&self) -> u64 {
+        self.shared.written.load(Ordering::Relaxed)
     }
 
     pub fn snapshot(&self, finished: bool) -> (Vec<String>, usize) {
@@ -2487,7 +2494,7 @@ mod tests {
         ctx.set_request_repaint_callback(move |info| seen.lock().unwrap().push(info.delay));
         let now = Instant::now();
         let pace = Mutex::new(Pace { next: Some(now + ms(10_000)), ..Default::default() });
-        let shared = Shared { pace, drawn: AtomicU64::new(0), exited: AtomicBool::new(false), title: Mutex::default(), sender: Mutex::default(), code: Mutex::default(), window: Mutex::new(START) };
+        let shared = Shared { pace, written: AtomicU64::new(0), drawn: AtomicU64::new(0), exited: AtomicBool::new(false), title: Mutex::default(), sender: Mutex::default(), code: Mutex::default(), window: Mutex::new(START) };
         (0..4).for_each(|_| ctx.run_ui(Default::default(), |_| {}).textures_delta.clear());
         delays.lock().unwrap().clear();
         Proxy { ctx, shared: Arc::new(shared) }.output();
