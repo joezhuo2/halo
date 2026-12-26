@@ -4,7 +4,7 @@ pub mod ops;
 use eframe::egui;
 use ropey::Rope;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -131,6 +131,7 @@ enum Msg {
     Status(PathBuf, u64, Result<Status, String>),
     Tree(PathBuf, u64, Tree),
     Outside(PathBuf),
+    Trashed(Vec<PathBuf>),
     Base(PathBuf, u64, Base),
     Marks(PathBuf, Rope, Arc<Base>, LineChanges),
     Done(Option<PathBuf>, Result<Option<PathBuf>, String>),
@@ -163,6 +164,7 @@ pub struct Git {
     pending: bool,
     details_requested: bool,
     cloned: Option<PathBuf>,
+    trashed: Vec<PathBuf>,
     busy: bool,
     shifted: bool,
     queue: Vec<Vec<String>>,
@@ -185,6 +187,7 @@ pub fn exec(dir: &Path, args: &[&str]) -> Result<String, String> {
     command("git", dir, args)
 }
 
+const PATHS: usize = 100;
 const READ_LIMIT: Duration = Duration::from_secs(30);
 
 pub fn read(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -776,6 +779,7 @@ impl Git {
             pending: false,
             details_requested: false,
             cloned: None,
+            trashed: vec![],
             busy: false,
             shifted: false,
             queue: vec![],
@@ -1110,6 +1114,7 @@ impl Git {
                         self.prs = Some(prs);
                     }
                 }
+                Msg::Trashed(paths) => self.trashed.extend(paths),
                 Msg::Done(root, result) => {
                     acted = true;
                     self.busy = false;
@@ -1182,14 +1187,14 @@ impl Git {
     pub fn stage(&mut self, paths: &[String]) {
         if !self.blocked() {
             self.shift(paths, true);
-            self.act_on(&["add", "-A", "--"], paths);
+            self.act_on(&["--literal-pathspecs", "add", "-A", "--"], paths);
         }
     }
 
     pub fn unstage(&mut self, paths: &[String]) {
         if !self.blocked() {
             self.shift(paths, false);
-            self.act_on(&["reset", "-q", "--"], paths);
+            self.act_on(&["--literal-pathspecs", "reset", "-q", "--"], paths);
         }
     }
 
@@ -1199,34 +1204,54 @@ impl Git {
 
     // the rows move at once; the status read after the command replaces them
     fn shift(&mut self, paths: &[String], staged: bool) {
+        let paths: HashSet<&str> = paths.iter().map(String::as_str).collect();
         let Some(status) = self.status.as_mut() else { return };
         let (from, to) = match staged {
             true => (&mut status.unstaged, &mut status.staged),
             false => (&mut status.staged, &mut status.unstaged),
         };
-        let (moved, kept): (Vec<Change>, Vec<Change>) = std::mem::take(from).into_iter().partition(|c| paths.is_empty() || paths.contains(&c.path));
+        let (moved, kept): (Vec<Change>, Vec<Change>) = std::mem::take(from).into_iter().partition(|c| paths.is_empty() || paths.contains(c.path.as_str()));
         *from = kept;
-        for change in moved {
-            if !to.iter().any(|c| c.path == change.path) {
-                to.push(change);
-            }
-        }
+        let there: HashSet<String> = to.iter().map(|c| c.path.clone()).collect();
+        to.extend(moved.into_iter().filter(|c| !there.contains(&c.path)));
         // git lists untracked files after the tracked ones
         to.sort_by_key(|c| (!staged && c.state == FileState::Added, c.path.clone()));
         self.shifted = true;
     }
 
-    pub fn discard(&mut self, paths: &[String]) {
-        self.act_on(&["checkout", "--"], paths);
+    pub fn discard(&mut self, target: &[String]) {
+        let Some(top) = self.top().map(Path::to_path_buf) else { return };
+        let picked: HashSet<&str> = target.iter().map(String::as_str).collect();
+        let hit = self.changes(false).iter().filter(|c| picked.is_empty() || picked.contains(c.path.as_str()));
+        let (new, tracked): (Vec<&Change>, Vec<&Change>) = hit.partition(|c| c.state == FileState::Added);
+        let new: Vec<PathBuf> = new.into_iter().map(|c| top.join(&c.path)).collect();
+        let tracked: Vec<String> = tracked.into_iter().map(|c| c.path.clone()).collect();
+        let tx = self.tx.clone();
+        self.job(move || {
+            if !new.is_empty() {
+                let done = crate::explorer_ops::trash(new);
+                let left: Vec<String> = done.remaining.iter().map(|p| p.display().to_string()).chain(done.errors).collect();
+                let _ = tx.send(Msg::Trashed(done.removed));
+                if !left.is_empty() {
+                    return Err(format!("Could not move to the recycle bin, so nothing else was discarded: {}", left.join(", ")));
+                }
+            }
+            for paths in tracked.chunks(PATHS) {
+                exec(&top, &["--literal-pathspecs", "checkout", "--"].into_iter().chain(paths.iter().map(String::as_str)).collect::<Vec<_>>())?;
+            }
+            Ok(None)
+        });
+    }
+
+    pub fn take_trashed(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.trashed)
     }
 
     fn act_on(&mut self, command: &[&str], paths: &[String]) {
-        let mut args = command.to_vec();
-        match paths.is_empty() {
-            true => args.push("."),
-            false => args.extend(paths.iter().map(String::as_str)),
-        }
-        self.enqueue(&[args.as_slice()]);
+        let whole = [".".to_owned()];
+        let paths = if paths.is_empty() { &whole[..] } else { paths };
+        let steps: Vec<Vec<&str>> = paths.chunks(PATHS).map(|some| command.iter().copied().chain(some.iter().map(String::as_str)).collect()).collect();
+        self.enqueue(&steps.iter().map(Vec::as_slice).collect::<Vec<_>>());
     }
 
     fn enqueue(&mut self, steps: &[&[&str]]) {
@@ -1236,8 +1261,8 @@ impl Git {
         }
     }
 
-    pub fn commit(&mut self, message: &str) {
-        let Some(status) = self.status.as_mut().filter(|_| !self.busy || self.shifted) else { return };
+    pub fn commit(&mut self, message: &str) -> bool {
+        let Some(status) = self.status.as_mut().filter(|_| !self.busy || self.shifted) else { return false };
         let all = status.staged.is_empty();
         status.staged.clear();
         if all {
@@ -1248,6 +1273,7 @@ impl Git {
             true => self.enqueue(&[&["add", "-A", "--", "."], &["commit", "-q", "-m", message]]),
             false => self.enqueue(&[&["commit", "-q", "-m", message]]),
         }
+        true
     }
 
     pub fn push(&mut self) {
@@ -1329,6 +1355,7 @@ impl Git {
     }
 
     #[cfg(test)]
+    #[track_caller]
     pub fn wait(&mut self, done: impl Fn(&Git) -> bool) {
         for _ in 0..1000 {
             self.poll();
@@ -1711,6 +1738,46 @@ mod tests {
         let side = |subject: &str| status.log.iter().find(|c| c.subject == subject).and_then(|c| status.unsynced.get(&c.hash).copied());
         assert_eq!((side("remote only"), side("local only"), side("base")), (Some(true), Some(false), None));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_mixed_discard_restores_tracked_files_and_takes_names_literally() {
+        let dir = std::env::temp_dir().join(format!("halo-git-mixed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| exec(&dir, args).unwrap();
+        run(&["init", "-q", "-b", "trunk"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "t"]);
+        run(&["config", "core.autocrlf", "false"]);
+        let many: Vec<String> = (0..250).map(|i| format!("m{i}.txt")).collect();
+        for name in ["[id].txt", "i.txt", "caf\u{e9}.txt"].into_iter().chain(many.iter().map(String::as_str)) {
+            std::fs::write(dir.join(name), "one").unwrap();
+        }
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "init"]);
+        assert!(crate::search::list_files(&dir).contains(&"caf\u{e9}.txt".to_owned()));
+        for name in ["[id].txt", "i.txt", "new.txt"].into_iter().chain(many.iter().map(String::as_str)) {
+            std::fs::write(dir.join(name), "two").unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut g = Git::new();
+        g.set_roots(vec![dir.clone()], &ctx);
+        g.wait(|g| g.changes(false).len() == 253);
+        g.discard(&["[id].txt".into(), "new.txt".into()]);
+        g.wait(|g| !g.busy() && !g.loading() && g.changes(false).len() == 251);
+        assert_eq!(g.error(), None);
+        assert_eq!(g.take_trashed().len(), 1);
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!((read("[id].txt").as_str(), read("i.txt").as_str(), dir.join("new.txt").exists()), ("one", "two", false));
+        g.stage(&many);
+        g.wait(|g| !g.busy() && !g.loading() && g.changes(true).len() == 250);
+        g.unstage(&[]);
+        g.wait(|g| !g.busy() && !g.loading() && g.changes(true).is_empty());
+        g.discard(&[]);
+        g.wait(|g| !g.busy() && !g.loading() && g.changes(false).is_empty());
+        assert_eq!((g.error(), read("m249.txt").as_str()), (None, "one"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -121,8 +121,8 @@ fn rank<T>(query: &str, items: impl Iterator<Item = T>, text: impl Fn(&T) -> Opt
 }
 
 pub(crate) fn list_files(folder: &Path) -> Vec<String> {
-    if let Some(text) = git::run(folder, &["ls-files", "-co", "--exclude-standard"]) {
-        return text.lines().map(str::to_owned).collect();
+    if let Some(text) = git::run(folder, &["ls-files", "-co", "--exclude-standard", "-z"]) {
+        return text.split_terminator('\0').map(str::to_owned).collect();
     }
     let mut out = vec![];
     let mut stack = vec![folder.to_path_buf()];

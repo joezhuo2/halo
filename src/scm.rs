@@ -50,7 +50,7 @@ pub struct Scm {
     open: [bool; 3],
     sizes: [Option<f32>; 4],
     message: String,
-    committing: bool,
+    committing: Option<(Option<PathBuf>, String)>,
     discard: Option<Vec<String>>,
     picked: Picked,
     new_branch: Option<String>,
@@ -106,7 +106,7 @@ impl Picked {
 impl Scm {
     pub fn new() -> Self {
         Self {
-            open: [true; 3], sizes: [None; 4], message: String::new(), committing: false, discard: None, picked: Picked::default(),
+            open: [true; 3], sizes: [None; 4], message: String::new(), committing: None, discard: None, picked: Picked::default(),
             new_branch: None, commit: None, review: None, new_pr: None, ops: ops::Ops::default(), ai: None,
             rebase: None, compare: compare::Compare::default(),
         }
@@ -155,11 +155,11 @@ impl Scm {
                 Err(error) => ui::notify_error(format!("Could not generate a commit message: {error}")),
             }
         }
-        if self.committing && !git.busy() {
-            self.committing = false;
-            if git.error().is_none() {
-                self.message.clear();
-            }
+        if !git.busy()
+            && let Some((root, message)) = self.committing.take()
+            && git.error().is_none() && git.root() == root.as_deref() && self.message == message
+        {
+            self.message.clear();
         }
 
         let (busy, blocked) = (git.busy(), git.blocked());
@@ -168,7 +168,7 @@ impl Scm {
         ops::in_progress(ui, theme, git, cmds);
         Frame::new().inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
             let id = Id::new("scm_message");
-            let can_commit = !blocked && !(git.changes(true).is_empty() && git.changes(false).is_empty()) && !self.message.trim().is_empty();
+            let can_commit = !blocked && self.committing.is_none() && !(git.changes(true).is_empty() && git.changes(false).is_empty()) && !self.message.trim().is_empty();
             let submit = ui.memory(|m| m.has_focus(id))
                 && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
             let hint = format!("Message (Ctrl+Enter to commit on \"{}\")", git.branch().unwrap_or_default());
@@ -261,7 +261,7 @@ impl Scm {
             });
         });
         self.sizes = sizes;
-        self.dialogs(ui, git, &top, cmds);
+        self.dialogs(ui, git);
         self.apply(action, git, ui);
     }
 
@@ -271,8 +271,9 @@ impl Scm {
             Some(Action::Unstage(paths)) => git.unstage(&paths),
             Some(Action::Discard(paths)) => self.discard = Some(paths),
             Some(Action::Commit) => {
-                git.commit(self.message.trim());
-                self.committing = true;
+                if git.commit(self.message.trim()) {
+                    self.committing = Some((git.root().map(Path::to_path_buf), self.message.clone()));
+                }
             }
             Some(Action::Switch(branch)) => git.switch(&branch, false),
             Some(Action::NewBranch) => self.new_branch = Some(String::new()),
@@ -300,7 +301,7 @@ impl Scm {
         }
     }
 
-    fn dialogs(&mut self, ui: &mut Ui, git: &mut Git, top: &Path, cmds: &mut Vec<Command>) {
+    fn dialogs(&mut self, ui: &mut Ui, git: &mut Git) {
         if let Some(target) = self.discard.clone() {
             let mut choice = None;
             let modal = ui::modal(ui.ctx(), "scm_discard", ui::Enter::Primary, |ui, keys| {
@@ -315,7 +316,7 @@ impl Scm {
                 ui.label("Tracked files are restored and this cannot be undone. Untracked files move to the recycle bin.");
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if keys.primary(ui, "Discard", true) {
+                    if keys.primary(ui, "Discard", !git.busy()) {
                         choice = Some(true);
                     }
                     if ui.button("Cancel").clicked() {
@@ -329,7 +330,7 @@ impl Scm {
             if let Some(confirmed) = choice {
                 self.discard = None;
                 if confirmed {
-                    discard(git, top, &target, cmds);
+                    git.discard(&target);
                 }
             }
         }
@@ -476,29 +477,6 @@ fn pull_requests(ui: &mut Ui, theme: &Theme, git: &Git, busy: bool, action: &mut
                 *action = run(&["view", &number, "--web"]);
             }
         });
-    }
-}
-
-fn discard(git: &mut Git, top: &Path, target: &[String], cmds: &mut Vec<Command>) {
-    let targets: Vec<Change> =
-        git.changes(false).iter().filter(|c| target.is_empty() || target.contains(&c.path)).cloned().collect();
-    let mut tracked = false;
-    for change in targets {
-        if change.state != FileState::Added {
-            tracked = true;
-            continue;
-        }
-        let full = top.join(&change.path);
-        match trash::delete(&full) {
-            Ok(()) => cmds.push(Command::PathChanged(full, None)),
-            Err(error) => {
-                git.set_error(format!("Could not move {} to the recycle bin: {error}", change.path));
-                return;
-            }
-        }
-    }
-    if tracked {
-        git.discard(target);
     }
 }
 
@@ -689,6 +667,9 @@ fn graph(
         };
         for change in files {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
             ui::row_bg(ui, theme, rect, resp.id, resp.hovered(), false);
             ui::tree_item(ui, &resp, &change.path, false, 1, None);
             let painter = ui.painter().with_clip_rect(rect.with_max_x(rect.right() - 8.0));
@@ -770,6 +751,9 @@ fn group(
 
     for change in changes {
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
+        if !ui.is_rect_visible(rect) {
+            continue;
+        }
         let id = Id::new(("scm_row", staged, &change.path));
         let resp = ui.interact(rect, id, Sense::click());
         let hovered = ui.rect_contains_pointer(rect);
@@ -949,22 +933,39 @@ mod tests {
         let modifiers = Modifiers { ctrl: true, command: true, ..Default::default() };
         let enter = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers };
         let release = Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers };
-        frame(&ctx, &mut scm, &mut git, vec![enter, release]);
-        git.wait(|g| !g.busy() && g.changes(true).is_empty());
+        std::fs::write(dir.join("later.txt"), "not staged").unwrap();
+        git.refresh(&ctx);
+        git.wait(|g| !g.loading() && g.changes(false).len() == 1);
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 600.0))),
+                events: vec![enter.clone(), release.clone()], focused: true, ..Default::default()
+            };
+            ctx.run_ui(input, |ui| scm.ui(ui, &Theme::dark(), &mut git, &mut vec![])).textures_delta.clear();
+        }
+        git.wait(|g| !g.busy() && !g.loading() && g.changes(true).is_empty());
         frame(&ctx, &mut scm, &mut git, vec![]);
         assert_eq!(git.error(), None);
+        assert_eq!(run(&["status", "--porcelain"]), "?? later.txt\n", "a second Ctrl+Enter does not commit the rest");
+        std::fs::remove_file(dir.join("later.txt")).unwrap();
         assert_eq!(scm.message, "");
         assert_eq!(run(&["log", "--format=%s"]), "second\ninit\n");
 
         std::fs::write(dir.join("a.txt"), "three").unwrap();
         git.refresh(&ctx);
-        git.wait(|g| g.changes(false).len() == 1);
+        git.wait(|g| !g.loading() && g.changes(false).len() == 1 && g.changes(false)[0].path == "a.txt");
         scm.discard = Some(vec!["a.txt".to_owned()]);
         frame(&ctx, &mut scm, &mut git, vec![]);
         frame(&ctx, &mut scm, &mut git, vec![key(Key::Enter)]);
         assert!(scm.discard.is_none() && !ctx.input(|i| i.key_pressed(Key::Enter)));
         git.wait(|g| !g.busy() && g.changes(false).is_empty());
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two");
+
+        scm.message = "kept".into();
+        scm.committing = Some((git.root().map(Path::to_path_buf), "sent".into()));
+        frame(&ctx, &mut scm, &mut git, vec![]);
+        assert_eq!((scm.message.as_str(), scm.committing.is_none()), ("kept", true), "a message typed during a commit stays");
+        scm.message.clear();
 
         let head = run(&["rev-parse", "HEAD"]).trim().to_owned();
         frame(&ctx, &mut scm, &mut git, vec![]);
