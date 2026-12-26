@@ -70,6 +70,9 @@ fn list(dir: &Path) -> Listing {
     if let Some((_, found)) = CACHE.lock().unwrap().get(dir).filter(|(at, _)| at.elapsed() < Duration::from_secs(5)) {
         return found.clone();
     }
+    if crate::wsl::network(dir) {
+        return Listing::default();
+    }
     let entries = std::fs::read_dir(dir).map(|r| r.flatten().take(5000).collect::<Vec<_>>()).unwrap_or_default();
     let found: Listing = Arc::new(
         entries
