@@ -155,12 +155,12 @@ a share of one core:
   6 seconds. The process is held to 8 hardware threads, and the language server
   is off except in the Rust project.
 
-After v0.2.27, letting go of a key no longer draws frames of its own, and lines
+From v0.2.28, letting go of a key no longer draws frames of its own, and lines
 that did not change keep their layout. Mean of 2 runs per row on 2026-12-26 in a
 5,800-line file, in processor cycles because they do not move with the clock
 speed:
 
-| While | v0.2.27 | After |
+| While | v0.2.27 | v0.2.28 |
 | --- | --- | --- |
 | Typing 8 keys/s | 401 million/s | 293 million/s |
 | Typing 30 keys/s | 763 million/s | 644 million/s |
