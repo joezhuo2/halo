@@ -188,6 +188,16 @@ fn apply(tests: &mut [Test], kind: Kind, outcome: Outcome, root: Option<&Path>) 
     true
 }
 
+fn drain(rx: &Receiver<Msg>) -> (Vec<Msg>, bool) {
+    let mut messages = vec![];
+    loop {
+        match rx.try_recv() {
+            Ok(message) => messages.push(message),
+            Err(error) => return (messages, error == TryRecvError::Empty),
+        }
+    }
+}
+
 fn merge(tests: &mut Vec<Test>, kind: Kind, found: Vec<Test>) {
     let old: HashMap<String, Test> = tests.iter().filter(|t| t.kind == kind).map(|t| (t.id.clone(), t.clone())).collect();
     tests.retain(|t| t.kind != kind);
@@ -410,6 +420,7 @@ impl Testing {
         }
         let found = parked.iter().position(|t| t.root.as_deref() == root).map(|i| parked.remove(i));
         *self = found.unwrap_or_else(|| Testing { root: root.map(Path::to_path_buf), show_coverage, ..Default::default() });
+        self.output_dirty = true;
         self.parked = parked;
     }
 
@@ -540,7 +551,7 @@ impl Testing {
     fn poll(&mut self, ctx: &egui::Context) {
         let mut procs = std::mem::take(&mut self.listing);
         procs.retain(|proc| {
-            let messages: Vec<Msg> = proc.rx.try_iter().collect();
+            let (messages, open) = drain(&proc.rx);
             for message in messages {
                 match message {
                     Msg::Kinds(kinds) => self.kinds = kinds,
@@ -554,13 +565,13 @@ impl Testing {
                     _ => {}
                 }
             }
-            !matches!(proc.rx.try_recv(), Err(TryRecvError::Disconnected))
+            open
         });
         procs.append(&mut self.listing);
         self.listing = procs;
         let Some(active) = self.active.as_mut() else { return };
-        let mut messages: Vec<Msg> = active.proc.rx.try_iter().collect();
-        if !messages.iter().any(|m| matches!(m, Msg::Done(_))) && matches!(active.proc.rx.try_recv(), Err(TryRecvError::Disconnected)) {
+        let (mut messages, open) = drain(&active.proc.rx);
+        if !open && !messages.iter().any(|m| matches!(m, Msg::Done(_))) {
             messages.push(Msg::Done(Err("The test run stopped unexpectedly.".into())));
         }
         for message in messages {
@@ -973,9 +984,9 @@ impl Halo {
         if self.testing.output_dirty {
             self.testing.output_dirty = false;
             let (out, shown) = (&self.testing.output, &mut self.bottom.test_output);
-            match out.len() >= shown.len() {
-                true => shown.push_str(&out[shown.len()..]),
-                false => *shown = out.clone(),
+            match out.strip_prefix(shown.as_str()) {
+                Some(more) => shown.push_str(more),
+                None => *shown = out.clone(),
             }
         }
         for config in std::mem::take(&mut self.testing.debug) {
