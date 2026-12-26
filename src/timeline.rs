@@ -52,12 +52,12 @@ pub struct Timeline {
 }
 
 fn fetch(dir: &Path, name: &str, lines: Option<(usize, usize)>, skip: usize, count: usize) -> Result<Vec<Entry>, String> {
-    let (skip, n) = (format!("--skip={skip}"), count.to_string());
+    let n = (skip + count).to_string();
     match lines {
-        Some((a, b)) => crate::git::exec(dir, &["log", &format!("-L{a},{b}:{name}"), &skip, "-n", &n, FORMAT]),
-        None => crate::git::exec(dir, &["log", "--follow", "--name-only", &skip, "-n", &n, FORMAT, "--", name]),
+        Some((a, b)) => crate::git::exec(dir, &["log", &format!("-L{a},{b}:{name}"), "-n", &n, FORMAT]),
+        None => crate::git::exec(dir, &["log", "--follow", "--name-only", "-n", &n, FORMAT, "--", name]),
     }
-    .map(|text| parse(&text))
+    .map(|text| parse(&text).into_iter().skip(skip).collect())
 }
 
 pub fn parse(text: &str) -> Vec<Entry> {

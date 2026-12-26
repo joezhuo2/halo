@@ -158,7 +158,7 @@ impl Scm {
             Amend => {
                 let message = self.message.clone();
                 git.job(move || ops::amend(&top, &message).map(|_| None));
-                self.committing = true;
+                self.committing = Some((git.root().map(Path::to_path_buf), self.message.clone()));
             }
             UndoCommit if !d.has_parent => git.set_error("HEAD has no parent to reset to.".into()),
             UndoCommit => {
