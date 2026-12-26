@@ -840,6 +840,18 @@ pub fn direct_wheel(events: &mut Vec<egui::Event>, line: f32, smooth: bool) {
         .collect();
 }
 
+pub fn hold_releases(events: &mut Vec<egui::Event>, held: &mut Vec<egui::Event>) {
+    let release = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: false, modifiers, .. } if modifiers.is_none());
+    if events.is_empty() {
+        return;
+    }
+    let only = events.iter().all(release);
+    held.append(events);
+    if !only {
+        std::mem::swap(events, held);
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -852,6 +864,24 @@ pub(crate) mod tests {
     pub(crate) fn press(c: char) -> Vec<Event> {
         let key = egui::Key::from_name(&c.to_ascii_uppercase().to_string()).unwrap();
         vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }, Event::Text(c.to_string())]
+    }
+
+    #[test]
+    fn lone_key_releases_wait_for_the_next_event_and_keep_their_order() {
+        let key = |pressed, modifiers| Event::Key { key: egui::Key::A, physical_key: None, pressed, repeat: false, modifiers };
+        let (down, up, ctrl_up) = (key(true, Default::default()), key(false, Default::default()), key(false, egui::Modifiers::COMMAND));
+        let mut held = vec![];
+        let mut feed = |events: &[&Event]| {
+            let mut events = events.iter().map(|&e| e.clone()).collect();
+            hold_releases(&mut events, &mut held);
+            events
+        };
+        assert_eq!(feed(&[&down]), std::slice::from_ref(&down));
+        assert!(feed(&[&up]).is_empty());
+        assert!(feed(&[]).is_empty());
+        assert_eq!(feed(&[&down]), [up.clone(), down.clone()]);
+        assert_eq!(feed(&[&up, &down]), [up.clone(), down]);
+        assert_eq!(feed(&[&ctrl_up]), [ctrl_up]);
     }
 
     struct Menu {
