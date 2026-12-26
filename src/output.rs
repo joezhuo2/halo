@@ -104,9 +104,9 @@ pub fn select(name: String) {
 }
 
 pub fn picks() -> Vec<Choice> {
-    let view = current();
+    let (view, names) = (current(), names());
     let channels = lock(&CHANNELS);
-    names()
+    names
         .into_iter()
         .map(|name| {
             let count = channels.iter().find(|c| c.name == name).map_or(0, |c| c.lines.len());
@@ -239,6 +239,15 @@ mod tests {
             assert_eq!(own.lines.len(), 800);
             assert_eq!(own.lines.back().unwrap().1, "799");
         }
+    }
+
+    #[test]
+    fn picking_a_channel_does_not_wait_for_its_own_lock() {
+        log("Tasks", "one\ntwo");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(picks()));
+        let picks = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the list of channels came back");
+        assert!(picks.iter().any(|p| p.0 == "Tasks" && p.1.ends_with(" lines")));
     }
 
     #[test]
