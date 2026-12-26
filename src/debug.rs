@@ -881,6 +881,10 @@ impl Debug {
                 None => return ui::notify("launch.json has no configurations. Use Debug: Add Configuration... to add one."),
             },
         };
+        let busy = |name: &String| self.live.iter().any(|l| l.stopping == 0 && l.config.name == *name) || self.pending.iter().any(|p| p.0.iter().any(|c| c.name == *name));
+        if !names.is_empty() && names.iter().all(busy) {
+            return ui::notify(format!("{} is already running. Stop or restart it first.", names.join(", ")));
+        }
         let resolve = |c: &Config| c.resolve(&Vars { folder: c.folder.clone().unwrap_or_else(|| folder.to_path_buf()), file: env.file.clone(), all: env.workspace.clone() });
         let configs: Vec<Config> = names.iter().filter_map(|n| self.configs.iter().find(|c| c.name == *n)).map(resolve).collect();
         let Some(compound) = compound else { return self.launch(configs, no_debug, None, env) };
