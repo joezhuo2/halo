@@ -4,16 +4,18 @@ use eframe::egui::epaint::text::{ByteIndex, LayoutJob};
 #[derive(Clone, Copy)]
 pub(super) struct FontStyle {
     ligatures: bool,
+    plain_font: bool,
     pub(super) spacing: f32,
 }
 
 impl FontStyle {
     pub(super) fn new(settings: &crate::settings::Settings, glyph_width: f32) -> Self {
-        Self { ligatures: settings.font_ligatures, spacing: settings.letter_spacing.max(1.0 - glyph_width) }
+        Self { ligatures: settings.font_ligatures, plain_font: settings.font_family.is_empty(), spacing: settings.letter_spacing.max(1.0 - glyph_width) }
     }
 
     pub(super) fn apply(self, job: LayoutJob) -> LayoutJob {
-        layout(job, self.ligatures, self.spacing)
+        let together = self.ligatures || (self.plain_font && job.text.is_ascii());
+        layout(job, together, self.spacing)
     }
 }
 
@@ -165,6 +167,31 @@ mod tests {
                 for col in 1..=4 {
                     assert!((x(&loose, col) - x(&tight, col) - col as f32 * 3.0).abs() <= 1.0);
                     assert_eq!(hit(&loose, x(&loose, col)), col);
+                }
+            }
+        }).textures_delta.clear();
+    }
+
+    #[test]
+    fn the_default_font_draws_a_line_the_same_shaped_whole_or_by_character() {
+        let ctx = Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            let ascii: String = (' '..='~').collect();
+            for text in [ascii.as_str(), "\tif a != b { fi(\"==>\t\"); } // www ffi <!-- -->", "a\t\tb"] {
+                for size in [11.0, 14.0, 15.5] {
+                    for spacing in [0.0, 0.7, -1.0] {
+                        let mut job = LayoutJob::default();
+                        for (i, part) in text.split_inclusive(' ').enumerate() {
+                            let color = if i % 2 == 0 { Color32::WHITE } else { Color32::RED };
+                            job.append(part, 0.0, eframe::egui::TextFormat::simple(FontId::monospace(size), color));
+                        }
+                        let whole = ui.painter().layout_job(layout(job.clone(), true, spacing));
+                        let split = ui.painter().layout_job(layout(job, false, spacing));
+                        assert_eq!(whole.size(), split.size(), "{text} {size} {spacing}");
+                        for (a, b) in whole.rows[0].glyphs.iter().zip(&split.rows[0].glyphs) {
+                            assert_eq!((a.chr, a.pos, a.advance_width, a.uv_rect), (b.chr, b.pos, b.advance_width, b.uv_rect), "{text} {size} {spacing}");
+                        }
+                    }
                 }
             }
         }).textures_delta.clear();
