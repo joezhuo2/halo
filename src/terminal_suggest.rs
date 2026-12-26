@@ -134,7 +134,7 @@ fn paths(token: &str, cwd: Option<&Path>, sep: char) -> Vec<Item> {
         None if Path::new(dir).is_absolute() || (cfg!(windows) && dir.len() >= 2 && dir.as_bytes()[1] == b':') => Some(PathBuf::from(dir)),
         None => cwd.map(|c| c.join(dir)),
     };
-    let Some(Ok(entries)) = base.map(std::fs::read_dir) else { return vec![] };
+    let Some(Ok(entries)) = base.filter(|b| !crate::wsl::network(b)).map(std::fs::read_dir) else { return vec![] };
     let sep = token[..cut].chars().last().unwrap_or(sep);
     let mut items: Vec<Item> = entries
         .flatten()

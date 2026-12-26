@@ -13,6 +13,11 @@ pub fn parse(path: &Path) -> Option<(String, String)> {
     (!distro.is_empty()).then(|| (distro.to_owned(), linux))
 }
 
+pub fn network(path: &Path) -> bool {
+    let text = path.to_string_lossy().replace('/', r"\");
+    cfg!(windows) && text.starts_with(r"\\") && !text.starts_with(r"\\?\") && parse(Path::new(&text)).is_none()
+}
+
 pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     match std::fs::File::create(path) {
