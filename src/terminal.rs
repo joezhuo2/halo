@@ -1620,7 +1620,7 @@ fn list_ports() -> Vec<PortRow> {
 
 fn default_profile(settings: &Settings, cwd: Option<&Path>) -> Option<ShellProfile> {
     match cwd.and_then(crate::wsl::parse) {
-        Some((distro, dir)) => Some(ShellProfile { name: distro.clone(), program: "wsl.exe".into(), args: vec!["-d".into(), distro, "--cd".into(), dir] }),
+        Some((distro, dir)) => Some(ShellProfile { name: distro.clone(), program: "wsl.exe".into(), args: crate::docker::native(vec!["-d".into(), distro, "--cd".into(), dir]) }),
         None => settings.default_profile().cloned(),
     }
 }
@@ -1783,7 +1783,7 @@ impl BottomPanel {
             return;
         };
         let here = self.active_pane().and_then(|p| p.cwd());
-        if let Some(terminal) = self.spawn(&profile, here.as_deref().or(cwd), ctx) {
+        if let Some(terminal) = self.spawn(&profile, here.as_deref().filter(|d| d.is_dir()).or(cwd), ctx) {
             let group = &mut self.groups[self.active];
             group.panes.push(terminal);
             group.active = group.panes.len() - 1;
@@ -3067,5 +3067,7 @@ mod tests {
         assert!(mirrored(&panel));
         let wsl = default_profile(&settings, Some(Path::new(r"\\wsl.localhost\Ubuntu\home\joe"))).unwrap();
         assert_eq!((wsl.program.as_str(), wsl.args.join(" ")), ("wsl.exe", "-d Ubuntu --cd /home/joe".to_owned()));
+        let spaced = default_profile(&settings, Some(Path::new(r"\\wsl.localhost\Ubuntu\home\my app"))).unwrap();
+        assert_eq!(spaced.args[3], if cfg!(windows) { "\"/home/my app\"" } else { "/home/my app" });
     }
 }
