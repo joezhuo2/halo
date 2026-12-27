@@ -14,7 +14,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagE
 use ropey::Rope;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -370,6 +370,9 @@ pub fn resolve(dir: &Path, url: &str) -> Link {
     if url.starts_with("http://") || url.starts_with("https://") {
         return Link::Web(url.to_owned());
     }
+    if url.starts_with("//") {
+        return Link::Web(format!("https:{url}"));
+    }
     if let Some(anchor) = url.strip_prefix('#') {
         return Link::Anchor(slug(&unescape(anchor)));
     }
@@ -383,6 +386,13 @@ pub fn resolve(dir: &Path, url: &str) -> Link {
     }
     let path = Path::new(&file);
     Link::File(if path.is_absolute() { path.to_path_buf() } else { clean(&dir.join(path)) })
+}
+
+fn on_this_computer(path: &Path, dir: &Path) -> bool {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) || dir.components().next() == Some(Component::Prefix(prefix)),
+        _ => true,
+    }
 }
 
 pub fn is_markdown(path: &Path) -> bool {
@@ -935,6 +945,9 @@ impl Paint<'_> {
         let Link::File(path) = resolve(self.dir, url) else {
             return Some(text(self, link.clone().or_else(|| Some(url.clone()))));
         };
+        if !on_this_computer(&path, self.dir) {
+            return Some(text(self, link.clone()));
+        }
         let entry = self.images.entry(path.clone()).or_insert_with(|| {
             let (tx, rx) = channel();
             std::thread::spawn(move || {
@@ -1491,6 +1504,7 @@ mod tests {
         assert_eq!(resolve(dir, "#My Heading!"), Link::Anchor("my-heading".into()));
         assert_eq!(resolve(dir, "../img/a%20b.png#top"), Link::File(PathBuf::from("docs/img/a b.png")));
         assert_eq!(resolve(dir, "./other.md"), Link::File(PathBuf::from("docs/guide/other.md")));
+        assert_eq!(resolve(dir, "//cdn.example/logo.png"), Link::Web("https://cdn.example/logo.png".into()));
         assert_eq!(resolve(dir, "mailto:a@b.c"), Link::None);
         assert_eq!(resolve(dir, ""), Link::None);
         assert!(is_markdown(Path::new("a/README.MD")) && !is_markdown(Path::new("a.txt")));
@@ -1617,6 +1631,23 @@ Last words
         });
         let repaint = out.viewport_output.values().any(|v| v.repaint_delay.is_zero());
         (out.shapes.into_iter().map(|c| c.shape).collect(), copied, reveal, repaint)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn pictures_on_other_computers_are_not_read() {
+        let local = Path::new(r"C:\docs");
+        for url in [r"\\evil\share\a.png", r"/\evil\share\a.png", r"\/evil\share\a.png", r"\\%3F\UNC\evil\share\a.png", r"\\.\pipe\a.png", "%5C%5Cevil/share/a.png", "%2F%2Fevil/share/a.png"] {
+            let Link::File(path) = resolve(local, url) else { continue };
+            assert!(!on_this_computer(&path, local), "{url} {path:?}");
+        }
+        for url in ["a.png", "../img/a.png", r"D:\img\a.png", "/img/a.png"] {
+            let Link::File(path) = resolve(local, url) else { panic!("{url}") };
+            assert!(on_this_computer(&path, local), "{url} {path:?}");
+        }
+        let share = Path::new(r"\\server\share\docs");
+        assert!(matches!(resolve(share, "a.png"), Link::File(path) if on_this_computer(&path, share)));
+        assert!(!on_this_computer(Path::new(r"\\evil\share\a.png"), share));
     }
 
     #[test]

@@ -34,7 +34,9 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
 pub fn decode_bytes(bytes: &[u8], svg: bool) -> Result<Decoded, String> {
     let len = bytes.len() as u64;
     if svg {
-        let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).map_err(|e| format!("Invalid SVG: {e}"))?;
+        let mut options = resvg::usvg::Options::default();
+        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        let tree = resvg::usvg::Tree::from_data(bytes, &options).map_err(|e| format!("Invalid SVG: {e}"))?;
         let (w, h) = ((tree.size().width().ceil() as u32).max(1), (tree.size().height().ceil() as u32).max(1));
         let (cw, ch) = capped(w, h);
         let mut pixmap = resvg::tiny_skia::Pixmap::new(cw, ch).ok_or("The SVG has no size.")?;
