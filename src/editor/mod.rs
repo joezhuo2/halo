@@ -4525,7 +4525,7 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| editors.ui(ui, &Theme::dark(), &settings, &Git::new(), &mut vec![]));
         assert!(out.platform_output.ime.is_some_and(|ime| ime.rect.is_positive() && ime.rect.left() > 0.0));
         let nodes = crate::a11y::tree(&mut out);
-        assert_eq!(crate::a11y::node(&nodes, Role::MultilineTextInput, "Untitled-1").value(), Some("@日本"));
+        assert_eq!(crate::a11y::node(&nodes, crate::ui::Role::MultilineTextInput, "Untitled-1").value(), Some("@日本"));
     }
 
     #[test]
