@@ -125,7 +125,7 @@ impl Halo {
         if app.session.layout.zen.is_some() && !app.settings.zen_restore {
             app.toggle_zen();
         }
-        if app.settings.auto_update && !cfg!(debug_assertions) && std::env::var_os("HALO_COMMANDS").is_none() {
+        if app.settings.auto_update && !crate::windows::secondary() && !cfg!(debug_assertions) && std::env::var_os("HALO_COMMANDS").is_none() {
             app.update = Some(crate::update::start(ctx));
         }
 

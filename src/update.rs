@@ -122,14 +122,45 @@ pub fn exe() -> std::io::Result<PathBuf> {
     EXE.get_or_init(|| std::env::current_exe().ok()).clone().ok_or_else(|| std::io::Error::other("the program file could not be found"))
 }
 
+fn alone(config: &Path) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(config);
+    let lock = std::fs::File::create(config.join("update.lock")).ok()?;
+    match lock.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        _ => Some(lock),
+    }
+}
+
+fn writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".halo-{}.write", std::process::id()));
+    let made = std::fs::File::create(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    made
+}
+
+fn put(exe: &Path, config: &Path, version: &str, install: impl FnOnce() -> Result<(), String>) -> Option<Result<String, String>> {
+    let dir = exe.parent()?;
+    if writable(dir) {
+        return Some(install().map(|()| version.to_owned()));
+    }
+    let told = config.join("update-by-hand");
+    if std::fs::read_to_string(&told).is_ok_and(|last| last == version) {
+        return None;
+    }
+    let _ = std::fs::write(told, version);
+    Some(Err(format!("it cannot write to {}. Download Halo {version} from {REPO}/releases/latest", dir.display())))
+}
+
 fn update() -> Option<Result<String, String>> {
     let suffix = asset_suffix()?;
     let exe = exe().ok()?;
+    let config = crate::settings::dir();
+    let _alone = alone(&config)?;
     let _ = std::fs::remove_file(exe.with_extension("old"));
     let api = REPO.replace("https://github.com/", "https://api.github.com/repos/") + "/releases/latest";
     let body = run("curl", &["-fsSL", "--max-time", "30", "-A", "halo-updater", "-H", "Accept: application/vnd.github+json", &api]).ok()?;
     let (version, url, digest) = pick(&serde_json::from_str(&body).ok()?, env!("CARGO_PKG_VERSION"), suffix)?;
-    Some(install(&exe, &version, &url, &digest).map(|_| version))
+    put(&exe, &config, &version, || install(&exe, &version, &url, &digest))
 }
 
 pub fn start(ctx: &egui::Context) -> Receiver<Result<String, String>> {
@@ -348,6 +379,66 @@ mod tests {
         assert_eq!(EXE.get().cloned().flatten(), Some(exe().unwrap()));
         assert!(swap(&program, &fresh).is_err());
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_without_write_access_is_left_alone_and_reported_once_per_version() {
+        let dir = std::env::temp_dir().join(format!("halo-update-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (config, program) = (dir.join("config"), dir.join("program"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&program).unwrap();
+        let exe = program.join("halo.exe");
+        std::fs::write(&exe, "old").unwrap();
+        assert_eq!(put(&exe, &config, "9.0.0", || Ok(())), Some(Ok("9.0.0".to_owned())));
+        assert_eq!(put(&exe, &config, "9.0.0", || Err("no".into())), Some(Err("no".to_owned())));
+        assert_eq!(std::fs::read_dir(&program).unwrap().count(), 1);
+        #[cfg(windows)]
+        run("icacls", &[&program.to_string_lossy(), "/deny", "*S-1-1-0:(WD,AD)"]).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+        let locked = |version: &str| put(&exe, &config, version, || panic!("nothing may be downloaded"));
+        assert!(!writable(&program));
+        assert!(locked("9.0.0").unwrap().unwrap_err().contains("Download Halo 9.0.0 from https://"));
+        assert_eq!(locked("9.0.0"), None);
+        assert!(locked("9.0.1").is_some());
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+        #[cfg(windows)]
+        run("icacls", &[&program.to_string_lossy(), "/remove:d", "*S-1-1-0"]).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_one_of_two_updaters_swaps_the_program() {
+        let dir = std::env::temp_dir().join(format!("halo-update-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("halo.exe");
+        std::fs::write(&exe, "old").unwrap();
+        let tried = std::sync::Barrier::new(2);
+        let swapped: Vec<bool> = std::thread::scope(|scope| {
+            let updaters: Vec<_> = ["one", "two"]
+                .map(|name| {
+                    let (dir, exe, tried) = (&dir, &exe, &tried);
+                    scope.spawn(move || {
+                        let lock = alone(&dir.join("config"));
+                        tried.wait();
+                        let fresh = dir.join(name);
+                        std::fs::write(&fresh, name).unwrap();
+                        lock.is_some() && put(exe, &dir.join("config"), "9.0.0", || swap(exe, &fresh)).is_some_and(|done| done.is_ok())
+                    })
+                })
+                .into_iter()
+                .collect();
+            updaters.into_iter().map(|updater| updater.join().unwrap()).collect()
+        });
+        assert_eq!(swapped.iter().filter(|done| **done).count(), 1);
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), if swapped[0] { "one" } else { "two" });
+        assert_eq!(std::fs::read_to_string(dir.join("halo.old")).unwrap(), "old");
+        assert!(alone(&dir.join("config")).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
