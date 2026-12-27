@@ -508,7 +508,7 @@ fn key(path: &Path) -> String {
 fn parse_branch(header: &str) -> Option<String> {
     let rest = header.strip_prefix("## ")?;
     if let Some(name) = rest.strip_prefix("No commits yet on ") {
-        return Some(name.to_owned());
+        return name.split("...").next().map(str::to_owned);
     }
     if rest.starts_with("HEAD (no branch)") {
         return None;
@@ -519,6 +519,9 @@ fn parse_branch(header: &str) -> Option<String> {
 
 fn parse_tracking(header: &str) -> Option<(usize, usize)> {
     let rest = header.split_once("...")?.1;
+    if rest.ends_with(" [gone]") {
+        return None;
+    }
     let count = |key: &str| {
         let digits = rest.split_once(key)?.1.split(|c: char| !c.is_ascii_digit()).next()?;
         digits.parse().ok()
@@ -1501,6 +1504,9 @@ mod tests {
         assert_eq!(parse_tracking("## dev...origin/dev [ahead 12, behind 3]"), Some((12, 3)));
         assert_eq!(parse_tracking("## dev...origin/dev"), Some((0, 0)));
         assert_eq!(parse_tracking("## dev"), None);
+        assert_eq!(parse_tracking("## dev...origin/dev [gone]"), None);
+        assert_eq!(parse_branch("## No commits yet on main...origin/main [gone]").as_deref(), Some("main"));
+        assert_eq!(parse_branch("## No commits yet on main").as_deref(), Some("main"));
         use FileState::*;
         let entry = |path: &str, state, staged, unstaged| Entry { path: path.into(), state, staged, unstaged };
         assert_eq!(
