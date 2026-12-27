@@ -953,7 +953,15 @@ static PASTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 pub fn consume(i: &mut egui::InputState, shortcut: &KeyboardShortcut) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     if shortcut.logical_key != Key::V || !shortcut.modifiers.command {
-        return i.consume_shortcut(shortcut);
+        let typed = i.events.windows(2).position(|pair| {
+            matches!(pair, [egui::Event::Key { key, pressed: true, modifiers, .. }, egui::Event::Text(_)]
+                if *key == shortcut.logical_key && modifiers.alt && modifiers.matches_logically(shortcut.modifiers))
+        });
+        let used = i.consume_shortcut(shortcut);
+        if used && let Some(at) = typed {
+            i.events.remove(at);
+        }
+        return used;
     }
     if i.modifiers.matches_exact(shortcut.modifiers) && let Some(at) = i.events.iter().position(|e| matches!(e, egui::Event::Paste(_))) {
         i.events.remove(at);
@@ -1863,6 +1871,22 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_alt_shortcut_takes_its_letter_and_altgr_is_only_text() {
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let text = |t: &str| egui::Event::Text(t.into());
+        let shortcut = KeyboardShortcut::new(Modifiers::ALT, Key::L);
+        let left = |events: Vec<egui::Event>| {
+            let mut out = (false, vec![]);
+            let input = egui::RawInput { events, ..Default::default() };
+            egui::Context::default().run_ui(input, |ui| out = ui.input_mut(|i| (consume(i, &shortcut), i.events.clone()))).textures_delta.clear();
+            out
+        };
+        assert_eq!(left(vec![key(Key::A, Modifiers::NONE), text("a"), key(Key::L, Modifiers::ALT), text("l")]), (true, vec![key(Key::A, Modifiers::NONE), text("a")]));
+        let german = vec![key(Key::L, Modifiers::NONE), text("@")];
+        assert_eq!(left(german.clone()), (false, german));
+    }
 
     #[test]
     fn commands_are_grouped_in_category_order() {

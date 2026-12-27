@@ -1409,6 +1409,9 @@ impl eframe::App for Halo {
             self.cmds.extend(command::all().into_iter().filter(|c| run.contains(&c.id())));
         }
         crate::ui::direct_wheel(&mut raw_input.events, line, self.settings.smooth_scrolling && !crate::a11y::reduced());
+        if cfg!(target_os = "macos") {
+            crate::ui::option_text(&mut raw_input.events);
+        }
         if raw_input.viewport_id == egui::ViewportId::ROOT {
             crate::ui::hold_releases(&mut raw_input.events, &mut self.releases);
         }

@@ -240,6 +240,24 @@ fn encode_wheel(up: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
     vec![0x1b, b'[', b'M', 32 + button, byte(column), byte(row)]
 }
 
+fn one_for_alt(events: &mut Vec<Event>, mac: bool) {
+    let mut at = 0;
+    while at + 1 < events.len() {
+        if let [Event::Key { key, pressed: true, modifiers, .. }, Event::Text(_)] = &events[at..at + 2]
+            && modifiers.alt
+            && !modifiers.ctrl
+            && !modifiers.command
+        {
+            if mac {
+                events.remove(at);
+            } else if encode_key(*key, *modifiers, false, false).is_some() {
+                events.remove(at + 1);
+            }
+        }
+        at += 1;
+    }
+}
+
 fn encode_key(key: Key, m: Modifiers, app_cursor: bool, windows_word_erase: bool) -> Option<Vec<u8>> {
     let mods = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.ctrl);
     let arrow = |c: char| match (mods > 1, app_cursor) {
@@ -1034,7 +1052,8 @@ impl Terminal {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
             });
-            let events = ui.input(|i| i.events.clone());
+            let mut events = ui.input(|i| i.events.clone());
+            one_for_alt(&mut events, cfg!(target_os = "macos"));
             for event in events {
                 if matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut) && self.interrupt.take().is_some() {
                     self.write([3u8]);
@@ -2557,6 +2576,28 @@ mod tests {
             let native = windows_word_erase(program);
             assert_eq!(encode_key(Key::Backspace, Modifiers::CTRL, false, native).unwrap(), [expected], "{program}");
             assert_eq!(encode_key(Key::Delete, Modifiers::CTRL, false, native).unwrap(), b"\x1bd", "{program}");
+        }
+    }
+
+    #[test]
+    fn a_letter_with_alt_or_altgr_is_sent_once() {
+        let pair = |key, modifiers, text: &str| vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }, Event::Text(text.into())];
+        let sent = |mut events: Vec<Event>, mac| {
+            one_for_alt(&mut events, mac);
+            events.into_iter().fold(vec![], |mut sent, event| {
+                match event {
+                    Event::Key { key, modifiers, .. } => sent.extend(encode_key(key, modifiers, false, false).unwrap_or_default()),
+                    Event::Text(text) => sent.extend(text.into_bytes()),
+                    _ => {}
+                }
+                sent
+            })
+        };
+        assert_eq!(sent(pair(Key::B, Modifiers::ALT, "b"), false), b"\x1bb");
+        assert_eq!(sent(pair(Key::Num1, Modifiers::ALT, "1"), false), b"1");
+        assert_eq!(sent(pair(Key::L, Modifiers::ALT, "@"), true), b"@");
+        for (key, text) in [(Key::Q, "@"), (Key::Num7, "{"), (Key::OpenBracket, "["), (Key::Backslash, "\\")] {
+            assert_eq!(sent(pair(key, Modifiers::NONE, text), false), text.as_bytes());
         }
     }
 

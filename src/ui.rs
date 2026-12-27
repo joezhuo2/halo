@@ -840,6 +840,18 @@ pub fn direct_wheel(events: &mut Vec<egui::Event>, line: f32, smooth: bool) {
         .collect();
 }
 
+pub fn option_text(events: &mut Vec<egui::Event>) {
+    let mut at = 0;
+    while at + 1 < events.len() {
+        if matches!(&events[at..at + 2], [egui::Event::Key { pressed: true, modifiers, .. }, egui::Event::Text(text)]
+            if modifiers.alt && !modifiers.ctrl && !modifiers.command && text.is_ascii())
+        {
+            events.remove(at);
+        }
+        at += 1;
+    }
+}
+
 pub fn hold_releases(events: &mut Vec<egui::Event>, held: &mut Vec<egui::Event>) {
     let release = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: false, modifiers, .. } if modifiers.is_none());
     if events.is_empty() {
@@ -856,6 +868,19 @@ pub fn hold_releases(events: &mut Vec<egui::Event>, held: &mut Vec<egui::Event>)
 pub(crate) mod tests {
     use super::*;
     use egui::{Event, PointerButton, pos2};
+
+    #[test]
+    fn a_character_typed_with_option_is_not_a_shortcut() {
+        let key = |modifiers| Event::Key { key: egui::Key::L, physical_key: None, pressed: true, repeat: false, modifiers };
+        let kept = |modifiers, text: &str| {
+            let mut events = vec![key(modifiers), Event::Text(text.into())];
+            option_text(&mut events);
+            events.len()
+        };
+        assert_eq!(kept(egui::Modifiers::ALT, "@"), 1);
+        assert_eq!(kept(egui::Modifiers::ALT, "¬"), 2);
+        assert_eq!(kept(egui::Modifiers::NONE, "l"), 2);
+    }
 
     pub(crate) fn menu_keys(ctx: &egui::Context) -> Option<Vec<char>> {
         ctx.data(|d| d.get_temp::<(u64, Id, Vec<char>)>(Id::new("menu_keys_active").with(ctx.viewport_id()))).map(|a| a.2)
