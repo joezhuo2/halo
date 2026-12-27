@@ -1459,7 +1459,7 @@ impl eframe::App for Halo {
         if raw_input.viewport_id == egui::ViewportId::ROOT {
             crate::ui::hold_releases(&mut raw_input.events, &mut self.releases);
             let moving = ctx.input(|i| i.pointer.any_down() || i.time_since_last_scroll() < 0.5);
-            let still = self.startup.is_none() && self.reveal_at.is_none() && !moving;
+            let still = self.startup.is_none() && self.reveal_at.is_none() && !moving && raw_input.viewports.len() == 1;
             if let Some(wait) = crate::windows::spare(self.drawn.0.elapsed(), &raw_input.events, self.drawn.1).filter(|_| still) {
                 let start = std::time::Instant::now();
                 crate::windows::wait_for_input(wait);
