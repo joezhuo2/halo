@@ -875,14 +875,34 @@ fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 's
 const LINUX_PATH_ONLY: &str =
     r#"p=$(command -v "$0") || p=$0; k=; IFS=:; for d in $PATH; do case $d in /mnt/*) ;; *) k=${k:+$k:}$d ;; esac; done; unset IFS; export PATH="$k"; exec "$p" "$@""#;
 
+fn split_command(command: &str) -> Vec<String> {
+    let command = command.trim();
+    let ends = command.match_indices(char::is_whitespace).map(|(i, _)| i).chain([command.len()]);
+    let program = ends.map(|i| &command[..i]).find(|p| Path::new(p).is_absolute() && Path::new(p).is_file());
+    let mut out: Vec<String> = program.map(str::to_owned).into_iter().collect();
+    let (mut word, mut quoted) = (None::<String>, false);
+    for c in command[program.map_or(0, str::len)..].chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            c if c.is_whitespace() && !quoted => out.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    out.extend(word);
+    out
+}
+
 fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, String> {
-    let mut parts = command.split_whitespace();
-    let name = parts.next().ok_or("the command is empty")?;
+    let parts = split_command(command);
+    let (name, parts) = parts.split_first().ok_or("the command is empty")?;
     let wsl = crate::wsl::parse(root).map(|(distro, _)| distro);
     let mut process = match &wsl {
         // a login shell so servers installed under ~/.local/bin or by version managers are on PATH
         Some(_) => {
-            let args: Vec<String> = ["-lc", LINUX_PATH_ONLY, name].into_iter().chain(parts).map(str::to_owned).collect();
+            let args: Vec<String> = ["-lc", LINUX_PATH_ONLY, name.as_str()].into_iter().chain(parts.iter().map(String::as_str)).map(str::to_owned).collect();
             let (program, args) = crate::wsl::wrap(Some(root), "sh", &args);
             let mut process = crate::terminal::hidden_command(&program);
             process.args(args);
@@ -1393,6 +1413,21 @@ impl Lsp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_commands_keep_quoted_and_spaced_paths_whole() {
+        assert_eq!(split_command("  pylsp  -v --log  x "), ["pylsp", "-v", "--log", "x"]);
+        assert_eq!(split_command(r#""C:\Program Files\a b\x.exe" --at="c d" """#), [r"C:\Program Files\a b\x.exe", "--at=c d", ""]);
+        assert!(split_command("  ").is_empty());
+        let dir = std::env::temp_dir().join(format!("halo lsp {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("my server.exe");
+        std::fs::write(&exe, "").unwrap();
+        let exe = exe.to_str().unwrap();
+        assert_eq!(split_command(&format!("{exe} --stdio")), [exe, "--stdio"]);
+        assert_eq!(split_command(exe), [exe]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reversed_edits_are_dropped() {
