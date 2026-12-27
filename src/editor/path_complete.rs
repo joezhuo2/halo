@@ -31,7 +31,7 @@ pub(super) fn context(line: &str, ext: &str) -> Option<Context> {
     }
     let (from, quoted) = match open {
         Some((_, from)) => (from, true),
-        None => (line.rfind(|c: char| c.is_whitespace() || "(=,;<>[]{}".contains(c)).map_or(0, |i| i + 1), false),
+        None => (line.rfind(|c: char| c.is_whitespace() || "(=,;<>[]{}".contains(c)).map_or(0, |i| i + line[i..].chars().next().map_or(1, char::len_utf8)), false),
     };
     if !quoted && !line[..from].trim_end().ends_with(['(', '=']) {
         return None;
@@ -125,6 +125,14 @@ mod tests {
 
     fn at(line: &str, ext: &str) -> Option<(String, String, bool)> {
         context(line, ext).map(|c| (c.dir, c.segment, c.import))
+    }
+
+    #[test]
+    fn wide_spaces_before_the_caret_are_cut_whole() {
+        for line in ["a\u{a0}", "你\u{3000}b", "f(\u{a0}./x"] {
+            at(line, "txt");
+        }
+        assert_eq!(at("x =\u{a0}./sr", "txt"), Some(("./".into(), "sr".into(), false)));
     }
 
     #[test]
