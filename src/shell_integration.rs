@@ -202,6 +202,7 @@ pub struct Tap<T: EventListener, P = tty::Pty> {
     listener: T,
     pump: Pump,
     drain: bool,
+    poll: Option<Arc<polling::Poller>>,
 }
 
 const QUIET: Duration = Duration::from_millis(100);
@@ -209,7 +210,7 @@ const LONGEST_DRAIN: Duration = Duration::from_secs(3);
 
 impl<T: EventListener, P> Tap<T, P> {
     pub fn new(pty: P, term: Arc<FairMutex<Term<T>>>, integration: Arc<Mutex<Integration>>, listener: T, drain: bool) -> Self {
-        Self { pty, term, integration, listener, pump: Pump::default(), drain }
+        Self { pty, term, integration, listener, pump: Pump::default(), drain, poll: None }
     }
 }
 
@@ -293,10 +294,10 @@ impl Pump {
 
 impl<T: EventListener, P: EventedReadWrite> Tap<T, P> {
     fn pull(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let (cap, mut processed) = (buf.len().min(1 << 16), 0);
-        while processed < 1 << 16 {
+        let (cap, mut processed) = (buf.len().min(BURST), 0);
+        while processed < BURST {
             match self.pty.reader().read(&mut buf[..cap]) {
-                Ok(0) => break,
+                Ok(0) => return Ok(processed),
                 Ok(n) => {
                     let replies = self.pump.feed(&mut self.term.lock_unfair(), &self.integration, &buf[..n]);
                     if !replies.is_empty() {
@@ -304,10 +305,11 @@ impl<T: EventListener, P: EventedReadWrite> Tap<T, P> {
                     }
                     processed += n;
                 }
-                Err(e) if processed > 0 && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => break,
+                Err(e) if processed > 0 && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => return Ok(processed),
                 Err(e) => return Err(e),
             }
         }
+        read_again(self.poll.as_ref())?;
         Ok(processed)
     }
 
@@ -332,6 +334,19 @@ impl<T: EventListener, P: EventedReadWrite> Read for Tap<T, P> {
     }
 }
 
+pub const BURST: usize = 1 << 16;
+
+pub fn read_again(poll: Option<&Arc<polling::Poller>>) -> io::Result<()> {
+    #[cfg(windows)]
+    if let Some(poll) = poll {
+        use polling::os::iocp::{CompletionPacket, PollerIocpExt};
+        poll.post(CompletionPacket::new(polling::Event::readable(tty::PTY_READ_WRITE_TOKEN)))?;
+    }
+    #[cfg(not(windows))]
+    let _ = poll;
+    Ok(())
+}
+
 pub unsafe fn register<P: EventedReadWrite>(pty: &mut P, poll: &Arc<polling::Poller>, event: polling::Event, mode: polling::PollMode) -> io::Result<()> {
     unsafe { pty.register(poll, event, mode) }?;
     #[cfg(windows)]
@@ -349,6 +364,7 @@ impl<T: EventListener, P: EventedReadWrite> EventedReadWrite for Tap<T, P> {
     type Writer = P::Writer;
 
     unsafe fn register(&mut self, poll: &Arc<polling::Poller>, event: polling::Event, mode: polling::PollMode) -> io::Result<()> {
+        self.poll = Some(poll.clone());
         unsafe { register(&mut self.pty, poll, event, mode) }
     }
 
@@ -460,7 +476,7 @@ pub fn native_dir(dir: &str, start: Option<&Path>) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn marks(chunks: &[&[u8]]) -> Vec<(usize, usize, Mark)> {
@@ -538,6 +554,70 @@ mod tests {
         let picture = &integration.pictures[0];
         assert_eq!((picture.line, picture.column, picture.size), (0, 2, (3.0, 12.0)));
         assert_eq!(term.grid().cursor.point, Point::new(Line(3), Column(2)));
+    }
+
+    #[derive(Clone, Default)]
+    pub struct Wakes(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl EventListener for Wakes {
+        fn send_event(&self, event: Event) {
+            if let Event::Wakeup = event {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub const BURST_LINES: usize = 9000;
+
+    pub fn burst() -> String {
+        (0..BURST_LINES).map(|i| format!("{i:06} {}\r\n", "x".repeat(60))).collect()
+    }
+
+    pub fn swallows_a_burst<P: EventedPty + OnResize + Send + 'static>(pty: P) {
+        use alacritty_terminal::event_loop::{EventLoop, Msg};
+        use alacritty_terminal::index::{Column, Line, Point};
+        let wakes = Wakes::default();
+        let config = alacritty_terminal::term::Config { scrolling_history: BURST_LINES + 100, ..Default::default() };
+        let term = Arc::new(FairMutex::new(Term::new(config, &Size(24, 80), wakes.clone())));
+        let tap = Tap::new(pty, term.clone(), Arc::new(Mutex::new(Integration::default())), wakes.clone(), false);
+        let event_loop = EventLoop::new(term.clone(), wakes.clone(), tap, false, false).unwrap();
+        let sender = event_loop.channel();
+        let held = term.lock();
+        event_loop.spawn();
+        std::thread::sleep(Duration::from_secs(2));
+        drop(held);
+        let numbers = || {
+            let term = term.lock();
+            let row = |line| term.bounds_to_string(Point::new(Line(line), Column(0)), Point::new(Line(line), Column(79)));
+            let rows = (term.topmost_line().0..=term.bottommost_line().0).map(row).filter(|row| row.contains(&"x".repeat(60)));
+            rows.filter_map(|row| row[..6].parse::<usize>().ok()).collect::<Vec<_>>()
+        };
+        let started = Instant::now();
+        while numbers().len() < BURST_LINES && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(numbers().len(), BURST_LINES);
+        assert!(numbers().into_iter().eq(0..BURST_LINES));
+        std::thread::sleep(Duration::from_millis(500));
+        let count = wakes.0.load(std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(wakes.0.load(std::sync::atomic::Ordering::Relaxed), count, "the idle shell wakes the window");
+        let _ = sender.send(Msg::Shutdown);
+    }
+
+    #[test]
+    fn a_burst_of_output_arrives_whole_while_the_shell_is_idle() {
+        let file = std::env::temp_dir().join(format!("halo-burst-{}.txt", std::process::id()));
+        std::fs::write(&file, burst()).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let (program, args) = match cfg!(windows) {
+            true => ("cmd.exe", vec!["/d".into(), "/k".into(), "type".into(), path]),
+            false => ("sh", vec!["-c".into(), format!("cat '{path}'; cat")]),
+        };
+        let options = tty::Options { shell: Some(tty::Shell::new(program.into(), args)), ..Default::default() };
+        let pty = tty::new(&options, WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 }, 0).unwrap();
+        swallows_a_burst(pty);
+        let _ = std::fs::remove_file(file);
     }
 
     #[cfg(windows)]
