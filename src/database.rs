@@ -391,6 +391,9 @@ impl Database {
         }
         let query = matches!(req.ask, Ask::Query { .. });
         if query && !confirmed && settings.database_confirm_destructive && req.statements.iter().any(|s| sql::destructive(entry.conn.kind, s)) {
+            if self.dialog.is_some() {
+                return self.queue.push(req);
+            }
             let message = format!("This runs DROP, TRUNCATE, or DELETE or UPDATE without WHERE on {} ({}). Run it?", entry.label, entry.conn.display());
             self.dialog = Some(Dialog::Confirm(message, req));
             return;
@@ -403,6 +406,7 @@ impl Database {
             }
             Source::Saved if conn.kind != Kind::Sqlite => match self.passwords.get(&req.id) {
                 Some(p) => conn.password = (!p.is_empty()).then(|| p.clone()),
+                None if self.dialog.is_some() => return self.queue.push(req),
                 None => {
                     self.dialog = Some(Dialog::Password(req.id.clone(), String::new(), req));
                     return;
@@ -642,9 +646,12 @@ impl Database {
                     if ok {
                         self.passwords.insert(id.clone(), std::mem::take(text));
                         result = Some(DialogResult::Run(req.clone()));
-                    } else if self.catalogs.get(id).is_some_and(|c| c.tables.is_none()) {
-                        self.catalogs.remove(id);
-                        self.open.remove(id);
+                    } else {
+                        self.queue.retain(|r| r.id != *id);
+                        if self.catalogs.get(id).is_some_and(|c| c.tables.is_none()) {
+                            self.catalogs.remove(id);
+                            self.open.remove(id);
+                        }
                     }
                 }
             }
@@ -1045,6 +1052,21 @@ impl Halo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_wait_while_a_question_is_open() {
+        let saved = |name: &str| Saved { name: name.into(), driver: "postgres".into(), ..Default::default() };
+        let settings = Settings { database_connections: vec![saved("a"), saved("b")], ..Default::default() };
+        let ctx = egui::Context::default();
+        let mut db = Database::default();
+        let query = |statement: &str| Request { id: "saved:a".into(), ask: Ask::Query { title: String::new(), path: None, lines: vec![0] }, statements: vec![statement.into()] };
+        db.submit(Request { id: "saved:a".into(), ask: Ask::Tables, statements: vec![] }, false, &settings, &ctx);
+        db.submit(query("select 1"), false, &settings, &ctx);
+        db.submit(query("drop table t"), false, &settings, &ctx);
+        assert!(matches!(&db.dialog, Some(Dialog::Password(_, _, Request { ask: Ask::Tables, .. }))));
+        assert_eq!(db.queue.iter().map(|r| r.statements[0].as_str()).collect::<Vec<_>>(), ["select 1", "drop table t"]);
+        assert!(db.running.is_empty());
+    }
 
     #[test]
     fn a_sqlite_url_opens_the_project_file_and_never_a_missing_one() {
