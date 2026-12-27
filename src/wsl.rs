@@ -15,9 +15,11 @@ pub fn parse(path: &Path) -> Option<(String, String)> {
 
 pub fn network(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('/', r"\");
-    let device = text.strip_prefix(r"\\?\").or_else(|| text.strip_prefix(r"\\.\"));
-    let remote = device.map_or(text.starts_with(r"\\"), |rest| rest.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\")));
-    cfg!(windows) && remote && parse(Path::new(&text)).is_none()
+    let text = match text.get(..8) {
+        Some(device) if [r"\\?\UNC\", r"\\.\UNC\"].iter().any(|d| d.eq_ignore_ascii_case(device)) => format!(r"\\{}", &text[8..]),
+        _ => text,
+    };
+    cfg!(windows) && text.starts_with(r"\\") && !text.starts_with(r"\\?\") && parse(Path::new(&text)).is_none()
 }
 
 pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -347,7 +349,7 @@ mod tests {
         for path in [r"\\10.0.0.1\share\a.txt", "//10.0.0.1/share/a.txt", r"\\?\UNC\10.0.0.1\share\a.txt", r"\\.\UNC\10.0.0.1\share\a.txt"] {
             assert!(network(Path::new(path)), "{path}");
         }
-        for path in [r"C:\a.txt", r"\\?\C:\a.txt", r"\\wsl.localhost\Ubuntu\home\a.txt", "a.txt"] {
+        for path in [r"C:\a.txt", r"\\?\C:\a.txt", r"\\wsl.localhost\Ubuntu\home\a.txt", r"\\?\UNC\wsl.localhost\Ubuntu\a.txt", "a.txt"] {
             assert!(!network(Path::new(path)), "{path}");
         }
     }
