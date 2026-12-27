@@ -129,7 +129,11 @@ pub(crate) fn list_files(folder: &Path) -> Vec<String> {
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
-            if path.is_dir() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() && path.is_dir() {
+                continue;
+            }
+            if kind.is_dir() {
                 if !name.starts_with('.') && name != "node_modules" && name != "target" {
                     stack.push(path);
                 }
@@ -576,6 +580,21 @@ impl crate::app::Halo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_link_back_to_its_parent_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("halo-search-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("a.txt"), "Needle one\nneedle needle\n").unwrap();
+        let link = dir.join("sub").join("up");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&dir).output().unwrap().status.success());
+        assert_eq!(list_files(&dir), ["sub/a.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn ranks_parses_and_picks_modes() {
