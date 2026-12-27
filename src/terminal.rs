@@ -2590,7 +2590,7 @@ mod tests {
         let pair = |key, modifiers, text: &str| vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }, Event::Text(text.into())];
         let sent = |mut events: Vec<Event>, mac| {
             one_for_alt(&mut events, mac);
-            events.into_iter().fold(vec![], |mut sent, event| {
+            events.into_iter().fold(Vec::<u8>::new(), |mut sent, event| {
                 match event {
                     Event::Key { key, modifiers, .. } => sent.extend(encode_key(key, modifiers, false, false).unwrap_or_default()),
                     Event::Text(text) => sent.extend(text.into_bytes()),
