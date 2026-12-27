@@ -1525,6 +1525,7 @@ dependencies = [
 name = "halo"
 version = "0.2.30"
 dependencies = [
+ "ahash",
  "alacritty_terminal",
  "dirs",
  "eframe",

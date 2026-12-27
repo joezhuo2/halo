@@ -11,6 +11,7 @@ name = "halo-ide"
 path = "src/main.rs"
 
 [dependencies]
+ahash = { version = "0.8", default-features = false, features = ["std"] }
 alacritty_terminal = "0.26.0"
 dirs = "7.0.0"
 fancy-regex = "0.16"
