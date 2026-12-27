@@ -1573,11 +1573,11 @@ fn parse_netstat(text: &str) -> Vec<(String, u16, String)> {
     text.lines()
         .filter_map(|line| {
             let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() < 5 || parts[0] != "TCP" || parts[3] != "LISTENING" {
+            if parts.len() < 4 || parts[0] != "TCP" || !parts[2].ends_with(":0") {
                 return None;
             }
             let (address, port) = parts[1].rsplit_once(':')?;
-            Some((address.to_owned(), port.parse().ok()?, parts[4].to_owned()))
+            Some((address.to_owned(), port.parse().ok()?, parts[parts.len() - 1].to_owned()))
         })
         .collect()
 }
@@ -1601,7 +1601,27 @@ fn list_ports() -> Vec<PortRow> {
     rows
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", test))]
+fn parse_lsof(text: &str) -> Vec<PortRow> {
+    let mut rows: Vec<PortRow> = text
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let (address, port) = parts.get(8)?.rsplit_once(':')?;
+            Some(PortRow { port: port.parse().ok()?, address: address.to_owned(), pid: parts[1].to_owned(), process: parts[0].replace("\\x20", " ") })
+        })
+        .collect();
+    rows.sort_by_key(|r| r.port);
+    rows.dedup_by_key(|r| r.port);
+    rows
+}
+
+#[cfg(target_os = "macos")]
+fn list_ports() -> Vec<PortRow> {
+    parse_lsof(&output_of("lsof", &["+c0", "-nP", "-iTCP", "-sTCP:LISTEN"]))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn list_ports() -> Vec<PortRow> {
     let mut rows: Vec<PortRow> = output_of("ss", &["-ltnpH"])
         .lines()
@@ -2551,6 +2571,11 @@ mod tests {
         assert_eq!(resolve(AnsiColor::Named(NamedColor::Foreground), &theme), Some(theme.text));
         let rows = parse_netstat("  TCP    0.0.0.0:135   0.0.0.0:0   LISTENING   1234\n  TCP    [::]:8080   [::]:0   LISTENING   77\n  TCP  1.2.3.4:5  6.7.8.9:1  ESTABLISHED  9\n");
         assert_eq!(rows, vec![("0.0.0.0".into(), 135, "1234".into()), ("[::]".into(), 8080, "77".into())]);
+        let german = parse_netstat("  TCP    0.0.0.0:135   0.0.0.0:0   ABHÖREN   1234\n  TCP  1.2.3.4:5  6.7.8.9:10  HERGESTELLT  9\n  TCP    [::]:80   [::]:0   À l'écoute   5\n");
+        assert_eq!(german, vec![("0.0.0.0".into(), 135, "1234".into()), ("[::]".into(), 80, "5".into())]);
+        let mac = "COMMAND     PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\nnode       4242  joe   23u  IPv6 0x1234567890abcdef      0t0  TCP *:3000 (LISTEN)\nCode\\x20Helper 77 joe 5u IPv4 0x1 0t0 TCP 127.0.0.1:80 (LISTEN)\n";
+        let mac: Vec<_> = parse_lsof(mac).into_iter().map(|r| (r.port, r.address, r.pid, r.process)).collect();
+        assert_eq!(mac, vec![(80, "127.0.0.1".into(), "77".into(), "Code Helper".into()), (3000, "*".into(), "4242".into(), "node".into())]);
     }
 
     #[test]
