@@ -83,7 +83,7 @@ pub fn version() -> String {
 
 pub fn parse(argv: impl IntoIterator<Item = impl Into<OsString>>, exists: &dyn Fn(&Path) -> bool) -> Result<Parsed, String> {
     let mut args = Args::default();
-    let mut argv = argv.into_iter().map(Into::into);
+    let mut argv = argv.into_iter().map(Into::<OsString>::into);
     let mut options = true;
     while let Some(raw) = argv.next() {
         let arg = raw.to_string_lossy();
