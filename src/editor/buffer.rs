@@ -1258,10 +1258,12 @@ impl Document {
     pub fn join_lines(&mut self, sels: &mut Vec<Sel>) -> bool {
         let mut edits: EditList = vec![];
         for (a, b) in self.blocks(sels) {
+            let mut empty = true;
             for line in (a..b.max(a + 1)).filter(|line| line + 1 < self.lines()) {
                 let from = self.line_start(line) + self.line_text(line).trim_end().chars().count();
                 let to = self.line_start(line + 1) + self.indent_of(line + 1);
-                let bare = from == self.line_start(line) || to == self.line_end(line + 1);
+                empty &= from == self.line_start(line);
+                let bare = empty || to == self.line_end(line + 1);
                 edits.push((from, to, if bare { String::new() } else { " ".to_owned() }));
             }
         }
@@ -2431,6 +2433,17 @@ ab
         let mut sels = vec![Sel::caret(0), Sel::caret(3), Sel::caret(5)];
         d.insert_text(&mut sels, "x\n\ny");
         assert_eq!((d.rope.to_string().as_str(), sels.iter().map(|s| s.head).collect::<Vec<_>>()), ("xab\nd\nyef", vec![1, 4, 7]));
+    }
+
+    #[test]
+    fn joins_words_across_blank_lines_with_one_space() {
+        let joined = |text: &str| {
+            let mut d = doc(text);
+            let mut sels = vec![Sel::new(0, d.len())];
+            d.join_lines(&mut sels);
+            d.rope.to_string()
+        };
+        assert_eq!(["a\n\nb", "a\n  \n\n  b", "\n\nb", "a\n\n"].map(joined), ["a b", "a b", "b", "a\n"]);
     }
 
     #[test]
