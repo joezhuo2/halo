@@ -214,7 +214,7 @@ fn kill(pid: u32) {
     #[cfg(windows)]
     let _ = crate::terminal::hidden_command("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
     #[cfg(not(windows))]
-    let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).output();
+    let _ = std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).output();
 }
 
 fn stop(ctl: &Shared) {
@@ -229,7 +229,10 @@ fn stream(program: &str, args: &[String], cwd: &Path, ctl: &Shared, mut each: im
     if ctl.lock().unwrap().cancelled {
         return Err("Cancelled.".into());
     }
-    let spawned = crate::terminal::hidden_command(program).args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut command = crate::terminal::hidden_command(program);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let spawned = command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = spawned.map_err(|e| format!("Could not run {program}: {e}"))?;
     {
         let mut ctl = ctl.lock().unwrap();
@@ -1062,6 +1065,20 @@ impl Halo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn cancelling_ends_the_programs_a_test_run_started() {
+        let ctl = Shared::default();
+        let other = ctl.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            stop(&other);
+        });
+        let started = std::time::Instant::now();
+        let _ = stream("sh", &["-c".to_owned(), "sleep 60; true".to_owned()], Path::new("."), &ctl, |_, _| {});
+        assert!(started.elapsed().as_secs() < 20);
+    }
 
     #[test]
     fn python_tests_use_the_chosen_interpreter() {
