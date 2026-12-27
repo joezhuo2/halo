@@ -470,19 +470,23 @@ impl Session {
 
     pub fn write(&mut self, path: &str, bytes: &[u8]) -> Result<String, String> {
         let id = self.id();
-        let temp = join(&parent(path), &format!(".{}.halo-{}", name(path), &id[id.len().saturating_sub(10)..]));
+        let stage = format!(".{}.halo-{}", name(path), &id[id.len().saturating_sub(10)..]);
+        let temp = join(&parent(path), &stage);
         let mut script = format!(
-            "_f={}; _p={}; _k=0; _d=1; [ -L \"$_f\" ] && {{ _p=$_f; _d=0; }}\n\
-             _e=$( {{ if [ $_d = 0 ] || ! [ -e \"$_f\" ]; then : > \"$_p\"; else cp -p -- \"$_f\" \"$_p\" && : > \"$_p\"; fi; }} 2>&1 ) || _k=1\n",
+            "_f={}; _p={}; _w=$_f; _k=0; _d=1\n\
+             if [ -L \"$_f\" ]; then _w=$(readlink -f -- \"$_f\" 2>/dev/null); if [ -n \"$_w\" ] && [ -w \"${{_w%/*}}/\" ]; then _p=\"${{_w%/*}}/\"{}; else _w=$_f; _d=0; fi; fi\n\
+             _e=$( {{ if [ $_d = 0 ] || ! [ -e \"$_w\" ]; then : > \"$_p\"; else cp -p -- \"$_w\" \"$_p\" && : > \"$_p\"; fi; }} 2>&1 ) || _k=1\n",
             arg(path)?,
-            arg(&temp)?
+            arg(&temp)?,
+            arg(&stage)?
         );
         for chunk in bytes.chunks(CHUNK) {
             script.push_str(&format!("[ $_k = 0 ] && {{ printf '{}' >> \"$_p\" || _k=1; }}\n", escape(chunk)));
         }
         script.push_str(&format!(
-            "[ $_k = 0 ] && [ $_d = 1 ] && {{ _e=$(mv -f -- \"$_p\" \"$_f\" 2>&1) || _k=1; }}\n\
-             [ $_k = 0 ] || [ $_d = 0 ] || rm -f -- \"$_p\"\n\
+            "[ $_k = 0 ] && [ $_d = 1 ] && {{ _e=$(mv -f -- \"$_p\" \"$_w\" 2>&1) || _k=1; }}\n\
+             [ $_k = 0 ] && [ $_d = 0 ] && {{ _e=$( {{ cat -- \"$_p\" > \"$_w\"; }} 2>&1 ) || _k=1; }}\n\
+             [ $_k = 0 ] && [ $_d = 1 ] || rm -f -- \"$_p\"\n\
              if [ $_k = 0 ]; then _r {id} 0 \"$(_s \"$_f\" 2>/dev/null)\"; else _r {id} 1 \"$_e\"; fi\n"
         ));
         self.send(&script)?;
@@ -693,6 +697,16 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("run.sh")).unwrap(), "#!/bin/sh\necho two\n");
         let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".halo-")).collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+        let (target, link) = (join(&root, "sub dir/real.txt"), join(&root, "link.txt"));
+        s.write(&target, b"old").unwrap();
+        let made = s.exchange(|id| format!("MSYS=winsymlinks:nativestrict ln -s 'sub dir/real.txt' {0} 2>/dev/null; if [ -L {0} ]; then _r {id} 0 ''; else _r {id} 1 ''; fi\n", quote(&link))).unwrap().0 == 0;
+        if made {
+            s.write(&link, b"new text").unwrap();
+            assert_eq!(std::fs::read(dir.join("sub dir").join("real.txt")).unwrap(), b"new text");
+            assert_eq!(s.exchange(|id| format!("if [ -L {} ]; then _r {id} 0 ''; else _r {id} 1 ''; fi\n", quote(&link))).unwrap().0, 0);
+            assert_eq!(std::fs::read_dir(dir.join("sub dir")).unwrap().count(), 1);
+            s.delete(&link).unwrap();
+        }
         s.create(&join(&root, "new.txt"), false).unwrap();
         assert!(s.create(&join(&root, "new.txt"), false).is_err());
         s.create(&join(&root, "made"), true).unwrap();
