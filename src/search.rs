@@ -183,7 +183,27 @@ fn grep(folder: &Path, needle: &str) -> Vec<Item> {
         return scan(folder, needle);
     }
     let args = ["grep", "--no-index", "--exclude-standard", "-n", "-I", "-i", "-F", "-z", "-e", needle];
-    parse_grep(&git::run(folder, &args).unwrap_or_default())
+    match git::exec(folder, &args) {
+        Ok(text) => parse_grep(&text),
+        Err(error) if error.is_empty() => vec![],
+        Err(_) => read_grep(folder, needle),
+    }
+}
+
+fn read_grep(folder: &Path, needle: &str) -> Vec<Item> {
+    let query = crate::find::Query { text: needle.to_owned(), ..Default::default() };
+    let mut out = vec![];
+    crate::find::each_file(&[(folder.to_path_buf(), String::new())], &query, |path, text, hits| {
+        let mut lines: Vec<usize> = hits.iter().map(|hit| hit.line).collect();
+        lines.dedup();
+        let mut all = text.lines().enumerate();
+        for line in lines.into_iter().take(SHOWN * 4) {
+            let found = all.find(|(index, _)| index + 1 == line).map_or("", |(_, text)| text.trim());
+            out.push(Item::Hit(path.clone(), line, found.to_owned()));
+        }
+    });
+    out.truncate(SHOWN * 4);
+    out
 }
 
 fn list_roots(roots: &[(PathBuf, String)]) -> Vec<String> {
@@ -593,6 +613,8 @@ mod tests {
         #[cfg(windows)]
         assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&dir).output().unwrap().status.success());
         assert_eq!(list_files(&dir), ["sub/a.txt"]);
+        let hit = |line, text: &str| Item::Hit("sub/a.txt".into(), line, text.into());
+        assert_eq!(read_grep(&dir, "needle"), [hit(1, "Needle one"), hit(2, "needle needle")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
