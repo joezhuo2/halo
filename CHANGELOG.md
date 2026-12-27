@@ -133,6 +133,8 @@ Terminal, tasks and tests:
   spaces in their path.
 - The Ports list works on macOS and on a Windows that is not in English.
 - Tabs in terminal output keep their columns.
+- Showing the panel with Ctrl+` puts the caret in the terminal, and hiding it
+  returns to the editor.
 
 Small windows:
 

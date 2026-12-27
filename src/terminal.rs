@@ -1760,6 +1760,12 @@ impl BottomPanel {
         }
     }
 
+    pub fn focus(&mut self) {
+        if let Some(pane) = self.active_pane() {
+            pane.focus();
+        }
+    }
+
     pub fn blur(&mut self) {
         self.focused = false;
     }

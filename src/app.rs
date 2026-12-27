@@ -690,7 +690,14 @@ impl Halo {
             }
             OpenDisassembly | OpenMemory | AttachProcess(_) => _ = self.debug_exec(&cmd, ctx),
             ToggleSidebar => self.session.sidebar ^= true,
-            TogglePanel => self.session.panel ^= true,
+            TogglePanel => {
+                self.session.panel ^= true;
+                if self.session.panel {
+                    self.bottom.focus();
+                } else if self.bottom.has_focus() {
+                    self.editors.focus();
+                }
+            }
             ToggleAi => self.toggle_view(View::Ai),
             AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline => {
                 self.reveal(View::Ai);
