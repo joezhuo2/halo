@@ -612,6 +612,8 @@ pub struct Backup {
     pub path: Option<PathBuf>,
     pub title: String,
     pub file: PathBuf,
+    #[serde(default)]
+    pub disk: Option<(usize, u64)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

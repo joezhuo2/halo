@@ -1294,6 +1294,15 @@ impl Editors {
         self.docs.iter().filter(|(_, d)| d.dirty() && d.buf.path.is_some()).map(|(id, _)| *id).collect()
     }
 
+    pub fn save_untitled(&mut self) {
+        let ids: Vec<u64> = self.docs.iter().filter(|(_, d)| d.dirty() && d.buf.path.is_none() && !d.buf.read_only).map(|(id, _)| *id).collect();
+        for id in ids {
+            if !self.save_doc(id, false) {
+                break;
+            }
+        }
+    }
+
     pub fn auto_save(&mut self, settings: &Settings, ctx: &egui::Context) {
         let held = |doc: &Doc| doc.buf.path.as_ref().is_some_and(|p| self.held.contains(p));
         let ids: Vec<u64> = self.dirty_saved().into_iter().filter(|id| !self.docs.get(id).is_some_and(held)).collect();
@@ -1963,7 +1972,7 @@ impl Editors {
             if doc.backed == 0 {
                 continue;
             }
-            out.push(Backup { path: doc.buf.path.clone(), title: doc.buf.title.clone(), file });
+            out.push(Backup { path: doc.buf.path.clone(), title: doc.buf.title.clone(), file, disk: doc.buf.disk_hash });
         }
         for stale in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
             if !out.iter().any(|kept| kept.file == stale) {
@@ -1989,7 +1998,12 @@ impl Editors {
             });
             match id.and_then(|id| self.docs.get_mut(&id)) {
                 Some(doc) if doc.buf.rope == text.as_str() => {}
-                Some(doc) => drop(doc.buf.apply(&mut vec![Sel::caret(0)], vec![(0, doc.buf.len(), text)], Kind::Other, After::Carets)),
+                Some(doc) => {
+                    doc.buf.apply(&mut vec![Sel::caret(0)], vec![(0, doc.buf.len(), text)], Kind::Other, After::Carets);
+                    if backup.disk.is_some() && backup.disk != doc.buf.disk_hash {
+                        (doc.buf.disk, doc.buf.disk_hash, doc.stale) = (Some(std::time::UNIX_EPOCH), backup.disk, true);
+                    }
+                }
                 None => {
                     let mut buf = Document::from_text(&text, backup.title.clone());
                     buf.path = backup.path.clone();
@@ -2078,6 +2092,7 @@ impl Editors {
                 Ok(buf) if buf.rope != doc.buf.rope => {
                     doc.hl = Highlighter::new(Some(&path), &buf.rope);
                     doc.max_cols = (0, 0);
+                    doc.folds.clear();
                     doc.buf = buf;
                     reloaded = true;
                 }
@@ -4739,6 +4754,15 @@ end", "word ".repeat(100)))], &settings);
         };
         let expect = [("Untitled-1", "draft", true), ("a.txt", "mine disk\n", true), ("clean.txt", "same\n", false)];
         assert_eq!(texts(&again), expect.map(|(title, text, dirty)| (title.to_owned(), text.to_owned(), dirty)));
+        assert!(again.docs.values().all(|d| !d.stale));
+        std::fs::write(dir.join("a.txt"), "theirs\n").unwrap();
+        let mut late = Editors::new();
+        late.restore(&backups);
+        let id = late.find_doc(&dir.join("a.txt")).unwrap();
+        assert!(!late.save_doc(id, false) && late.docs[&id].stale, "a file changed while Halo was closed is not overwritten");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "theirs\n");
+        assert_eq!(late.backup(&dir.join("late"))[0].disk, backups[0].disk);
+        std::fs::write(dir.join("a.txt"), "disk\n").unwrap();
         again.exec(&Command::NewFile, &settings, &ctx);
         assert!(again.docs.values().any(|d| d.buf.title == "Untitled-2"));
         again.discard_all();
@@ -5786,6 +5810,12 @@ three
         std::fs::write(&path, "other\n").unwrap();
         editors.reload_clean();
         assert_eq!(text(&editors), "1\nx");
+        editors.docs.values_mut().for_each(|d| {
+            d.buf.mark_clean();
+            d.folds = vec![(0, 40)];
+        });
+        editors.reload_clean();
+        assert_eq!((text(&editors).as_str(), editors.docs.values().all(|d| d.folds.is_empty())), ("other\n", true));
         let _ = std::fs::remove_file(&path);
     }
 
