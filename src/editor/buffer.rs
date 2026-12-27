@@ -706,6 +706,11 @@ impl Document {
         if edits.is_empty() || self.read_only {
             return false;
         }
+        for (start, end, _) in &mut edits {
+            if start > end {
+                std::mem::swap(start, end);
+            }
+        }
         edits.sort_by_key(|e| (e.0, e.1));
         let mut merged: EditList = Vec::with_capacity(edits.len());
         for edit in edits {
@@ -2027,6 +2032,13 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reversed_edit_replaces_the_same_text() {
+        let mut buf = Document::from_text("one two");
+        assert!(buf.apply(&mut vec![Sel::caret(0)], vec![(3, 0, "1".into()), (7, 4, "2".into())], Kind::Other, After::Map));
+        assert_eq!(buf.rope.to_string(), "1 2");
+    }
 
     #[test]
     fn what_an_edit_leaves_known_matches_a_full_scan() {

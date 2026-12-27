@@ -334,6 +334,7 @@ pub fn edits(value: &Value) -> Vec<Edit> {
             let (start, end) = range(if edit.get("range").is_some() { &edit["range"] } else { &edit["insert"] });
             Edit { start, end, text: edit["newText"].as_str().unwrap_or_default().replace("\r\n", "\n") }
         })
+        .filter(|edit| edit.start <= edit.end)
         .collect()
 }
 
@@ -1392,6 +1393,13 @@ impl Lsp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reversed_edits_are_dropped() {
+        let edit = |from: Pos, to: Pos| json!({"range": range_json(from, to), "newText": "x"});
+        let kept = edits(&json!([edit((2, 0), (1, 4)), edit((1, 0), (1, 4)), edit((3, 5), (3, 2)), edit((4, 0), (4, 0))]));
+        assert_eq!(kept.iter().map(|e| e.start).collect::<Vec<_>>(), [(1, 0), (4, 0)]);
+    }
 
     #[test]
     fn maps_wsl_uris_both_ways() {

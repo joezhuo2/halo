@@ -226,6 +226,10 @@ pub(super) fn from_lsp(buf: &Document, (line, col): Pos) -> usize {
     buf.line_start(line) + lsp::utf16_to_char(buf.rope.line(line).chars(), col).min(buf.line_len(line))
 }
 
+fn placed<'a>(buf: &'a Document, edits: &'a [lsp::Edit]) -> impl Iterator<Item = (usize, usize, String)> + 'a {
+    edits.iter().filter(|e| e.start.0 <= buf.lines()).map(|e| (from_lsp(buf, e.start), from_lsp(buf, e.end), e.text.clone()))
+}
+
 fn on_word(buf: &Document, head: usize) -> bool {
     let (a, b) = buf.word_at(head);
     b > a && is_word(buf.rope.char(a))
@@ -1382,7 +1386,7 @@ impl Editors {
 
     fn edit_doc(&mut self, id: u64, edits: &[lsp::Edit]) {
         let Some(doc) = self.docs.get_mut(&id) else { return };
-        let list = edits.iter().map(|e| (from_lsp(&doc.buf, e.start), from_lsp(&doc.buf, e.end), e.text.clone())).collect();
+        let list = placed(&doc.buf, edits).collect();
         match self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id) {
             Some(tab) => doc.buf.apply(&mut tab.sels, list, Kind::Other, After::Map),
             None => doc.buf.apply(&mut vec![Sel::caret(0)], list, Kind::Other, After::Map),
@@ -1855,7 +1859,7 @@ impl Editors {
         let to = to + usize::from(doubles_closer(&text, next(to)));
         let length = text.chars().count();
         let mut edits = vec![(from, to, text)];
-        edits.extend(item.extra.iter().map(|e| (from_lsp(buf, e.start), from_lsp(buf, e.end), e.text.clone())));
+        edits.extend(placed(buf, &item.extra));
         let before = edits.iter().skip(1).filter(|e| e.0 < from).count();
         let mut sels = tab.sels.clone();
         if buf.apply(&mut sels, edits, Kind::Other, After::Carets) {
@@ -3061,6 +3065,9 @@ mod tests {
         let version = editors.docs[&id].buf.version;
         let edits = json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "  "}]);
         editors.reply(Want::Format { doc: id, version: old, save: false }, Some(edits.clone()), 0.0);
+        assert_eq!(editors.docs[&id].buf.rope.to_string(), "a;\n");
+        let far = json!([{"range": lsp::range_json((9, 0), (9, 4)), "newText": "far"}]);
+        editors.reply(Want::Format { doc: id, version, save: false }, Some(far), 0.0);
         assert_eq!(editors.docs[&id].buf.rope.to_string(), "a;\n");
         editors.reply(Want::Format { doc: id, version, save: false }, Some(edits), 0.0);
         assert_eq!(editors.docs[&id].buf.rope.to_string(), "  a;\n");
