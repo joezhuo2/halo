@@ -938,9 +938,14 @@ fn defaults() -> Vec<Binding> {
         b.cond = crate::when::parse(&b.when).ok().map(Arc::new);
     }
     if cfg!(target_os = "macos") {
-        list.retain(|b| !matches!(b.command, SelectParentNode | SelectFirstChildNode | SelectNextSiblingNode | SelectPrevSiblingNode));
+        list.retain(|b| !types_with_option(&b.shortcut));
     }
     list
+}
+
+fn types_with_option(shortcut: &KeyboardShortcut) -> bool {
+    let (m, name) = (shortcut.modifiers, shortcut.logical_key.name());
+    m.alt && !m.command && !m.ctrl && name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic()
 }
 
 static PASTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1937,6 +1942,25 @@ mod tests {
         assert_eq!(pick("ctrl+b", md(false)), Some(Command::ToggleSidebar));
         assert_eq!(pick("ctrl+i", md(false)), Some(Command::InlineChat));
         assert_eq!(pick("ctrl+b", serde_json::json!({"editorTextFocus": true, "editorLangId": "rust", "config.halo.markdown.formatKeys": true})), Some(Command::ToggleSidebar));
+    }
+
+    #[test]
+    fn option_with_a_letter_types_on_macos_unless_the_user_binds_it() {
+        let gone: Vec<String> = defaults().iter().filter(|b| types_with_option(&b.shortcut)).map(|b| key_text(&b.shortcut)).collect();
+        if cfg!(target_os = "macos") {
+            assert!(gone.is_empty());
+        } else {
+            for key in ["alt+l", "alt+z", "alt+s", "alt+q", "alt+o", "shift+alt+f"] {
+                assert!(gone.iter().any(|g| g == key), "{key}");
+            }
+        }
+        let typing = |b: &Binding| b.shortcut.modifiers.alt && !b.shortcut.modifiers.command && b.chord.is_none();
+        assert!(defaults().iter().any(|b| typing(b) && b.command == Command::MoveLineUp));
+        let kept: Vec<Binding> = defaults().into_iter().filter(|b| !types_with_option(&b.shortcut)).collect();
+        assert!(kept.iter().any(|b| b.command == Command::ToggleBookmark));
+        assert!(!kept.iter().any(|b| b.command == Command::ToggleWordWrap));
+        let user = Entry { key: "alt+z".into(), command: Command::ToggleWordWrap.id(), ..Entry::default() };
+        assert!(build(kept, &[user]).0.iter().any(|b| b.command == Command::ToggleWordWrap));
     }
 
     #[test]
