@@ -119,7 +119,8 @@ fn install(exe: &Path, version: &str, url: &str, digest: &str) -> Result<(), Str
 static EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
 
 pub fn exe() -> std::io::Result<PathBuf> {
-    EXE.get_or_init(|| std::env::current_exe().ok()).clone().ok_or_else(|| std::io::Error::other("the program file could not be found"))
+    let find = || std::env::current_exe().ok().map(|exe| if cfg!(target_os = "macos") { exe.canonicalize().unwrap_or(exe) } else { exe });
+    EXE.get_or_init(find).clone().ok_or_else(|| std::io::Error::other("the program file could not be found"))
 }
 
 fn alone(config: &Path) -> Option<std::fs::File> {

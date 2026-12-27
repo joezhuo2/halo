@@ -160,14 +160,16 @@ pub fn search(path: &Path, needle: &str, stop: &AtomicBool, hits: &Mutex<(Vec<us
     hits.1 = true;
 }
 
+type Lines = (usize, usize, u64, Vec<String>);
+
 pub struct StreamView {
     path: PathBuf,
     pub index: Arc<Mutex<Index>>,
     stop: Arc<AtomicBool>,
     top: usize,
     pub follow: bool,
-    cache: (usize, usize, u64, Vec<String>),
-    reading: Option<Receiver<(usize, usize, u64, Vec<String>)>>,
+    cache: Lines,
+    reading: Option<Receiver<Lines>>,
     query: String,
     searched: String,
     hits: Arc<Mutex<(Vec<usize>, bool)>>,

@@ -2094,7 +2094,7 @@ mod tests {
 
     #[test]
     fn a_reversed_edit_replaces_the_same_text() {
-        let mut buf = Document::from_text("one two");
+        let mut buf = Document::from_text("one two", String::new());
         assert!(buf.apply(&mut vec![Sel::caret(0)], vec![(3, 0, "1".into()), (7, 4, "2".into())], Kind::Other, After::Map));
         assert_eq!(buf.rope.to_string(), "1 2");
     }

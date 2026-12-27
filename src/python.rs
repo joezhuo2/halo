@@ -20,9 +20,11 @@ impl Interpreter {
     }
 }
 
+type Key = (Option<PathBuf>, Option<PathBuf>, String, [bool; 3]);
+
 #[derive(Default)]
 pub struct Python {
-    key: Option<(Option<PathBuf>, Option<PathBuf>, String, bool, bool, bool)>,
+    key: Option<Key>,
     pub current: Option<PathBuf>,
     pub label: Option<String>,
     label_rx: Option<Receiver<String>>,
@@ -151,7 +153,7 @@ impl Halo {
         let folder = self.python_folder();
         let chosen = folder.as_ref().and_then(|f| self.session.python.get(f)).cloned();
         let trusted = folder.as_deref().is_none_or(crate::trust::trusted);
-        let key = (folder.clone(), chosen.clone(), self.settings.python_default_interpreter.clone(), self.settings.python_activate_environment, trusted, crate::login_path::found());
+        let key = (folder.clone(), chosen.clone(), self.settings.python_default_interpreter.clone(), [self.settings.python_activate_environment, trusted, crate::login_path::found()]);
         if self.python.key.as_ref() != Some(&key) {
             self.python.key = Some(key);
             let current = resolve(chosen.as_deref(), &self.settings.python_default_interpreter, folder.as_deref(), trusted);
