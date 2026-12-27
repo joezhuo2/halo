@@ -96,6 +96,7 @@ pub struct Halo {
     pub(crate) share: crate::live_share::LiveShare,
     replay: Option<crate::replay::Replay>,
     releases: Vec<egui::Event>,
+    composing: bool,
 }
 
 pub(crate) struct Startup {
@@ -281,6 +282,7 @@ impl Halo {
             share: Default::default(),
             replay: crate::replay::Replay::load(),
             releases: vec![],
+            composing: false,
         };
         app.editors.style_marks.clone_from(&app.session.style_marks);
         app.search.recent.clone_from(&app.session.recent_commands);
@@ -1412,6 +1414,7 @@ impl eframe::App for Halo {
         if cfg!(target_os = "macos") {
             crate::ui::option_text(&mut raw_input.events);
         }
+        crate::ui::quiet_ime(&mut raw_input.events, &mut self.composing);
         if raw_input.viewport_id == egui::ViewportId::ROOT {
             crate::ui::hold_releases(&mut raw_input.events, &mut self.releases);
         }

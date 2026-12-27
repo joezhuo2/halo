@@ -1048,12 +1048,14 @@ impl Terminal {
         if ui.input(|i| i.pointer.any_pressed()) {
             self.clear_key_selection();
         }
+        let mut composing = String::new();
         if self.focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
             });
             let mut events = ui.input(|i| i.events.clone());
             one_for_alt(&mut events, cfg!(target_os = "macos"));
+            composing = ui::compose(&ctx, id, &mut events);
             for event in events {
                 if matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut) && self.interrupt.take().is_some() {
                     self.write([3u8]);
@@ -1447,6 +1449,10 @@ impl Terminal {
                     ctx.request_repaint_after(wait);
                 }
             }
+        }
+        if self.focused {
+            let point = content.cursor.point;
+            ui::ime(ui, Rect::from_min_size(cell_pos(point.line.0 + offset, point.column.0), cell), &composing, &font, theme);
         }
         let marks: Vec<(i64, Record)> = {
             let integration = self.integration.lock().unwrap();
@@ -2693,6 +2699,31 @@ mod tests {
             frame(&mut terminal, vec![event]);
             assert!(terminal.term.lock().selection.is_none());
         }
+    }
+
+    #[test]
+    fn text_from_an_input_method_is_typed_once() {
+        let ctx = egui::Context::default();
+        let (program, args): (&str, Vec<String>) = if cfg!(windows) { ("cmd.exe", vec![]) } else { ("sh", vec![]) };
+        let mut terminal = Terminal::spawn(1, "test", program, &args, None, ctx.clone()).unwrap();
+        let theme = Theme::dark();
+        let frame = |terminal: &mut Terminal, events: Vec<Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| terminal.ui(ui, &theme, 14.0, &mut vec![]));
+            out.textures_delta.clear();
+            out.platform_output.ime
+        };
+        frame(&mut terminal, vec![]);
+        frame(&mut terminal, vec![]);
+        frame(&mut terminal, vec![Event::Ime(egui::ImeEvent::Commit("halo-ime-word".into()))]);
+        let started = std::time::Instant::now();
+        while !terminal.text().contains("halo-ime-word") && started.elapsed().as_secs() < 15 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(terminal.text().matches("halo-ime-word").count(), 1);
+        let caret = frame(&mut terminal, vec![]).unwrap().rect;
+        assert!(caret.left() > 13.0 * 6.0 && caret.height() > 10.0);
     }
 
     #[test]

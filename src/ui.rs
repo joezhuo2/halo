@@ -840,6 +840,53 @@ pub fn direct_wheel(events: &mut Vec<egui::Event>, line: f32, smooth: bool) {
         .collect();
 }
 
+pub fn quiet_ime(events: &mut Vec<egui::Event>, composing: &mut bool) {
+    events.retain(|event| match event {
+        egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => std::mem::replace(composing, !text.is_empty()) || !text.is_empty(),
+        _ => true,
+    });
+}
+
+pub fn compose(ctx: &egui::Context, id: Id, events: &mut Vec<egui::Event>) -> String {
+    let (id, pass) = (id.with("ime"), ctx.cumulative_pass_nr());
+    let last = ctx.data(|d| d.get_temp::<(u64, String)>(id));
+    let mut composing = last.filter(|(at, _)| at + 1 >= pass).map(|(_, text)| text).unwrap_or_default();
+    events.retain_mut(|event| {
+        let text = match event {
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                composing = std::mem::take(text);
+                return false;
+            }
+            egui::Event::Ime(egui::ImeEvent::Commit(text)) => std::mem::take(text),
+            egui::Event::Ime(_) => return false,
+            _ => return true,
+        };
+        composing.clear();
+        let typed = !matches!(text.as_str(), "" | "\n" | "\r");
+        *event = egui::Event::Text(text);
+        typed
+    });
+    ctx.data_mut(|d| d.insert_temp(id, (pass, composing.clone())));
+    composing
+}
+
+pub fn ime(ui: &Ui, caret: Rect, composing: &str, font: &FontId, theme: &Theme) {
+    let shown = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default() * caret;
+    ui.output_mut(|o| {
+        o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: shown, cursor_rect: shown, should_interrupt_composition: false });
+    });
+    if composing.is_empty() {
+        return;
+    }
+    let galley = ui.painter().layout_no_wrap(composing.to_owned(), font.clone(), theme.text);
+    let clip = ui.clip_rect();
+    let left = caret.left().min(clip.right() - galley.size().x).max(clip.left());
+    let area = Rect::from_min_size(egui::pos2(left, caret.top()), egui::vec2(galley.size().x, caret.height().max(galley.size().y)));
+    ui.painter().rect_filled(area, CornerRadius::ZERO, theme.bg);
+    ui.painter().galley(area.min, galley, theme.text);
+    ui.painter().hline(area.x_range(), area.bottom() - 1.0, egui::Stroke::new(1.0, theme.accent));
+}
+
 pub fn option_text(events: &mut Vec<egui::Event>) {
     let mut at = 0;
     while at + 1 < events.len() {
@@ -868,6 +915,34 @@ pub fn hold_releases(events: &mut Vec<egui::Event>, held: &mut Vec<egui::Event>)
 pub(crate) mod tests {
     use super::*;
     use egui::{Event, PointerButton, pos2};
+
+    #[test]
+    fn a_composition_is_shown_and_its_result_is_typed_once() {
+        let ctx = egui::Context::default();
+        let preedit = |text: &str| Event::Ime(egui::ImeEvent::Preedit { text: text.into(), active_range_chars: None });
+        let commit = |text: &str| Event::Ime(egui::ImeEvent::Commit(text.into()));
+        let step = |mut events: Vec<Event>| {
+            let mut shown = String::new();
+            ctx.run_ui(Default::default(), |ui| shown = compose(ui.ctx(), Id::new("t"), &mut events)).textures_delta.clear();
+            (shown, events)
+        };
+        assert_eq!(step(vec![preedit("に")]), ("に".to_owned(), vec![]));
+        assert_eq!(step(vec![]), ("に".to_owned(), vec![]));
+        assert_eq!(step(vec![preedit(""), commit("日本")]), (String::new(), vec![Event::Text("日本".into())]));
+        assert_eq!(step(vec![commit(""), commit("\n")]), (String::new(), vec![]));
+        step(vec![preedit("に")]);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        assert_eq!(step(vec![]).0, "");
+
+        let mut composing = false;
+        let mut kept = |text: &str| {
+            let mut events = vec![preedit(text)];
+            quiet_ime(&mut events, &mut composing);
+            events.len()
+        };
+        assert_eq!([kept(""), kept("に"), kept(""), kept("")], [0, 1, 1, 0]);
+    }
 
     #[test]
     fn a_character_typed_with_option_is_not_a_shortcut() {

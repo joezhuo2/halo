@@ -2717,7 +2717,7 @@ impl Editors {
             self.want_focus = false;
         }
         let has_focus = ui.memory(|m| m.has_focus(id)) && self.grid.os_focus;
-        let mut typed_move = false;
+        let (mut typed_move, mut composing) = (false, String::new());
         if has_focus {
             self.focused = true;
             self.active = g;
@@ -2732,6 +2732,7 @@ impl Editors {
             }
             let page = ((text_rect.height() / line_h) as usize).saturating_sub(2).max(1);
             let mut events = ui.input(|i| i.events.clone());
+            composing = ui::compose(&ctx, id, &mut events);
             events.retain(|e| !crate::a11y::tab_moves_focus() || !matches!(e, Event::Key { key: Key::Tab, .. }));
             if let Some(jump) = self.jump.as_mut().filter(|j| j.0 == doc_id) {
                 let cancel = events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape, pressed: true, .. }));
@@ -4173,6 +4174,9 @@ impl Editors {
         if is_active {
             self.popups(ui, theme, doc_id, buf, tab, caret_at, line_h, &font);
         }
+        if let Some(at) = caret_at.filter(|_| has_focus && !vim_block) {
+            ui::ime(ui, Rect::from_min_size(at, vec2(char_w, line_h)), &composing, &font, theme);
+        }
         self.chat_ui(ui, theme, (doc_id, is_active), buf, tab, text_rect, (out.state.offset, gutter_w, line_h), (&font, style));
         if let (Some(top), Some((_, size, _))) = (zone_y, zone) {
             let rect = Rect::from_min_size(pos2(text_rect.left(), top), vec2(text_rect.width(), size as f32 * line_h));
@@ -4503,6 +4507,25 @@ mod tests {
 
     fn key(key: Key, modifiers: egui::Modifiers) -> Event {
         Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn text_from_an_input_method_is_inserted_once_at_the_caret() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let mut editors = Editors::new();
+        editors.exec(&Command::NewFile, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![key(Key::Q, Default::default()), Event::Text("@".into())]);
+        frame(&ctx, &mut editors, vec![Event::Ime(egui::ImeEvent::Preedit { text: "に".into(), active_range_chars: None })]);
+        frame(&ctx, &mut editors, vec![Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None }), Event::Ime(egui::ImeEvent::Commit("日本".into()))]);
+        ctx.enable_accesskit();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), focused: true, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| editors.ui(ui, &Theme::dark(), &settings, &Git::new(), &mut vec![]));
+        assert!(out.platform_output.ime.is_some_and(|ime| ime.rect.is_positive() && ime.rect.left() > 0.0));
+        let nodes = crate::a11y::tree(&mut out);
+        assert_eq!(crate::a11y::node(&nodes, Role::MultilineTextInput, "Untitled-1").value(), Some("@日本"));
     }
 
     #[test]
