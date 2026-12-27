@@ -1,6 +1,14 @@
 use serde_json::{Map, Value};
 use std::ops::Range;
 
+pub fn load(path: &std::path::Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{} could not be read, so it was not changed: {e}", path.display())),
+    }
+}
+
 pub fn parse(text: &str) -> Result<Value, String> {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();

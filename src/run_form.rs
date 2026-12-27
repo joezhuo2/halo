@@ -37,10 +37,10 @@ fn file_name(launch: bool) -> &'static str {
 }
 
 fn read(path: &Path, launch: bool) -> Result<Value, String> {
-    let doc = match std::fs::read_to_string(path) {
-        Ok(text) => crate::jsonc::parse(&text).map_err(|e| format!("{} could not be read: {e}", file_name(launch)))?,
-        Err(_) if launch => json!({"version": "0.2.0", "configurations": []}),
-        Err(_) => json!({"version": "2.0.0", "tasks": []}),
+    let doc = match crate::jsonc::load(path)? {
+        Some(text) => crate::jsonc::parse(&text).map_err(|e| format!("{} could not be read: {e}", file_name(launch)))?,
+        None if launch => json!({"version": "0.2.0", "configurations": []}),
+        None => json!({"version": "2.0.0", "tasks": []}),
     };
     match doc.get(spec(launch).1) {
         None | Some(Value::Array(_)) if doc.is_object() => Ok(doc),
@@ -158,6 +158,13 @@ mod tests {
         let launch = read(&path(&folder, true), true).unwrap();
         assert_eq!(launch["configurations"][0]["args"], json!(["-v", "--x"]));
         assert!(launch["configurations"][0].get("cwd").is_none());
+
+        let utf16: Vec<u8> = "\u{feff}{\"configurations\": []}".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(path(&folder, true), &utf16).unwrap();
+        assert!(form.save().is_ok() && Form::open(&folder, true, None).is_err() && names(&folder, true).is_err());
+        let form = Form { launch: true, path: path(&folder, true), index: None, values: vec!["Run".into(); 6] };
+        assert!(form.save().is_err() && crate::debug::add_configuration(&folder, None).is_err());
+        assert_eq!(std::fs::read(path(&folder, true)).unwrap(), utf16);
         let _ = std::fs::remove_dir_all(folder);
     }
 }

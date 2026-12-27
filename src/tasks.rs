@@ -1144,8 +1144,7 @@ impl Halo {
                 let Some((raw, root)) = self.tasks.def(&label).map(|d| (d.raw.clone(), d.folder.clone())) else { return };
                 let label = self.tasks.def(&label).map_or(label, |d| d.base.clone());
                 let path = tasks_path(&root);
-                let existing = std::fs::read_to_string(&path).ok();
-                match with_default_build(existing.as_deref(), &label, &raw, os_key()) {
+                match crate::jsonc::load(&path).and_then(|text| with_default_build(text.as_deref(), &label, &raw, os_key())) {
                     Ok(text) => {
                         let _ = std::fs::create_dir_all(root.join(".vscode"));
                         match std::fs::write(&path, text) {

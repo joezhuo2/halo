@@ -392,14 +392,14 @@ fn template(folder: &Path, file: Option<&Path>) -> Value {
 pub fn add_configuration(folder: &Path, file: Option<&Path>) -> Result<PathBuf, String> {
     let path = launch_path(folder);
     let entry = serde_json::to_string_pretty(&template(folder, file)).unwrap_or_default().replace('\n', "\n    ");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => {
+    let text = match crate::jsonc::load(&path)? {
+        Some(text) => {
             let list = text.find("\"configurations\"").and_then(|at| text[at..].find('[').map(|open| at + open + 1));
             let at = list.ok_or("launch.json has no \"configurations\" list to add to.")?;
             let tail = if text[at..].trim_start().starts_with(']') { "\n  " } else { "," };
             format!("{}\n    {entry}{tail}{}", &text[..at], &text[at..])
         }
-        Err(_) => format!("{{\n  \"version\": \"0.2.0\",\n  \"configurations\": [\n    {entry}\n  ]\n}}\n"),
+        None => format!("{{\n  \"version\": \"0.2.0\",\n  \"configurations\": [\n    {entry}\n  ]\n}}\n"),
     };
     std::fs::create_dir_all(folder.join(".vscode")).and_then(|_| std::fs::write(&path, text)).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     Ok(path)
