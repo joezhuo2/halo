@@ -283,6 +283,8 @@ impl Vim {
                         _ => None,
                     };
                     match (key, mapped) {
+                        (Key::Enter, Some(_)) if self.keys.ends_with('r') => self.feed('\n', &mut cx, &mut out),
+                        (_, Some(_)) if self.keys.ends_with(['r', 'f', 't', 'F', 'T']) => self.keys.clear(),
                         (_, Some(c)) => self.feed(c, &mut cx, &mut out),
                         (Key::Escape, _) => {
                             self.keys.clear();
@@ -702,8 +704,11 @@ impl Vim {
                 if end > cx.buf.line_end(line) {
                     return Step::Bad;
                 }
-                cx.edit(head, end, with.to_string().repeat(k));
-                cx.set(end - 1);
+                match with {
+                    '\n' => cx.edit(head, end, with.to_string()),
+                    _ => cx.edit(head, end, with.to_string().repeat(k)),
+                };
+                cx.set(if with == '\n' { head + 1 } else { end - 1 });
                 record(self);
                 return Step::Got(false);
             }
@@ -859,6 +864,9 @@ mod tests {
         assert_eq!(run("a,b,c", 0, "df,").0, "b,c");
         assert_eq!(run("a,b,c", 0, "f,;").1, 3);
         assert_eq!(run("abc", 1, "rx").0, "axc");
+        let (text, at, _) = run("ab cd", 2, "r|<cr>");
+        assert_eq!((text.as_str(), at), ("ab\ncd", 3));
+        assert_eq!(run("ajb\nc", 0, "f|<cr>|x").0, "jb\nc");
         assert_eq!(run("abc", 0, "~~").0, "ABc");
         assert_eq!(run("one\ntwo\n", 0, "dw").0, "\ntwo\n");
     }
