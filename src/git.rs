@@ -1245,6 +1245,10 @@ impl Git {
         let Some(top) = self.top().map(Path::to_path_buf) else { return };
         let picked: HashSet<&str> = target.iter().map(String::as_str).collect();
         let hit = self.changes(false).iter().filter(|c| picked.is_empty() || picked.contains(c.path.as_str()));
+        if let Some(change) = hit.clone().find(|c| c.state == FileState::Conflicted) {
+            self.error = Some(format!("{} has merge conflicts, so nothing was discarded. Resolve it or abort the merge first.", change.path));
+            return;
+        }
         let (new, tracked): (Vec<&Change>, Vec<&Change>) = hit.partition(|c| c.state == FileState::Added);
         let new: Vec<PathBuf> = new.into_iter().map(|c| top.join(&c.path)).collect();
         let tracked: Vec<String> = tracked.into_iter().map(|c| c.path.clone()).collect();
@@ -1931,6 +1935,9 @@ mod tests {
         g.wait(|g| !g.loading() && g.changes(false).len() == 2);
         assert!(!g.commit("merge"));
         assert!(g.error().is_some_and(|e| e.contains("a.txt still has merge conflicts")));
+        g.discard(&[]);
+        assert!(g.error().is_some_and(|e| e.contains("nothing was discarded")));
+        assert!(!g.busy() && dir.join("new.txt").exists());
         g.stage(&[]);
         g.wait(|g| !g.busy() && !g.loading() && g.changes(false).len() == 2);
         assert!(g.error().is_some_and(|e| e.contains("a.txt still has conflict markers")), "{:?}", g.error());
