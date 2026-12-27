@@ -89,7 +89,7 @@ impl Conn {
     }
 }
 
-pub fn invocation(conn: &Conn, tool: &str, file: &str) -> (Vec<String>, Vec<(String, String)>) {
+pub fn invocation(conn: &Conn, tool: &str, file: &str, timeout: u64) -> (Vec<String>, Vec<(String, String)>) {
     let mut args: Vec<String> = vec![];
     let mut env = vec![];
     let mut pair = |flag: &str, value: &str| if !value.is_empty() { args.extend([flag.to_owned(), value.to_owned()]) };
@@ -112,6 +112,7 @@ pub fn invocation(conn: &Conn, tool: &str, file: &str) -> (Vec<String>, Vec<(Str
             pair("-u", &conn.user);
             pair("-D", &conn.database);
             args.splice(0..0, ["--batch", "--default-character-set=utf8mb4", "--connect-timeout=10"].map(str::to_owned));
+            args.extend((conn.kind == Kind::Mariadb && timeout > 0).then(|| format!("--init-command=SET SESSION max_statement_time={timeout}")));
             match conn.ssl.to_ascii_lowercase().as_str() {
                 "" | "disable" | "disabled" | "false" => {}
                 _ if tool == "mariadb" => args.push("--ssl".into()),
@@ -303,10 +304,11 @@ pub struct Spec<'a> {
     pub file: String,
     pub input: String,
     pub timeout: Duration,
+    pub writes: bool,
 }
 
 fn spawn(spec: &Spec, tool: &str) -> std::io::Result<std::process::Child> {
-    let (args, env) = invocation(spec.conn, tool, &spec.file);
+    let (args, env) = invocation(spec.conn, tool, &spec.file, spec.timeout.as_secs());
     let (program, args) = crate::wsl::wrap(spec.dir, tool, &args);
     let mut command = crate::terminal::hidden_command(&program);
     command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -323,6 +325,14 @@ fn spawn(spec: &Spec, tool: &str) -> std::io::Result<std::process::Child> {
 
 fn wsl_missing(stderr: &str) -> bool {
     stderr.contains("execvpe") || stderr.contains("command not found") || stderr.contains("No such file or directory")
+}
+
+fn stopped(spec: &Spec, cancelled: bool) -> String {
+    let what = if cancelled { "The query was cancelled.".to_owned() } else { format!("The query timed out after {} s.", spec.timeout.as_secs()) };
+    match spec.writes && spec.conn.kind != Kind::Sqlite {
+        true => format!("{what} The server may still finish it, so check the data before you run it again."),
+        false => what,
+    }
 }
 
 pub fn execute(spec: &Spec, cancel: &AtomicBool) -> Result<(String, String, bool), String> {
@@ -357,7 +367,7 @@ pub fn execute(spec: &Spec, cancel: &AtomicBool) -> Result<(String, String, bool
         };
         let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
         let Some(status) = status else {
-            return Err(if cancel.load(Ordering::Relaxed) { "The query was cancelled.".into() } else { format!("The query timed out after {} s.", spec.timeout.as_secs()) });
+            return Err(stopped(spec, cancel.load(Ordering::Relaxed)));
         };
         if !status.success() && spec.dir.and_then(crate::wsl::parse).is_some() && wsl_missing(&stderr) && stdout.is_empty() {
             if n + 1 == tools.len() {
@@ -377,18 +387,21 @@ mod tests {
     #[test]
     fn builds_arguments_with_the_password_only_in_the_environment() {
         let conn = Conn { kind: Kind::Postgres, host: "h".into(), port: Some(5433), user: "u".into(), password: Some("s3cret".into()), database: "d".into(), ssl: "require".into() };
-        let (args, env) = invocation(&conn, "psql", "");
+        let (args, env) = invocation(&conn, "psql", "", 0);
         assert_eq!(args, ["-X", "--csv", "-w", "-v", "ON_ERROR_STOP=1", "-h", "h", "-p", "5433", "-U", "u", "-d", "d"]);
         assert!(env.contains(&("PGPASSWORD".into(), "s3cret".into())) && env.contains(&("PGSSLMODE".into(), "require".into())));
         let my = Conn { kind: Kind::Mysql, host: "m".into(), user: "root".into(), password: Some("pw".into()), database: "shop".into(), ssl: "required".into(), ..Default::default() };
-        let (args, env) = invocation(&my, "mysql", "");
+        let (args, env) = invocation(&my, "mysql", "", 0);
         assert_eq!(args, ["--batch", "--default-character-set=utf8mb4", "--connect-timeout=10", "-h", "m", "-u", "root", "-D", "shop", "--ssl-mode=REQUIRED"]);
         assert_eq!(env, [("MYSQL_PWD".to_owned(), "pw".to_owned())]);
-        assert!(invocation(&my, "mariadb", "").0.ends_with(&["--ssl".to_owned()]));
+        let maria = Conn { kind: Kind::Mariadb, ..Default::default() };
+        assert!(invocation(&maria, "mariadb", "", 30).0.contains(&"--init-command=SET SESSION max_statement_time=30".to_owned()));
+        assert!(!invocation(&my, "mysql", "", 30).0.iter().any(|a| a.contains("init-command")));
+        assert!(invocation(&my, "mariadb", "", 0).0.ends_with(&["--ssl".to_owned()]));
         let lite = Conn { kind: Kind::Sqlite, database: "x.db".into(), ..Default::default() };
-        assert_eq!(invocation(&lite, "sqlite3", "/w/x.db"), (vec!["-bail".into(), "-csv".into(), "-header".into(), "/w/x.db".into()], vec![]));
+        assert_eq!(invocation(&lite, "sqlite3", "/w/x.db", 0), (vec!["-bail".into(), "-csv".into(), "-header".into(), "/w/x.db".into()], vec![]));
         for (conn, tool) in [(&conn, "psql"), (&my, "mysql")] {
-            assert!(!invocation(conn, tool, "").0.iter().any(|a| a.contains("s3cret") || a == "pw"));
+            assert!(!invocation(conn, tool, "", 0).0.iter().any(|a| a.contains("s3cret") || a == "pw"));
         }
         assert_eq!(conn.display(), "u@h:5433/d");
         assert_eq!(Conn { kind: Kind::Mysql, database: "x".into(), ..Default::default() }.display(), "localhost:3306/x");
@@ -440,7 +453,12 @@ mod tests {
         let conn = Conn { kind: Kind::Sqlite, database: "t.db".into(), ..Default::default() };
         let statements: Vec<String> = ["create table t (id integer primary key, name text not null, note text)", "insert into t (name, note) values ('a', null), ('b,\"c\"', 'x\ny')", "select * from t order by id", "select nope"].map(str::to_owned).into();
         let (input, starts) = script(Kind::Sqlite, &statements);
-        let spec = Spec { conn: &conn, dir: Some(&dir), file: dir.join("t.db").to_string_lossy().into_owned(), input, timeout: Duration::from_secs(20) };
+        let spec = Spec { conn: &conn, dir: Some(&dir), file: dir.join("t.db").to_string_lossy().into_owned(), input, timeout: Duration::from_secs(20), writes: true };
+        assert_eq!(stopped(&spec, true), "The query was cancelled.");
+        let my = Conn { kind: Kind::Mysql, ..Default::default() };
+        let server = Spec { conn: &my, dir: None, file: String::new(), input: String::new(), ..spec };
+        assert!(stopped(&server, false).starts_with("The query timed out after 20 s. The server may still finish it"));
+        assert_eq!(stopped(&Spec { writes: false, ..server }, true), "The query was cancelled.");
         let result = execute(&spec, &AtomicBool::new(false));
         let _ = std::fs::remove_dir_all(&dir);
         let Ok((out, err, ok)) = result else { return };

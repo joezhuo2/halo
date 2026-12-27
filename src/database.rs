@@ -412,7 +412,7 @@ impl Database {
             let (input, starts) = engine::script(conn.kind, &req.statements);
             let queries: Vec<bool> = req.statements.iter().map(|s| sql::is_query(conn.kind, s)).collect();
             let start = Instant::now();
-            let spec = engine::Spec { conn: &conn, dir: dir.as_deref(), file, input, timeout };
+            let spec = engine::Spec { conn: &conn, dir: dir.as_deref(), file, input, timeout, writes: queries.contains(&false) };
             let result = match engine::execute(&spec, &cancel) {
                 Err(e) => Err((e, None)),
                 Ok((out, _, true)) => Ok(engine::outcomes(conn.kind, &out, &queries, max_rows)),
