@@ -54,7 +54,7 @@ impl Kind {
         }
     }
 
-    fn mysql(self) -> bool {
+    pub(super) fn mysql(self) -> bool {
         matches!(self, Kind::Mysql | Kind::Mariadb)
     }
 
@@ -136,7 +136,7 @@ pub fn script(kind: Kind, statements: &[String]) -> (String, Vec<usize>) {
         starts.push(out.lines().count() + 1);
         out.push_str(stmt.trim_end());
         out.push_str(";\n");
-        if kind != Kind::Postgres && !super::sql::is_query(stmt) {
+        if kind != Kind::Postgres && !super::sql::is_query(kind, stmt) {
             out.push_str(if kind == Kind::Sqlite { "SELECT changes() AS halo_affected;\n" } else { "SELECT ROW_COUNT() AS halo_affected;\n" });
         }
     }
@@ -445,7 +445,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let Ok((out, err, ok)) = result else { return };
         assert!(!ok && error_line(&err) == Some(starts[3]), "{err}");
-        let queries: Vec<bool> = statements.iter().map(|s| crate::database::sql::is_query(s)).collect();
+        let queries: Vec<bool> = statements.iter().map(|s| crate::database::sql::is_query(Kind::Sqlite, s)).collect();
         let found = outcomes(Kind::Sqlite, &out, &queries, 100);
         assert_eq!(found[1], Outcome::Affected(Some(2)));
         let Outcome::Rows(rows) = &found[2] else { panic!("{found:?}") };

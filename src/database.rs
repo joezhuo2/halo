@@ -376,7 +376,7 @@ impl Database {
             return ui::notify("Database tools do not run in Restricted Mode. Trust this folder to connect.");
         }
         let query = matches!(req.ask, Ask::Query { .. });
-        if query && !confirmed && settings.database_confirm_destructive && req.statements.iter().any(|s| sql::destructive(s)) {
+        if query && !confirmed && settings.database_confirm_destructive && req.statements.iter().any(|s| sql::destructive(entry.conn.kind, s)) {
             let message = format!("This runs DROP, TRUNCATE, or DELETE or UPDATE without WHERE on {} ({}). Run it?", entry.label, entry.conn.display());
             self.dialog = Some(Dialog::Confirm(message, req));
             return;
@@ -410,7 +410,7 @@ impl Database {
         let (timeout, max_rows, dir) = (Duration::from_secs(settings.database_query_timeout.max(1)), settings.database_max_rows.max(1), entry.dir.clone());
         std::thread::spawn(move || {
             let (input, starts) = engine::script(conn.kind, &req.statements);
-            let queries: Vec<bool> = req.statements.iter().map(|s| sql::is_query(s)).collect();
+            let queries: Vec<bool> = req.statements.iter().map(|s| sql::is_query(conn.kind, s)).collect();
             let start = Instant::now();
             let spec = engine::Spec { conn: &conn, dir: dir.as_deref(), file, input, timeout };
             let result = match engine::execute(&spec, &cancel) {
@@ -925,10 +925,11 @@ impl Halo {
             self.database.run_after_pick = Some(file);
             return self.cmds.push(Command::Database(Op::SelectConnection));
         };
+        let kind = self.database.entries(&self.settings).into_iter().find(|e| e.id == id).map_or(Kind::default(), |e| e.conn.kind);
         let spans = match (file, start != end) {
-            (true, _) => sql::split(&text),
-            (false, true) => sql::split(&text[start..end]).into_iter().map(|(a, b)| (a + start, b + start)).collect(),
-            (false, false) => sql::at(&text, start).into_iter().collect(),
+            (true, _) => sql::split(kind, &text),
+            (false, true) => sql::split(kind, &text[start..end]).into_iter().map(|(a, b)| (a + start, b + start)).collect(),
+            (false, false) => sql::at(kind, &text, start).into_iter().collect(),
         };
         if spans.is_empty() {
             return ui::notify("There is no SQL statement to run.");
