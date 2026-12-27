@@ -50,6 +50,7 @@ mod run_form;
 mod scm;
 mod scratch;
 mod screencast;
+mod script_fonts;
 mod search;
 mod secrets;
 mod settings;

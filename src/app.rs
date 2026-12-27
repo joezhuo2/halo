@@ -208,6 +208,7 @@ impl Halo {
     pub(crate) fn build(ctx: &egui::Context, settings: Settings, session: Session) -> Self {
         crate::a11y::configure(&settings);
         ctx.plugin_or_default::<ui::AtlasLimit>();
+        ctx.plugin_or_default::<crate::script_fonts::ScriptFonts>();
         ctx.set_fonts(crate::theme::fonts(&settings.font_family, &settings.terminal_font_family));
         crate::terminal::configure(&settings);
         crate::editor::configure(&settings);
