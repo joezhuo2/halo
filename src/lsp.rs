@@ -645,7 +645,7 @@ pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
         return direct.is_file().then(|| direct.to_path_buf());
     }
     let extensions: &[&str] = if cfg!(windows) && direct.extension().is_none() { &[".exe", ".cmd", ".bat"] } else { &[""] };
-    let paths = std::env::var_os("PATH")?;
+    let paths = crate::login_path::get()?;
     std::env::split_paths(&paths).find_map(|dir| extensions.iter().map(|e| dir.join(format!("{name}{e}"))).find(|p| p.is_file()))
 }
 
@@ -963,6 +963,7 @@ pub struct Lsp {
     folders: Vec<(PathBuf, String)>,
     config: (bool, BTreeMap<String, String>),
     trust: u64,
+    login_path: bool,
     servers: Vec<Server>,
     failed: HashSet<String>,
     next_id: u64,
@@ -979,6 +980,12 @@ pub struct Lsp {
 
 impl Lsp {
     pub fn configure(&mut self, settings: &Settings, root: Option<&Path>) {
+        if !self.login_path && crate::login_path::found() {
+            self.login_path = true;
+            if !self.failed.is_empty() {
+                self.restart();
+            }
+        }
         let trust = crate::trust::generation();
         if self.config.0 == settings.lsp && self.config.1 == settings.servers && self.root.as_deref() == root && self.trust == trust {
             return;

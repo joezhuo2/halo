@@ -253,6 +253,7 @@ fn output(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env
         return (shown, output);
     }
     let mut command = std::process::Command::new(&wrapped);
+    crate::login_path::apply(&mut command);
     let shared: String = env.iter().map(|(name, _)| format!(":{name}")).collect();
     command.args(wrapped_args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").envs(env.iter().copied()).env("WSLENV", format!("GIT_TERMINAL_PROMPT{shared}"));
     #[cfg(windows)]

@@ -148,6 +148,7 @@ pub struct AiPanel {
     tabs: Vec<Tab>,
     next: u64,
     found: [Option<bool>; 4],
+    login_path: bool,
     focused: bool,
     pub review: crate::agent_changes::Review,
     pub mcp: crate::mcp::Manager,
@@ -479,6 +480,9 @@ impl AiPanel {
                 }
                 None => {
                     let wsl = cwd.and_then(crate::wsl::parse).is_some();
+                    if !self.login_path && crate::login_path::found() {
+                        (self.login_path, self.found) = (true, Default::default());
+                    }
                     let found = wsl || *self.found[kind].get_or_insert_with(|| locate(cli).is_some());
                     ui.set_opacity(ui::fade_in(ui, Id::new(("ai_start", id))));
                     ui.vertical_centered(|ui| {

@@ -458,7 +458,7 @@ impl Default for Settings {
 }
 
 fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH")
+    crate::login_path::get()
         .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
         .unwrap_or(false)
 }

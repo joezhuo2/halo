@@ -38,6 +38,7 @@ mod layers;
 mod line_count;
 mod live_server;
 mod live_share;
+mod login_path;
 mod icon_theme;
 mod lsp;
 mod notifications;

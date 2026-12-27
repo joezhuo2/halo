@@ -80,22 +80,23 @@ fn specs(command: &str) -> impl Iterator<Item = &'static (&'static str, &'static
     SPECS.iter().filter(move |s| s.0.split(' ').any(|c| c.eq_ignore_ascii_case(command)))
 }
 
-static PATH_COMMANDS: OnceLock<Vec<String>> = OnceLock::new();
+static PATH_COMMANDS: [OnceLock<Vec<String>>; 2] = [const { OnceLock::new() }; 2];
 
 pub fn warm() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    if STARTED.set(()).is_ok() {
-        std::thread::spawn(|| PATH_COMMANDS.set(scan_path()));
+    static STARTED: [OnceLock<()>; 2] = [const { OnceLock::new() }; 2];
+    let source = usize::from(crate::login_path::found());
+    if STARTED[source].set(()).is_ok() {
+        std::thread::spawn(move || PATH_COMMANDS[source].set(scan_path()));
     }
 }
 
 fn path_commands() -> &'static [String] {
     warm();
-    PATH_COMMANDS.get().map_or(&[], Vec::as_slice)
+    PATH_COMMANDS[usize::from(crate::login_path::found())].get().map_or(&[], Vec::as_slice)
 }
 
 fn scan_path() -> Vec<String> {
-    let mut names: Vec<String> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+    let mut names: Vec<String> = std::env::split_paths(&crate::login_path::get().unwrap_or_default())
         .filter_map(|dir| std::fs::read_dir(dir).ok())
         .flatten()
         .flatten()

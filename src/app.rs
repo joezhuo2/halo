@@ -118,6 +118,7 @@ impl Halo {
             crate::remote::clear_cache();
         }
         std::thread::spawn(crate::crash::report);
+        crate::login_path::start(ctx);
         crate::trust::seed(session.recent.iter().cloned().chain(session.folder.clone()));
         let mut app = Self::build(ctx, settings, session);
         app.reveal_at = Some(ctx.cumulative_frame_nr() + 3);

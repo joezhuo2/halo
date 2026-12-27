@@ -22,7 +22,7 @@ impl Interpreter {
 
 #[derive(Default)]
 pub struct Python {
-    key: Option<(Option<PathBuf>, Option<PathBuf>, String, bool, bool)>,
+    key: Option<(Option<PathBuf>, Option<PathBuf>, String, bool, bool, bool)>,
     pub current: Option<PathBuf>,
     pub label: Option<String>,
     label_rx: Option<Receiver<String>>,
@@ -151,12 +151,12 @@ impl Halo {
         let folder = self.python_folder();
         let chosen = folder.as_ref().and_then(|f| self.session.python.get(f)).cloned();
         let trusted = folder.as_deref().is_none_or(crate::trust::trusted);
-        let key = (folder.clone(), chosen.clone(), self.settings.python_default_interpreter.clone(), self.settings.python_activate_environment, trusted);
+        let key = (folder.clone(), chosen.clone(), self.settings.python_default_interpreter.clone(), self.settings.python_activate_environment, trusted, crate::login_path::found());
         if self.python.key.as_ref() != Some(&key) {
             self.python.key = Some(key);
             let current = resolve(chosen.as_deref(), &self.settings.python_default_interpreter, folder.as_deref(), trusted);
             let wsl = folder.as_deref().and_then(crate::wsl::parse).is_some();
-            let inherited = std::env::var("PATH").unwrap_or_default();
+            let inherited = crate::login_path::text();
             self.bottom.env = match current.as_deref() {
                 Some(python) if self.settings.python_activate_environment && !wsl => activation(python, &inherited, cfg!(windows)),
                 _ => vec![],

@@ -189,6 +189,7 @@ impl Client {
             None => req.body.clone().into_bytes(),
         };
         let mut command = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+        crate::login_path::apply(&mut command);
         command.args(args(&req, !body.is_empty())).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);

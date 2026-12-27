@@ -557,7 +557,7 @@ impl View {
             return true;
         }
         let vars = match env.python {
-            Some(python) if env.activate && crate::wsl::parse(&self.dir).is_none() => crate::python::activation(python, &std::env::var("PATH").unwrap_or_default(), cfg!(windows)),
+            Some(python) if env.activate && crate::wsl::parse(&self.dir).is_none() => crate::python::activation(python, &crate::login_path::text(), cfg!(windows)),
             _ => vec![],
         };
         match Kernel::start(env.python, &self.dir, &vars, env.ctx.clone()) {

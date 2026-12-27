@@ -473,6 +473,9 @@ impl Terminal {
             env: env.clone(),
             ..Default::default()
         };
+        if crate::login_path::found() {
+            options.env.entry("PATH".to_owned()).or_insert_with(crate::login_path::text);
+        }
         options.env.insert("TERM".to_owned(), "xterm-256color".to_owned());
         options.env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
         let shared = Arc::new(Shared {
@@ -1549,7 +1552,6 @@ struct PortRow {
     process: String,
 }
 
-#[cfg_attr(not(windows), allow(unused_mut))]
 pub fn hidden_command(program: &str) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     #[cfg(windows)]
@@ -1557,6 +1559,7 @@ pub fn hidden_command(program: &str) -> std::process::Command {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
+    crate::login_path::apply(&mut command);
     command
 }
 

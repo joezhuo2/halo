@@ -127,7 +127,7 @@ pub fn install(cmd: &crate::command::Command) {
         return notify_with(Severity::Info, text, vec![("Install".into(), crate::command::Command::ConfirmInstallInPath)]);
     }
     match link_exe(&exe, &link) {
-        Ok(()) if std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| link.parent() == Some(d.as_path()))) => {
+        Ok(()) if crate::login_path::get().is_some_and(|p| std::env::split_paths(&p).any(|d| link.parent() == Some(d.as_path()))) => {
             crate::ui::notify_info(format!("The 'halo' command is installed at {}.", link.display()))
         }
         Ok(()) => crate::ui::notify_warning(format!("The 'halo' command is installed at {}, but that folder is not in PATH yet.", link.display())),
