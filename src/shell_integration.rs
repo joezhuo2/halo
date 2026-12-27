@@ -432,7 +432,8 @@ pub fn inject(program: &str, args: &[String], dir: &Path) -> Option<Launch> {
     let runs_command = || args.iter().any(|a| a == "-c" || !a.starts_with('-'));
     match name.as_str() {
         "pwsh" | "powershell" if !has(&["-command", "-c", "-file", "-f", "-encodedcommand", "-ec", "-noninteractive"]) => {
-            let command = format!(". '{}'", dir.join("halo.ps1").to_string_lossy().replace('\'', "''"));
+            let path = dir.join("halo.ps1").to_string_lossy().replace('\'', "''");
+            let command = format!(". ([scriptblock]::Create([IO.File]::ReadAllText('{path}')))");
             let command = if cfg!(windows) { format!("\"{command}\"") } else { command };
             Some((args.iter().cloned().chain(["-NoExit".into(), "-Command".into(), command]).collect(), vec![]))
         }
@@ -690,7 +691,7 @@ pub mod tests {
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let (pwsh, env) = inject("pwsh.exe", &args(&["-NoLogo"]), dir).unwrap();
         assert_eq!(&pwsh[..3], &args(&["-NoLogo", "-NoExit", "-Command"])[..]);
-        assert!(pwsh[3].contains("halo.ps1") && env.is_empty());
+        assert!(pwsh[3].contains("halo.ps1") && pwsh[3].contains("[scriptblock]::Create([IO.File]::ReadAllText('") && env.is_empty());
         assert!(inject("powershell.exe", &args(&["-Command", "dir"]), dir).is_none());
         let (bash, env) = inject("/usr/bin/bash", &args(&["--login", "-i"]), dir).unwrap();
         assert_eq!((bash[0].as_str(), bash.last().unwrap().as_str(), bash.len()), ("--init-file", "-i", 3));
