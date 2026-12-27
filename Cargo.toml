@@ -1,6 +1,6 @@
 [package]
 name = "halo"
-version = "0.2.30"
+version = "0.2.31"
 edition = "2024"
 license = "MIT"
 description = "An ultra-lightweight native code editor"
@@ -57,6 +57,9 @@ opt-level = 2
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 strip = true
 panic = "abort"
+
+[profile.release.package."*"]
+codegen-units = 1
