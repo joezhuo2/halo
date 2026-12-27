@@ -290,11 +290,15 @@ fn same_kind(default: &Value, value: &Value) -> bool {
 
 pub fn valid(map: Map<String, Value>, origin: &str, errors: &mut Vec<String>) -> Map<String, Value> {
     let defaults = defaults();
-    let deep = |key: &String, value: &Value| {
-        !(value.is_array() || value.is_object()) || serde_json::from_value::<Settings>(Value::Object(Map::from_iter([(key.clone(), value.clone())]))).is_ok()
-    };
-    let (good, bad): (Map<String, Value>, Map<String, Value>) =
-        map.into_iter().partition(|(k, v)| defaults.get(k).is_some_and(|d| same_kind(d, v)) && deep(k, v));
+    let fits = |map: Map<String, Value>| serde_json::from_value::<Settings>(Value::Object(map)).is_ok();
+    let (mut good, mut bad): (Map<String, Value>, Map<String, Value>) =
+        map.into_iter().partition(|(k, v)| defaults.get(k).is_some_and(|d| same_kind(d, v)));
+    if !fits(good.clone()) {
+        let (kept, wrong): (Map<String, Value>, Map<String, Value>) =
+            good.into_iter().partition(|(k, v)| fits(Map::from_iter([(k.clone(), v.clone())])));
+        good = kept;
+        bad.extend(wrong);
+    }
     for key in bad.keys() {
         let name = vscode_key(key).unwrap_or_else(|| key.clone());
         errors.push(format!("{origin}: the value of \"{name}\" is not valid, so it is not used."));
@@ -620,6 +624,16 @@ mod tests {
         let (e, ..) = resolve(&[(&user, "settings.json"), (&workspace, "workspace"), (&Map::new(), "empty")], &mut errors);
         assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::to_value(&s).unwrap());
         assert_eq!((e.langs.keys().collect::<Vec<_>>(), e.lang("rust").rulers.clone()), (s.langs.keys().collect(), vec![120]));
+    }
+
+    #[test]
+    fn a_number_out_of_range_only_loses_its_own_setting() {
+        let mut errors = vec![];
+        let user = obj(json!({"tab_size": 3, "liveServer.settings.port": 70000, "terminals": [1], "editor.fontSize": 15}));
+        let (s, ..) = resolve(&[(&user, "settings.json")], &mut errors);
+        assert_eq!((s.tab_size, s.font_size, s.live_port), (3, 15.0, Settings::default().live_port));
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().any(|e| e.contains("liveServer.settings.port")) && errors.iter().any(|e| e.contains("terminals")));
     }
 
     #[test]
