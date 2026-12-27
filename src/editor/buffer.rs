@@ -541,8 +541,9 @@ impl Document {
         if !force && looks_binary(bytes, &text, lossy, encoding) {
             return None;
         }
-        let crlf = text.contains("\r\n");
-        if crlf {
+        let pairs = text.matches("\r\n").count();
+        let crlf = pairs * 2 > text.matches('\n').count();
+        if pairs > 0 {
             text = text.replace("\r\n", "\n");
         }
         let mut doc = Self::from_text(&text, name);
@@ -2627,6 +2628,13 @@ ab
         assert_eq!(d.conflicts(), [[1, 3, 3, 5]]);
         d.resolve(&mut sels, [1, 3, 3, 5], Take::Current);
         assert_eq!(d.rope.to_string(), "a\nours\nb\nx\ny\n");
+    }
+
+    #[test]
+    fn mixed_line_endings_follow_the_majority() {
+        let crlf = |text: &str| Document::from_bytes(Path::new("a.txt"), text.as_bytes(), None, false).map(|d| (d.crlf, d.rope.to_string())).unwrap();
+        assert_eq!(crlf("a\r\nb\nc\n"), (false, "a\nb\nc\n".to_owned()));
+        assert_eq!(crlf("a\r\nb\r\nc\n"), (true, "a\nb\nc\n".to_owned()));
     }
 
     #[test]
