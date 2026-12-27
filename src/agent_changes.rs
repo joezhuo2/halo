@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 const BASE: &str = "halo-agent-base";
 const CURRENT: &str = "halo-agent-current";
 const POLL: Duration = Duration::from_secs(2);
+const LARGEST: u64 = 5 << 20;
 const NOTE: f32 = 26.0;
 const HEADER: f32 = ui::SECTION;
 const ROW: f32 = 22.0;
@@ -64,13 +65,23 @@ impl Repo {
     }
 }
 
+fn stage(repo: &Repo, index: &str) -> Result<(), String> {
+    repo.git(index, &["add", "-u"])?;
+    let others = repo.git(index, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let small = |path: &&str| !path.is_empty() && repo.top.join(path).symlink_metadata().is_ok_and(|m| m.len() <= LARGEST);
+    repo.each(index, &["add", "-A"], &others.split('\0').filter(small).collect::<Vec<_>>())
+}
+
+fn rebase(repo: &Repo) -> Result<(), String> {
+    stage(repo, BASE)?;
+    std::fs::copy(repo.local.join(BASE), repo.local.join(CURRENT)).map(drop).map_err(|e| format!("Could not save the agent changes baseline: {e}"))
+}
+
 fn reset(repo: &Repo) -> Result<(), String> {
-    for name in [BASE, CURRENT] {
-        if std::fs::copy(repo.local.join("index"), repo.local.join(name)).is_err() {
-            repo.git(name, &["read-tree", "--empty"])?;
-        }
+    if std::fs::copy(repo.local.join("index"), repo.local.join(BASE)).is_err() {
+        repo.git(BASE, &["read-tree", "--empty"])?;
     }
-    repo.git(BASE, &["add", "-A"]).map(drop)
+    rebase(repo)
 }
 
 fn numstat(text: &str) -> HashMap<String, Option<(usize, usize)>> {
@@ -83,7 +94,7 @@ fn numstat(text: &str) -> HashMap<String, Option<(usize, usize)>> {
 }
 
 fn snapshot(repo: &Repo) -> Result<Snapshot, String> {
-    repo.git(CURRENT, &["add", "-A"])?;
+    stage(repo, CURRENT)?;
     let tree = repo.git(BASE, &["write-tree"])?.trim().to_owned();
     let diff = |format: &str| repo.git(CURRENT, &["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-color", "-z", format, &tree]);
     let counts = numstat(&diff("--numstat")?);
@@ -116,7 +127,7 @@ fn run(dir: &Path, op: Op, remove: fn(&Path) -> Result<(), String>) -> Result<Sn
         Op::Reset => reset(&repo)?,
         _ if !repo.local.join(BASE).is_file() => return Err("The agent changes baseline is missing. Run Agent Changes: Reset Baseline.".into()),
         Op::Refresh => {}
-        Op::Keep(None) => _ = repo.git(BASE, &["add", "-A"])?,
+        Op::Keep(None) => rebase(&repo)?,
         Op::Keep(Some(paths)) => repo.each(BASE, &["add", "-A"], &paths.iter().map(String::as_str).collect::<Vec<_>>())?,
         Op::Undo(paths) => return undo(&repo, paths, remove),
     }
@@ -152,6 +163,7 @@ pub struct Review {
     job: Option<Receiver<Result<Snapshot, String>>>,
     queued: Option<Op>,
     polled: Option<Instant>,
+    wait: Duration,
     alive: bool,
     confirm: Option<Option<String>>,
 }
@@ -215,6 +227,7 @@ impl Review {
         };
         if let Some(result) = done {
             self.job = None;
+            self.wait = self.polled.replace(Instant::now()).map_or(POLL, |t| t.elapsed() * 5).max(POLL);
             match result {
                 Ok(mut snapshot) => {
                     let undone = std::mem::take(&mut snapshot.undone);
@@ -231,11 +244,11 @@ impl Review {
             }
         }
         let ended = std::mem::replace(&mut self.alive, alive) && !alive;
-        if self.snapshot.is_some() && (ended || alive && self.polled.is_none_or(|t| t.elapsed() >= POLL)) {
+        if self.snapshot.is_some() && (ended || alive && self.job.is_none() && self.polled.is_none_or(|t| t.elapsed() >= self.wait)) {
             self.run(Op::Refresh, ctx);
         }
         if alive && self.snapshot.is_some() {
-            ctx.request_repaint_after(POLL);
+            ctx.request_repaint_after(self.wait);
         }
     }
 
@@ -390,6 +403,34 @@ mod tests {
 
     fn states(snapshot: &Snapshot) -> Vec<(&str, FileState)> {
         snapshot.entries.iter().map(|(c, _)| (c.path.as_str(), c.state)).collect()
+    }
+
+    #[test]
+    fn large_untracked_files_are_left_out_and_never_undone() {
+        let dir = std::env::temp_dir().join(format!("halo-agent-large-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::git::exec(&dir, &["init", "-q"]).unwrap();
+        let big = |name: &str| std::fs::File::create(dir.join(name)).unwrap().set_len(LARGEST + 1).unwrap();
+        big("old.bin");
+        std::fs::write(dir.join("grows.txt"), "small\n").unwrap();
+        assert!(run(&dir, Op::Reset, remove).unwrap().entries.is_empty());
+        big("new.bin");
+        big("grows.txt");
+        std::fs::write(dir.join("new.txt"), "x\n").unwrap();
+        assert_eq!(states(&run(&dir, Op::Refresh, remove).unwrap()), [("grows.txt", FileState::Modified), ("new.txt", FileState::Added)]);
+        assert!(run(&dir, Op::Undo(None), remove).unwrap().entries.is_empty());
+        assert!(dir.join("old.bin").is_file() && dir.join("new.bin").is_file() && !dir.join("new.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_slow_pass_waits_longer_before_the_next() {
+        let (tx, rx) = channel();
+        tx.send(Ok(Snapshot::default())).unwrap();
+        let mut review = Review { job: Some(rx), polled: Instant::now().checked_sub(Duration::from_secs(3)), ..Default::default() };
+        review.tick(true, &egui::Context::default(), &mut vec![]);
+        assert!(review.wait >= Duration::from_secs(15) && review.error.is_none());
     }
 
     #[test]
