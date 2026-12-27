@@ -1191,7 +1191,7 @@ mod tests {
             for (part, end) in [("{", "}"), ("\\left(", "\\right)"), ("\\sqrt{", "}"), ("x^{", "}"), ("\\frac{a}{", "}")] {
                 assert!(layout(&format!("{}x{}", part.repeat(45), end.repeat(45)), 14.0, true, &mut Fake).is_ok(), "{part}");
             }
-            assert!(layout(&"\\hat".repeat(90).add("x"), 14.0, true, &mut Fake).is_ok());
+            assert!(layout(&"\\hat ".repeat(90).add("x"), 14.0, true, &mut Fake).is_ok());
             assert!(layout(&format!("x{}", "'".repeat(n)), 14.0, true, &mut Fake).is_ok());
             assert!(layout("x''^2_i + f'''", 14.0, true, &mut Fake).is_ok());
             assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());

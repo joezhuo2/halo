@@ -633,7 +633,7 @@ mod tests {
         let (s, ..) = resolve(&[(&user, "settings.json")], &mut errors);
         assert_eq!((s.tab_size, s.font_size, s.live_port), (3, 15.0, Settings::default().live_port));
         assert_eq!(errors.len(), 2);
-        assert!(errors.iter().any(|e| e.contains("liveServer.settings.port")) && errors.iter().any(|e| e.contains("terminals")));
+        assert!(errors.iter().any(|e| e.contains("liveServer.settings.port")) && errors.iter().any(|e| e.contains("terminal.integrated.profiles")));
     }
 
     #[test]

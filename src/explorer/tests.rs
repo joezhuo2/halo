@@ -674,8 +674,8 @@ fn settle(explorer: &mut Explorer) {
 fn in_background(dir: &Path) -> Explorer {
     let mut explorer = Explorer::new();
     explorer.background = true;
-    explorer.compact = true;
     explorer.set_roots(vec![dir.to_path_buf()], vec![String::new()], None);
+    explorer.compact = true;
     explorer
 }
 

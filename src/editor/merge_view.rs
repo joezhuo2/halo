@@ -843,7 +843,7 @@ mod tests {
 
     #[test]
     fn asks_before_it_replaces_a_file_that_was_resolved_by_hand() {
-        let dir = conflict_of("asks", "1\n2\n3\n4\n5\n", Some("1\nB\n3\nD\n5\n"), "1\nb\n3\nd\n5\n");
+        let dir = conflict_of("asks", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", Some("1\nB\n3\n4\n5\n6\n7\nD\n9\n"), "1\nb\n3\n4\n5\n6\n7\nd\n9\n");
         let (ctx, settings) = (egui::Context::default(), Settings::default());
         let file = dir.join("a.txt");
         let marked = std::fs::read_to_string(&file).unwrap();
@@ -859,7 +859,7 @@ mod tests {
         assert!(text(&editors) == mine && editors.groups[0].tabs[0].merge.is_none());
         let (path, stages) = editors.merges.ask.take().unwrap();
         editors.place_merge(&path, stages, true);
-        assert!(text(&editors) == "1\n2\n3\n4\n5\n" && editors.groups[0].tabs[0].merge.is_some());
+        assert!(text(&editors) == "1\n2\n3\n4\n5\n6\n7\n8\n9\n" && editors.groups[0].tabs[0].merge.is_some());
         editors.exec(&Command::Undo, &settings, &ctx);
         editors.exec(&Command::MergeComplete, &settings, &ctx);
         assert_eq!(text(&editors), mine);
