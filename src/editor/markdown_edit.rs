@@ -140,6 +140,11 @@ fn block(buf: &Document, line: usize) -> (usize, usize) {
     (first, last)
 }
 
+fn padded(n: u64, old: &str) -> String {
+    let digits = old.bytes().take_while(u8::is_ascii_digit).count();
+    format!("{n:0width$}", width = if old.starts_with('0') { digits } else { 0 })
+}
+
 fn renumber(lines: &mut [String], carets: &mut [Caret]) {
     let mut stack: Vec<(usize, Option<(u64, char)>)> = vec![];
     for (i, line) in lines.iter_mut().enumerate() {
@@ -171,10 +176,10 @@ fn renumber(lines: &mut [String], carets: &mut [Caret]) {
         };
         level.1 = Some((want + 1, d));
         if want != n {
-            let (old, new) = (n.to_string(), want.to_string());
             let at = it.at();
-            line.replace_range(at..at + old.len(), &new);
-            let delta = new.len() as isize - old.len() as isize;
+            let (old, new) = (line[at..].bytes().take_while(u8::is_ascii_digit).count(), padded(want, &line[at..]));
+            line.replace_range(at..at + old, &new);
+            let delta = new.len() as isize - old as isize;
             for c in carets.iter_mut().flat_map(|(a, h)| [a, h]).filter(|c| c.0 == i && c.1 > at) {
                 c.1 = (c.1 as isize + delta).max(at as isize) as usize;
             }
@@ -257,7 +262,10 @@ pub fn enter(buf: &mut Document, sels: &mut Vec<Sel>) -> bool {
             Some(Marker::Ordered(n, d)) => Some(Marker::Ordered(n + 1, d)),
             m => m,
         };
-        let prefix = it.prefix(&it.ws, next);
+        let mut prefix = it.prefix(&it.ws, next);
+        if let Some(Marker::Ordered(n, _)) = next {
+            prefix = prefix.replacen(&n.to_string(), &padded(n, &text[it.at()..]), 1);
+        }
         let rest = text[be..].trim_start().to_owned();
         lines[li] = text[..bs].to_owned();
         for c in carets.iter_mut().flat_map(|(a, h)| [a, h]) {
@@ -322,7 +330,7 @@ fn list_tab(buf: &mut Document, sels: &mut Vec<Sel>, shift: bool, unit: &str) ->
             m => m,
         };
         let (old_at, old_len) = (it.at(), lines[li].len());
-        let body = lines[li][old_at + it.marker.unwrap().text().len()..].to_owned();
+        let body = lines[li][old_at..].trim_start_matches(|c| !matches!(c, ' ' | '\t')).to_owned();
         let mut new = format!("{}{ws}{}", it.quote, marker.unwrap().text());
         new.push_str(&body);
         let new_at = it.quote.len() + ws.len();
@@ -848,6 +856,8 @@ mod tests {
     #[test]
     fn enter_renumbers_following_items() {
         assert_eq!(enter_on("1. a^\n2. b\n3. c"), "1. a\n2. ^\n3. b\n4. c");
+        assert_eq!(enter_on("01. a^\n02. b\n03. c"), "01. a\n02. ^\n03. b\n04. c");
+        assert_eq!(enter_on("08. a^\n09. b"), "08. a\n09. ^\n10. b");
         assert_eq!(enter_on("9. a^\n10. b"), "9. a\n10. ^\n11. b");
     }
 
