@@ -160,28 +160,7 @@ fn parse_grep(text: &str) -> Vec<Item> {
         .collect()
 }
 
-fn scan(folder: &Path, needle: &str) -> Vec<Item> {
-    let needle = needle.to_lowercase();
-    let mut out = vec![];
-    for path in list_files(folder) {
-        let bytes = std::fs::read(folder.join(&path)).unwrap_or_default();
-        if bytes.iter().take(8000).any(|b| *b == 0) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        let hits = text.lines().enumerate().filter(|(_, line)| line.to_lowercase().contains(&needle));
-        out.extend(hits.map(|(n, line)| Item::Hit(path.clone(), n + 1, line.trim().to_owned())).take(SHOWN * 4 - out.len()));
-        if out.len() >= SHOWN * 4 {
-            break;
-        }
-    }
-    out
-}
-
 fn grep(folder: &Path, needle: &str) -> Vec<Item> {
-    if crate::trust::locked(folder) {
-        return scan(folder, needle);
-    }
     let args = ["grep", "--no-index", "--exclude-standard", "-n", "-I", "-i", "-F", "-z", "-e", needle];
     match git::exec(folder, &args) {
         Ok(text) => parse_grep(&text),
@@ -704,7 +683,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/a.rs"), "one\n  Needle here\n").unwrap();
         std::fs::write(dir.join("b.bin"), b"needle\0").unwrap();
-        let hits = scan(&dir, "needle");
+        let hits = read_grep(&dir, "needle");
         assert!(matches!(&hits[..], [Item::Hit(path, 2, text)] if path == "src/a.rs" && text == "Needle here"));
         let _ = std::fs::remove_dir_all(&dir);
     }
