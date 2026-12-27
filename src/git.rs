@@ -297,6 +297,17 @@ fn command_within(program: &str, dir: &Path, args: &[&str], limit: Option<Durati
     Err(if stderr.is_empty() { stdout.trim().to_owned() } else { stderr })
 }
 
+fn unmarked(top: &Path, files: &[&str]) -> Result<String, String> {
+    for file in files {
+        let bytes = std::fs::read(top.join(file)).unwrap_or_default();
+        let has = |mark: &[u8]| bytes.split(|b| *b == b'\n').any(|line| line.starts_with(mark));
+        if has(b"<<<<<<<") && has(b">>>>>>>") {
+            return Err(format!("{file} still has conflict markers. Resolve them, then stage it."));
+        }
+    }
+    Ok(String::new())
+}
+
 type Watched = Arc<Mutex<Option<(PathBuf, Duration)>>>;
 
 #[cfg(windows)]
@@ -1187,7 +1198,12 @@ impl Git {
 
     pub fn stage(&mut self, paths: &[String]) {
         if !self.blocked() {
+            let conflicted = self.changes(false).iter().filter(|c| c.state == FileState::Conflicted && (paths.is_empty() || paths.contains(&c.path)));
+            let check: Vec<String> = std::iter::once("markers".to_owned()).chain(conflicted.map(|c| c.path.clone())).collect();
             self.shift(paths, true);
+            if check.len() > 1 {
+                self.enqueue(&[&check.iter().map(String::as_str).collect::<Vec<_>>()]);
+            }
             self.act_on(&["--literal-pathspecs", "add", "-A", "--"], paths);
         }
     }
@@ -1263,6 +1279,10 @@ impl Git {
     }
 
     pub fn commit(&mut self, message: &str) -> bool {
+        if let Some(change) = self.changes(false).iter().find(|c| c.state == FileState::Conflicted) {
+            self.error = Some(format!("{} still has merge conflicts. Resolve and stage it before you commit.", change.path));
+            return false;
+        }
         let Some(status) = self.status.as_mut().filter(|_| !self.busy || self.shifted) else { return false };
         let all = status.staged.is_empty();
         status.staged.clear();
@@ -1348,6 +1368,7 @@ impl Git {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 match args.split_first() {
                     Some((&"gh", rest)) => command("gh", &top, rest)?,
+                    Some((&"markers", files)) => unmarked(&top, files)?,
                     _ => exec(&top, &args)?,
                 };
             }
@@ -1873,5 +1894,46 @@ mod tests {
         g.switch("missing", false);
         g.wait(|g| g.error().is_some());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn conflicted_files_are_not_committed_staged_or_discarded() {
+        let dir = std::env::temp_dir().join(format!("halo-git-conflict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| exec(&dir, args);
+        for args in [&["init", "-q", "-b", "trunk"][..], &["config", "user.email", "t@example.com"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"]] {
+            git(args).unwrap();
+        }
+        let write = |text: &str| std::fs::write(dir.join("a.txt"), text).unwrap();
+        write("one\n");
+        git(&["add", "."]).unwrap();
+        git(&["commit", "-qm", "base"]).unwrap();
+        git(&["checkout", "-qb", "side"]).unwrap();
+        write("theirs\n");
+        git(&["commit", "-qam", "theirs"]).unwrap();
+        git(&["checkout", "-q", "trunk"]).unwrap();
+        write("ours\n");
+        git(&["commit", "-qam", "ours"]).unwrap();
+        assert!(git(&["merge", "-q", "side"]).is_err());
+        std::fs::write(dir.join("new.txt"), "x").unwrap();
+
+        let mut g = Git::new();
+        g.set_roots(vec![dir.clone()], &egui::Context::default());
+        g.wait(|g| !g.loading() && g.changes(false).len() == 2);
+        assert!(!g.commit("merge"));
+        assert!(g.error().is_some_and(|e| e.contains("a.txt still has merge conflicts")));
+        g.stage(&[]);
+        g.wait(|g| !g.busy() && !g.loading() && g.changes(false).len() == 2);
+        assert!(g.error().is_some_and(|e| e.contains("a.txt still has conflict markers")), "{:?}", g.error());
+        assert!(git(&["status", "--porcelain"]).unwrap().contains("UU a.txt"));
+        write("both\n");
+        g.stage(&["a.txt".to_owned()]);
+        g.wait(|g| !g.busy() && !g.loading() && g.changes(true).len() == 1);
+        assert_eq!(g.error(), None);
+        assert!(g.commit("merge"));
+        g.wait(|g| !g.busy() && !g.loading() && g.changes(true).is_empty());
+        assert_eq!(git(&["show", "HEAD:a.txt"]).unwrap(), "both\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
