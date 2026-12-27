@@ -1951,6 +1951,18 @@ impl Editors {
         self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)))
     }
 
+    pub fn not_backed_up(&self, kept: usize) -> (u64, usize) {
+        use std::hash::{Hash, Hasher};
+        let mut docs: Vec<_> = self.docs.iter().filter(|(_, d)| d.buf.is_dirty() && !d.buf.read_only).map(|(id, d)| (*id, d.buf.version, d.backed != d.buf.version, d.buf.len())).collect();
+        docs.sort_unstable();
+        if docs.len() == kept && docs.iter().all(|d| !d.2) {
+            return (0, 0);
+        }
+        let mut hash = std::hash::DefaultHasher::new();
+        docs.hash(&mut hash);
+        (hash.finish().max(1), docs.iter().filter(|d| d.2).map(|d| d.3).sum())
+    }
+
     pub fn backup(&mut self, dir: &Path) -> Vec<Backup> {
         let _ = std::fs::create_dir_all(dir);
         let mut ids: Vec<u64> = self.groups.iter().flat_map(|group| &group.tabs).map(|tab| tab.doc).collect();

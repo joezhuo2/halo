@@ -46,6 +46,8 @@ All notable changes to Halo are documented here. The format follows
 
 Lost or changed text:
 
+- Unsaved text is backed up two seconds after you stop typing, so a crash or
+  a power cut no longer costs up to half a minute of work.
 - A file that changed on disk while Halo was closed is no longer overwritten
   by your restored unsaved text without a question.
 - Save All when closing now asks where to save untitled files, and Close All

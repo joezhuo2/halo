@@ -63,6 +63,8 @@ pub struct Halo {
     pub(crate) trust: crate::trust::Prompt,
     pub(crate) exiting: bool,
     focused: bool,
+    unsaved: Option<(u64, std::time::Instant)>,
+    backed_up: u64,
     pub chord: Option<egui::KeyboardShortcut>,
     cast: crate::screencast::Screencast,
     pub macros: crate::macros::Macro,
@@ -250,6 +252,8 @@ impl Halo {
             trust: Default::default(),
             exiting: false,
             focused: true,
+            unsaved: None,
+            backed_up: 0,
             chord: None,
             cast: Default::default(),
             macros: Default::default(),
@@ -448,6 +452,27 @@ impl Halo {
 
     pub fn folder_name(&self) -> Option<String> {
         self.session.workspace.name()
+    }
+
+    fn back_up_edits(&mut self, ctx: &egui::Context) {
+        if !self.settings.hot_exit || self.startup.is_some() || crate::windows::secondary() {
+            return;
+        }
+        let (edits, size) = self.editors.not_backed_up(self.session.backups.len());
+        if edits == 0 || edits == self.backed_up {
+            return;
+        }
+        let since = match self.unsaved {
+            Some((known, at)) if known == edits => at,
+            _ => self.unsaved.insert((edits, std::time::Instant::now())).1,
+        };
+        let left = std::time::Duration::from_secs(if size > 4 << 20 { 10 } else { 2 }).saturating_sub(since.elapsed());
+        if left.is_zero() {
+            self.backed_up = edits;
+            self.save_session();
+        } else {
+            ctx.request_repaint_after(left);
+        }
     }
 
     pub(crate) fn save_session(&mut self) {
@@ -1519,6 +1544,7 @@ impl Halo {
             }
         }
         self.handle_window_events(&ctx);
+        self.back_up_edits(&ctx);
         let dark = ctx.system_theme() == Some(egui::Theme::Dark);
         if self.icon_dark != Some(dark) {
             self.icon_dark = Some(dark);
@@ -1956,6 +1982,36 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_text_is_backed_up_when_typing_stops() {
+        use crate::settings::{Session, Settings};
+        use eframe::egui;
+        let ctx = egui::Context::default();
+        let mut app = super::Halo::build(&ctx, Settings::default(), Session::default());
+        let run = |app: &mut super::Halo| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+            ctx.run_ui(egui::RawInput { screen_rect, focused: true, ..Default::default() }, |ui| app.frame(ui)).textures_delta.clear();
+        };
+        let wait = |app: &mut super::Halo, count: usize| {
+            for _ in 0..100 {
+                run(app);
+                if app.session.backups.len() == count {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            false
+        };
+        app.editors.exec(&crate::command::Command::NewFile, &app.settings.clone(), &ctx);
+        app.editors.exec(&crate::command::Command::PasteText("words".into()), &app.settings.clone(), &ctx);
+        run(&mut app);
+        assert!(app.session.backups.is_empty());
+        assert!(wait(&mut app, 1));
+        assert_eq!(std::fs::read_to_string(&app.session.backups[0].file).unwrap(), "words");
+        app.editors.exec(&crate::command::Command::Undo, &app.settings.clone(), &ctx);
+        assert!(wait(&mut app, 0));
+    }
+
+    #[test]
     fn losing_focus_saves_the_layout_and_an_idle_window_does_not_renew_it() {
         use crate::settings::{Session, Settings};
         use eframe::egui;
@@ -2078,7 +2134,7 @@ mod tests {
     fn zoom_commands_are_kept_in_the_settings() {
         use crate::command::Command;
         let ctx = eframe::egui::Context::default();
-        let mut app = super::Halo::build(&ctx, crate::settings::Settings::default(), crate::settings::Session::default());
+        let mut app = super::Halo::build(&ctx, crate::settings::Settings::load(), crate::settings::Session::default());
         for (cmd, level) in [(Command::ZoomIn, 0.5), (Command::ZoomIn, 1.0), (Command::ZoomOut, 0.5), (Command::ZoomReset, 0.0)] {
             app.dispatch(cmd, &ctx);
             assert_eq!(app.settings.zoom_level, level);

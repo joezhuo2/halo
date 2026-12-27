@@ -290,7 +290,8 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
 - **EditorConfig** is built in: indentation, line endings, charset, trailing
   whitespace and final newline follow `.editorconfig` files.
 - **Hot exit:** unsaved and untitled files come back the next time Halo
-  opens. A file changed by another program reloads by itself within about a
+  opens, also after a crash: they are backed up two seconds after you stop
+  typing. A file changed by another program reloads by itself within about a
   second. When a file you changed also changes on disk, a bar offers Compare,
   Use Disk Version and Overwrite.
 - **Process Explorer** (Developer: Open Process Explorer): CPU and memory of
