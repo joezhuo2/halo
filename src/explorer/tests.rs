@@ -642,6 +642,32 @@ mod headless {
 }
 
 #[test]
+fn renaming_only_the_case_never_replaces_another_file() {
+    let dir = temp("rename-case");
+    std::fs::write(dir.join("Foo"), "upper").unwrap();
+    std::fs::write(dir.join("bar"), "bar").unwrap();
+    let mut explorer = Explorer::new();
+    explorer.set_roots(vec![dir.clone()], vec![String::new()], None);
+    let mut rename = |to: &str| {
+        explorer.edit = Some(Edit { kind: EditKind::Rename, target: dir.join("Foo"), text: to.into(), focus: false });
+        explorer.commit_edit(&mut vec![]);
+        (explorer.edit.take(), explorer.error.take()).1
+    };
+    assert_eq!(rename("bar").as_deref(), Some("\"bar\" already exists here."));
+    assert_eq!(std::fs::read_to_string(dir.join("bar")).unwrap(), "bar");
+    if !dir.join("foo").exists() {
+        std::fs::write(dir.join("foo"), "lower").unwrap();
+        assert_eq!(rename("foo").as_deref(), Some("\"foo\" already exists here."));
+        assert_eq!(std::fs::read_to_string(dir.join("foo")).unwrap(), "lower");
+        std::fs::remove_file(dir.join("foo")).unwrap();
+    }
+    assert_eq!(rename("foo"), None);
+    assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name() == "foo"));
+    assert_eq!(std::fs::read_to_string(dir.join("foo")).unwrap(), "upper");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn sort_orders_follow_the_setting() {
     let dir = Path::new("root");
     let mut list = vec![entry(dir, "b.rs", false), entry(dir, "Z", true), entry(dir, "a.txt", false), entry(dir, "c.rs", false)];

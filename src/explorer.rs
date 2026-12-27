@@ -918,7 +918,11 @@ impl Explorer {
                     return Ok(());
                 }
                 let same = new.to_string_lossy().to_lowercase() == edit.target.to_string_lossy().to_lowercase();
-                if new.exists() && !same {
+                let taken = match (same, new.parent()) {
+                    (true, Some(dir)) => std::fs::read_dir(dir).is_ok_and(|mut dir| dir.any(|e| e.is_ok_and(|e| e.file_name() == *name))),
+                    _ => new.symlink_metadata().is_ok(),
+                };
+                if taken {
                     return Err(format!("\"{name}\" already exists here."));
                 }
                 std::fs::rename(&edit.target, &new).map_err(|e| e.to_string())?;
