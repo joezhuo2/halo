@@ -375,7 +375,7 @@ pub fn completions(value: &Value) -> (Vec<Completion>, bool) {
                 kind: item["kind"].as_u64().unwrap_or(1) as u8,
                 filter: item["filterText"].as_str().unwrap_or(&label).to_owned(),
                 sort: item["sortText"].as_str().unwrap_or(&label).to_owned(),
-                text: text.to_owned(),
+                text: text.replace("\r\n", "\n"),
                 snippet: item["insertTextFormat"] == 2,
                 range: edit.is_object().then(|| range(span)),
                 extra: edits(&item["additionalTextEdits"]),
@@ -1580,11 +1580,11 @@ mod tests {
         assert_eq!(linked_ranges(&Value::Null), None);
 
         let (items, incomplete) = completions(&json!({"isIncomplete": true, "items": [
-            {"label": "push", "kind": 2, "detail": "fn(T)", "insertText": "push($1)", "insertTextFormat": 2},
+            {"label": "push", "kind": 2, "detail": "fn(T)", "insertText": "push(\r\n$1)", "insertTextFormat": 2},
             {"label": "len", "textEdit": {"range": span, "newText": "len()"}, "additionalTextEdits": [{"range": span, "newText": "use x;"}]},
         ]}));
         assert!(incomplete);
-        assert_eq!((items[0].text.as_str(), items[0].detail.as_str(), items[0].range), ("push($1)", "fn(T)", None));
+        assert_eq!((items[0].text.as_str(), items[0].detail.as_str(), items[0].range), ("push(\n$1)", "fn(T)", None));
         assert!(items[0].snippet && !items[1].snippet);
         assert_eq!((items[1].text.as_str(), items[1].range, items[1].extra.len()), ("len()", Some(((2, 4), (2, 7))), 1));
 
