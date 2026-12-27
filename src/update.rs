@@ -116,12 +116,15 @@ fn install(exe: &Path, version: &str, url: &str, digest: &str) -> Result<(), Str
     done
 }
 
-static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+pub fn exe() -> std::io::Result<PathBuf> {
+    EXE.get_or_init(|| std::env::current_exe().ok()).clone().ok_or_else(|| std::io::Error::other("the program file could not be found"))
+}
 
 fn update() -> Option<Result<String, String>> {
     let suffix = asset_suffix()?;
-    let exe = std::env::current_exe().ok()?;
-    let _ = EXE.set(exe.clone());
+    let exe = exe().ok()?;
     let _ = std::fs::remove_file(exe.with_extension("old"));
     let api = REPO.replace("https://github.com/", "https://api.github.com/repos/") + "/releases/latest";
     let body = run("curl", &["-fsSL", "--max-time", "30", "-A", "halo-updater", "-H", "Accept: application/vnd.github+json", &api]).ok()?;
@@ -185,8 +188,7 @@ pub fn release_notes() -> String {
 }
 
 pub fn restart(args: &crate::cli::Args) -> Result<(), String> {
-    let exe = EXE.get().cloned().or_else(|| std::env::current_exe().ok()).ok_or("the program file could not be found")?;
-    let mut command = Command::new(exe);
+    let mut command = Command::new(exe().map_err(|e| e.to_string())?);
     command.env("HALO_ARGS", serde_json::to_string(args).unwrap_or_default()).env("HALO_RESTART", "1");
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
@@ -329,6 +331,23 @@ mod tests {
         std::fs::write(&fresh, "new").unwrap();
         swap(&exe, &fresh).unwrap();
         assert_eq!((std::fs::read_to_string(&exe).unwrap().as_str(), std::fs::read_to_string(dir.join("halo.old2")).unwrap().as_str()), ("new", "abc"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_program_path_stays_the_same_after_a_swap() {
+        let dir = std::env::temp_dir().join(format!("halo-update-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (program, fresh) = (dir.join("halo"), dir.join("fresh"));
+        std::fs::write(&program, "old").unwrap();
+        std::fs::write(&fresh, "new").unwrap();
+        assert_eq!(exe().unwrap(), std::env::current_exe().unwrap());
+        swap(&program, &fresh).unwrap();
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "new");
+        assert_eq!(EXE.get().cloned().flatten(), Some(exe().unwrap()));
+        assert!(swap(&program, &fresh).is_err());
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "new");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

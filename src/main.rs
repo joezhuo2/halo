@@ -94,6 +94,7 @@ fn main() -> eframe::Result {
         std::process::exit(termhost::main());
     }
     crash::install();
+    let _ = update::exe();
     let child = std::env::var("HALO_ARGS").ok();
     let restart = std::env::var_os("HALO_RESTART").is_some();
     if child.is_some() {
@@ -193,7 +194,7 @@ fn exit(text: &str, code: i32) -> ! {
 fn launch(args: &cli::Args, dir: &std::path::Path) -> i32 {
     use std::process::{Command, Stdio};
     let first = cli::Args { wait: false, stdin: args.stdin.as_ref().map(|_| String::new()), ..args.clone() };
-    let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| "halo".into()));
+    let mut command = Command::new(update::exe().unwrap_or_else(|_| "halo".into()));
     command.env("HALO_ARGS", serde_json::to_string(&first).unwrap_or_default());
     command.stdin(if args.stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]

@@ -671,7 +671,7 @@ pub fn reap(dir: &Path, keep: &[&str]) {
 }
 
 fn command() -> io::Result<Command> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = Command::new(crate::update::exe()?);
     match cfg!(test) {
         true => command.args(["termhost::tests::host_process", "--exact", "--ignored", "--nocapture"]),
         false => command.arg("--terminal-host"),

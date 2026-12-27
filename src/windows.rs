@@ -262,7 +262,7 @@ pub fn placeholder(color: egui::Color32) {
 pub fn placeholder(_color: egui::Color32) {}
 
 fn spawn(folder: Option<&Path>) {
-    let started = std::env::current_exe().and_then(|exe| {
+    let started = crate::update::exe().and_then(|exe| {
         let mut command = std::process::Command::new(exe);
         command.arg(FLAG).args(folder);
         command.spawn()

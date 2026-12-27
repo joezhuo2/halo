@@ -150,7 +150,7 @@ pub fn install(cmd: &crate::command::Command) {
     if cfg!(windows) {
         return crate::ui::notify_info("The Halo installer already puts the 'halo' command in PATH. Open a new terminal to use it.");
     }
-    let (Some(home), Ok(exe)) = (dirs::home_dir(), std::env::current_exe()) else {
+    let (Some(home), Ok(exe)) = (dirs::home_dir(), crate::update::exe()) else {
         return crate::ui::notify_error("Halo could not find your home folder or its own executable.");
     };
     let link = home.join(".local").join("bin").join("halo");
