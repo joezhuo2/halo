@@ -3,6 +3,10 @@ use crate::command::Command;
 use crate::ui;
 use eframe::egui;
 use std::path::Path;
+use std::time::Duration;
+
+const PACE: Duration = Duration::from_micros(12_500);
+const HEAVY: Duration = Duration::from_millis(3);
 
 pub const FLAG: &str = "--new-window";
 
@@ -58,6 +62,39 @@ pub fn rest(on: bool) {
 
 #[cfg(not(windows))]
 pub fn rest(_on: bool) {}
+
+pub fn spare(since: Duration, events: &[egui::Event], cost: Duration) -> Option<Duration> {
+    let idle = events.iter().all(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_) | egui::Event::PointerGone));
+    PACE.checked_sub(since).filter(|left| idle && cost < HEAVY && !left.is_zero())
+}
+
+#[cfg(windows)]
+pub fn wait_for_input(time: Duration) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateWaitableTimerExW(attributes: isize, name: *const u16, flags: u32, access: u32) -> isize;
+        fn SetWaitableTimer(timer: isize, due: *const i64, period: i32, done: isize, arg: isize, resume: i32) -> i32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MsgWaitForMultipleObjectsEx(count: u32, handles: *const isize, ms: u32, wake: u32, flags: u32) -> u32;
+    }
+    const HIGH_RESOLUTION: u32 = 2;
+    const TIMER_ALL_ACCESS: u32 = 0x1F0003;
+    const KEY_BUTTON_TOUCH_POINTER: u32 = 0x1 | 0x4 | 0x800 | 0x1000;
+    const INPUT_AVAILABLE: u32 = 4;
+    static TIMER: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    unsafe {
+        let timer = *TIMER.get_or_init(|| CreateWaitableTimerExW(0, std::ptr::null(), HIGH_RESOLUTION, TIMER_ALL_ACCESS));
+        let due = -((time.as_nanos() / 100) as i64);
+        if timer != 0 && SetWaitableTimer(timer, &due, 0, 0, 0, 0) != 0 {
+            MsgWaitForMultipleObjectsEx(1, &timer, 50, KEY_BUTTON_TOUCH_POINTER, INPUT_AVAILABLE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn wait_for_input(_time: Duration) {}
 
 #[cfg(windows)]
 pub fn conceal(on: bool) {
@@ -321,5 +358,29 @@ impl Halo {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_animation_and_hover_frames_wait() {
+        let ms = Duration::from_millis;
+        let hover = egui::Event::PointerMoved(egui::pos2(1.0, 2.0));
+        assert_eq!(spare(ms(2), &[], ms(1)), Some(PACE - ms(2)));
+        assert_eq!(spare(ms(2), &[hover.clone(), egui::Event::PointerGone], ms(1)), Some(PACE - ms(2)));
+        assert_eq!(spare(ms(2), &[hover, egui::Event::Text("a".into())], ms(1)), None);
+        assert_eq!(spare(ms(20), &[], ms(1)), None);
+        assert_eq!(spare(ms(2), &[], ms(8)), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wait_ends_on_time() {
+        let start = std::time::Instant::now();
+        wait_for_input(Duration::from_millis(8));
+        assert!(start.elapsed() >= Duration::from_millis(7) && start.elapsed() < Duration::from_millis(500));
     }
 }
