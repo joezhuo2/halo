@@ -882,7 +882,9 @@ pub mod tests {
         std::thread::sleep(Duration::from_secs(3));
         let mut text = vec![];
         let last = format!("{:06} {}", lines - 1, "x".repeat(60)).into_bytes();
-        while !text.windows(last.len()).rev().take(1 << 17).any(|w| w == last) {
+        let mut from = 0;
+        while !text[from..].windows(last.len()).any(|w| w == last) {
+            from = text.len().saturating_sub(last.len());
             let (kind, body) = read_frame(&mut stream).expect("the host goes on sending");
             assert_eq!(kind, OUTPUT);
             text.extend(body);
