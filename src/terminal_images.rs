@@ -300,6 +300,7 @@ pub fn decode(found: Found, cell: (f32, f32), screen: (usize, usize)) -> Option<
     if w > whole_w && whole_w > 0.0 {
         (w, h) = (whole_w, h * whole_w / w);
     }
+    h = h.min(MAX_SIDE as f32);
     (w >= 1.0 && h >= 1.0).then_some((image, (w, h)))
 }
 
@@ -347,5 +348,9 @@ mod tests {
         assert!(decode(Found::Iterm(format!("inline=0:{encoded}").into_bytes()), (8.0, 16.0), (80, 24)).is_none());
         let (_, size) = decode(Found::Iterm(format!("width=200%;inline=1:{encoded}").into_bytes()), (8.0, 16.0), (10, 24)).unwrap();
         assert_eq!(size, (80.0, 40.0));
+        let sized = |args: &str| decode(Found::Iterm(format!("inline=1;preserveAspectRatio=0;{args}:{encoded}").into_bytes()), (8.0, 16.0), (80, 24)).map(|d| d.1);
+        assert_eq!(sized("width=1;height=9999999999999"), Some((8.0, MAX_SIDE as f32)));
+        assert_eq!(sized("width=1;height=inf"), Some((8.0, MAX_SIDE as f32)));
+        assert_eq!((sized("width=NaN;height=1"), sized("width=1;height=-5")), (None, None));
     }
 }
