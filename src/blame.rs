@@ -81,7 +81,7 @@ pub fn web_url(remote: &str, hash: &str) -> Option<(&'static str, String)> {
 
 type Detail = (String, Option<(&'static str, String)>);
 
-fn filename(raw: &str) -> String {
+pub(crate) fn filename(raw: &str) -> String {
     let Some(quoted) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return raw.into() };
     let mut bytes = vec![];
     let mut chars = quoted.bytes();
