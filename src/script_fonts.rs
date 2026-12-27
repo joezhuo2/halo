@@ -9,6 +9,8 @@ struct Loaded {
     failed: HashSet<u32>,
 }
 
+const BASELINE: f32 = 0.35;
+
 static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
 
 #[derive(Default)]
@@ -95,7 +97,13 @@ fn covers(data: &FontData, c: char) -> bool {
 fn load(path: &str, index: u32, c: char) -> Option<(String, Arc<FontData>)> {
     let mut data = FontData::from_owned(std::fs::read(path).ok()?);
     data.index = index;
-    covers(&data, c).then(|| (format!("{path}#{index}"), Arc::new(data)))
+    let covered = covers(&data, c);
+    let shift = skrifa::FontRef::from_index(&data.font, index).ok().map(|font| {
+        let m = font.metrics(skrifa::instance::Size::new(1.0), skrifa::instance::LocationRef::default());
+        BASELINE - (m.ascent - (m.ascent - m.descent + m.leading) / 2.0)
+    });
+    data.tweak.y_offset_factor = shift?;
+    covered.then(|| (format!("{path}#{index}"), Arc::new(data)))
 }
 
 pub fn add_to(fonts: &mut FontDefinitions) {
