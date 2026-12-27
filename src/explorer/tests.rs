@@ -691,7 +691,7 @@ fn the_first_listing_never_reads_on_the_calling_thread_and_keeps_what_was_restor
     let mut explorer = in_background(&dir);
     explorer.nest = true;
     explorer.patterns = [("*.ts".to_owned(), "${capture}.js".to_owned())].into();
-    let state = TreeState { expanded: vec![dir.join("src"), deep.clone()], flipped: vec![deep.join("a.ts")], cursor: Some(deep.join("a.ts")), ..TreeState::default() };
+    let state = TreeState { expanded: vec![dir.join("src"), deep.clone()], flipped: vec![deep.join("a.ts")], cursor: Some(deep.join("a.ts")), collapsed: false, open_editors: true };
     explorer.restore_tree(&state, None);
     explorer.build();
     assert!(explorer.children.is_empty() && explorer.rows.is_empty());
