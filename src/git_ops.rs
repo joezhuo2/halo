@@ -48,6 +48,10 @@ fn parse_stashes(text: &str) -> Vec<Stash> {
     }).collect()
 }
 
+fn plain_worktrees(top: &Path) -> Result<String, String> {
+    super::read(top, &["worktree", "list", "--porcelain"]).map(|text| text.replace("\r\n", "\n").replace('\n', "\0"))
+}
+
 fn parse_worktrees(top: &Path, text: &str) -> Vec<Worktree> {
     text.split("\0\0").filter_map(|record| {
         let mut lines = record.split('\0');
@@ -114,7 +118,7 @@ pub fn load(top: &Path) -> Result<Details, String> {
         stashes: parse_stashes(&stashes?),
         tags: tags?.lines().map(str::to_owned).collect(),
         remotes: parse_remotes(&remotes?),
-        worktrees: parse_worktrees(top, &worktrees?),
+        worktrees: parse_worktrees(top, &worktrees.or_else(|_| plain_worktrees(top))?),
     })
 }
 
@@ -289,5 +293,15 @@ mod tests {
         let remotes = load(&dir).unwrap().remotes;
         assert_eq!(remotes.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["origin"]);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn lists_worktrees_with_a_git_that_has_no_z_option() {
+        let dir = std::env::temp_dir().join(format!("halo-plain-worktrees-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        exec(&dir, &["init", "-q", "-b", "trunk"]).unwrap();
+        let trees = parse_worktrees(&dir, &plain_worktrees(&dir).unwrap());
+        assert_eq!(trees.iter().map(|w| w.branch.as_str()).collect::<Vec<_>>(), ["trunk"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
