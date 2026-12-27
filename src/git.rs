@@ -244,12 +244,32 @@ pub fn exec_env(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Result<Strin
     command_within("git", dir, args, None, env)
 }
 
+fn first_with(path: &std::ffi::OsStr, program: &str) -> Option<PathBuf> {
+    std::env::split_paths(path).find(|dir| dir.join(program).is_file())
+}
+
+fn installed() -> std::io::Result<()> {
+    static FOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !cfg!(target_os = "macos") || FOUND.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    let stub = first_with(&std::env::var_os("PATH").unwrap_or_default(), "git").is_some_and(|dir| dir == Path::new("/usr/bin"));
+    if stub && !std::process::Command::new("/usr/bin/xcode-select").arg("-p").output().is_ok_and(|o| o.status.success()) {
+        return Err(std::io::Error::other("Git is not installed. Run xcode-select --install in a terminal, then try again"));
+    }
+    FOUND.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
 fn output(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> (String, std::io::Result<Option<std::process::Output>>) {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let (wrapped, wrapped_args) = crate::wsl::wrap(Some(dir), program, &args);
     let shown = format!("{wrapped} {}", wrapped_args.join(" ").replace('\n', " "));
     if crate::trust::locked(dir) {
         return (shown, Err(std::io::Error::other("this folder is not trusted")));
+    }
+    if let (Err(error), "git") = (installed(), program) {
+        return (shown, Err(error));
     }
     #[cfg(windows)]
     if let Some(output) = env.is_empty().then(|| crate::wsl::pool::run(dir, program, &args, limit)).flatten() {
@@ -1949,6 +1969,18 @@ mod tests {
         assert!(g.commit("merge"));
         g.wait(|g| !g.busy() && !g.loading() && g.changes(true).is_empty());
         assert_eq!(git(&["show", "HEAD:a.txt"]).unwrap(), "both\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_the_folder_that_a_program_runs_from() {
+        let dir = std::env::temp_dir().join(format!("halo-path-{}", std::process::id()));
+        let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+        [&a, &b, &c].map(|d| std::fs::create_dir_all(d).unwrap());
+        [&b, &c].map(|d| std::fs::write(d.join("git"), "").unwrap());
+        let path = std::env::join_paths([&a, &b, &c]).unwrap();
+        assert_eq!(first_with(&path, "git"), Some(b));
+        assert_eq!(first_with(&path, "none"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
