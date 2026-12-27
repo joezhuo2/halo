@@ -23,6 +23,11 @@ All notable changes to Halo are documented here. The format follows
   same share.
 - Local history keeps no copies of `.env` files and other secrets.
 
+### Added
+
+- Chinese, Japanese, Korean and other input methods work in the editor and the
+  terminal, with the text you are composing shown at the caret.
+
 ### Changed
 
 - Changing a setting keeps the comments and layout of `settings.json`,
@@ -87,6 +92,10 @@ Closing or freezing:
   running out of memory.
 - Folder links that lead back to their parent no longer make file lists
   endless.
+- A notebook cell or terminal picture can no longer fill the memory: a cell
+  keeps the first 10,000 lines it prints.
+- Pointing at a network path printed in the terminal no longer holds up the
+  window.
 - When Halo cannot open its window, it says why.
 
 Editing:
@@ -104,6 +113,20 @@ Editing:
 - A format reply that arrives after a save no longer marks the file as
   unsaved again.
 - A diff from the AI chat applies to a file that is not open yet.
+
+Terminal, tasks and tests:
+
+- Characters typed with AltGr or Option, such as `@` and `{`, arrive once, and
+  Alt with a letter no longer also types the letter.
+- Windows PowerShell no longer starts with a red error on computers that do
+  not allow scripts, and command marks work there.
+- Debugging a Python file in a folder with spaces in its path works.
+- Python tests use the interpreter you chose. On macOS and Linux, cancelling a
+  test run also stops the programs it started.
+- Tasks of a WSL folder run inside WSL, and its terminals open in folders with
+  spaces in their path.
+- The Ports list works on macOS and on a Windows that is not in English.
+- Tabs in terminal output keep their columns.
 
 Git, remote and the rest:
 
@@ -124,6 +147,8 @@ Git, remote and the rest:
   before the password no longer leaves the table list loading.
 - Save All with several remote files asks about each one.
 - Requests with `[ ]` or `{ }` in the address are sent as written.
+- Changing a key keeps a copy of a `keybindings.json` that has comments, as
+  `keybindings.json.bak`.
 - One setting with a value out of range no longer resets all the others.
 - Updates run from one window at a time, say so once when Halo cannot write
   to its own folder, and new windows start the updated version.
