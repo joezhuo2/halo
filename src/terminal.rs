@@ -984,7 +984,7 @@ impl Terminal {
         drop(term);
         if self.links.0 != from || self.links.1 != text {
             let (cwd, home) = (self.cwd(), dirs::home_dir());
-            let links = crate::terminal_links::find(&text, cwd.as_deref(), home.as_deref(), Path::is_file);
+            let links = crate::terminal_links::find(&text, cwd.as_deref(), home.as_deref(), |p| !crate::wsl::network(p) && p.is_file());
             self.links = (from, text, cells, links);
         }
         let index = self.links.2.iter().position(|&(r, c)| from + r as i32 == at && c == point.column.0)?;

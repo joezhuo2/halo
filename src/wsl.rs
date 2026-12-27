@@ -15,7 +15,9 @@ pub fn parse(path: &Path) -> Option<(String, String)> {
 
 pub fn network(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('/', r"\");
-    cfg!(windows) && text.starts_with(r"\\") && !text.starts_with(r"\\?\") && parse(Path::new(&text)).is_none()
+    let device = text.strip_prefix(r"\\?\").or_else(|| text.strip_prefix(r"\\.\"));
+    let remote = device.map_or(text.starts_with(r"\\"), |rest| rest.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\")));
+    cfg!(windows) && remote && parse(Path::new(&text)).is_none()
 }
 
 pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -337,6 +339,17 @@ mod tests {
         write_file(&file, b"new").unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_path_printed_in_a_terminal_never_reaches_another_computer() {
+        for path in [r"\\10.0.0.1\share\a.txt", "//10.0.0.1/share/a.txt", r"\\?\UNC\10.0.0.1\share\a.txt", r"\\.\UNC\10.0.0.1\share\a.txt"] {
+            assert!(network(Path::new(path)), "{path}");
+        }
+        for path in [r"C:\a.txt", r"\\?\C:\a.txt", r"\\wsl.localhost\Ubuntu\home\a.txt", "a.txt"] {
+            assert!(!network(Path::new(path)), "{path}");
+        }
     }
 
     #[test]
