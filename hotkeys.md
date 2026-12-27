@@ -10,6 +10,11 @@ described with it in [features.md](features.md).
 
 The defaults follow VS Code:
 
+> [!NOTE]
+> On macOS, Option with a letter types a character, so the default keys that
+> use `Alt` and a letter without `Ctrl` are off
+> there. You can still bind them yourself.
+
 | Key | Action |
 | --- | --- |
 | `Ctrl+P` | Go to file |

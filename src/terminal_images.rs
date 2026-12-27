@@ -2,6 +2,8 @@ use eframe::egui::{Color32, ColorImage, TextureHandle};
 
 const MAX_BODY: usize = 48 << 20;
 const MAX_SIDE: usize = 8192;
+const MAX_AREA: usize = 1 << 25;
+pub const KEPT: usize = 1 << 26;
 
 #[derive(Debug, PartialEq)]
 pub enum Found {
@@ -120,6 +122,23 @@ pub struct Picture {
     pub texture: Option<TextureHandle>,
 }
 
+impl Picture {
+    fn area(&self) -> usize {
+        let size = self.image.as_ref().map(|i| i.size).or(self.texture.as_ref().map(|t| t.size()));
+        size.map_or(0, |[w, h]| w * h)
+    }
+}
+
+pub fn trim(pictures: &mut Vec<Picture>, limit: usize) {
+    let mut total = 0;
+    let kept = pictures.iter().rev().take(64).take_while(|p| {
+        total += p.area();
+        total <= limit
+    });
+    let kept = kept.count().max(1);
+    pictures.drain(..pictures.len().saturating_sub(kept));
+}
+
 fn numbers(data: &[u8], i: &mut usize) -> Vec<usize> {
     let mut out = vec![0usize];
     while let Some(&b) = data.get(*i) {
@@ -200,7 +219,7 @@ pub fn sixel(data: &[u8]) -> Option<ColorImage> {
         }
         let bits = bits - 0x3f;
         let end = (x + count).min(MAX_SIDE);
-        if bits != 0 && y + 6 <= MAX_SIDE {
+        if bits != 0 && y + 6 <= MAX_SIDE && (y + 6) * end <= MAX_AREA {
             for k in (0..6).filter(|k| bits & (1 << k) != 0) {
                 if rows.len() <= y + k {
                     rows.resize(y + k + 1, vec![]);
@@ -215,7 +234,7 @@ pub fn sixel(data: &[u8]) -> Option<ColorImage> {
         x = end;
     }
     let width = width.max(rows.iter().map(Vec::len).max().unwrap_or(0));
-    let height = height.max(rows.len());
+    let height = height.max(rows.len()).min(MAX_AREA / width.max(1));
     if width == 0 || height == 0 {
         return None;
     }
@@ -252,7 +271,7 @@ fn decode_file(bytes: &[u8]) -> Option<ColorImage> {
     let mut limits = image::Limits::default();
     (limits.max_image_width, limits.max_image_height) = (Some(MAX_SIDE as u32), Some(MAX_SIDE as u32));
     reader.limits(limits);
-    let rgba = reader.decode().ok()?.to_rgba8();
+    let rgba = reader.decode().ok().filter(|i| i.width() as usize * i.height() as usize <= MAX_AREA)?.to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
@@ -300,6 +319,7 @@ pub fn decode(found: Found, cell: (f32, f32), screen: (usize, usize)) -> Option<
     if w > whole_w && whole_w > 0.0 {
         (w, h) = (whole_w, h * whole_w / w);
     }
+    h = h.min(MAX_SIDE as f32);
     (w >= 1.0 && h >= 1.0).then_some((image, (w, h)))
 }
 
@@ -325,6 +345,21 @@ mod tests {
     }
 
     #[test]
+    fn a_few_bytes_cannot_take_all_memory() {
+        let image = sixel(b"\"1;1;8192;8192~").unwrap();
+        assert!(image.size[0] * image.size[1] <= MAX_AREA);
+        let picture = |side: usize| Picture { line: side as i64, column: 0, size: (1.0, 1.0), image: Some(ColorImage::filled([side, side], Color32::RED)), texture: None };
+        let trimmed = |sides: &[usize], limit| {
+            let mut pictures = sides.iter().map(|s| picture(*s)).collect();
+            trim(&mut pictures, limit);
+            pictures.iter().map(|p| p.line).collect::<Vec<_>>()
+        };
+        assert_eq!(trimmed(&[9, 3, 4], 25), [3, 4]);
+        assert_eq!(trimmed(&[1, 9], 25), [9]);
+        assert_eq!(trimmed(&[1; 70], 100).len(), 64);
+    }
+
+    #[test]
     fn decodes_sixel_and_iterm_images() {
         let image = sixel(b"\"1;1;3;7#1;2;100;0;0#2;1;120;50;100!2~$#2-@").unwrap();
         assert_eq!(image.size, [3, 7]);
@@ -347,5 +382,9 @@ mod tests {
         assert!(decode(Found::Iterm(format!("inline=0:{encoded}").into_bytes()), (8.0, 16.0), (80, 24)).is_none());
         let (_, size) = decode(Found::Iterm(format!("width=200%;inline=1:{encoded}").into_bytes()), (8.0, 16.0), (10, 24)).unwrap();
         assert_eq!(size, (80.0, 40.0));
+        let sized = |args: &str| decode(Found::Iterm(format!("inline=1;preserveAspectRatio=0;{args}:{encoded}").into_bytes()), (8.0, 16.0), (80, 24)).map(|d| d.1);
+        assert_eq!(sized("width=1;height=9999999999999"), Some((8.0, MAX_SIDE as f32)));
+        assert_eq!(sized("width=1;height=inf"), Some((8.0, MAX_SIDE as f32)));
+        assert_eq!((sized("width=NaN;height=1"), sized("width=1;height=-5")), (None, None));
     }
 }

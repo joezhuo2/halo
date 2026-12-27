@@ -938,9 +938,14 @@ fn defaults() -> Vec<Binding> {
         b.cond = crate::when::parse(&b.when).ok().map(Arc::new);
     }
     if cfg!(target_os = "macos") {
-        list.retain(|b| !matches!(b.command, SelectParentNode | SelectFirstChildNode | SelectNextSiblingNode | SelectPrevSiblingNode));
+        list.retain(|b| !types_with_option(&b.shortcut));
     }
     list
+}
+
+fn types_with_option(shortcut: &KeyboardShortcut) -> bool {
+    let (m, name) = (shortcut.modifiers, shortcut.logical_key.name());
+    m.alt && !m.command && !m.ctrl && name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic()
 }
 
 static PASTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -948,7 +953,15 @@ static PASTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 pub fn consume(i: &mut egui::InputState, shortcut: &KeyboardShortcut) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     if shortcut.logical_key != Key::V || !shortcut.modifiers.command {
-        return i.consume_shortcut(shortcut);
+        let typed = i.events.windows(2).position(|pair| {
+            matches!(pair, [egui::Event::Key { key, pressed: true, modifiers, .. }, egui::Event::Text(_)]
+                if *key == shortcut.logical_key && modifiers.alt && modifiers.matches_logically(shortcut.modifiers))
+        });
+        let used = i.consume_shortcut(shortcut);
+        if used && let Some(at) = typed.filter(|at| matches!(i.events.get(*at), Some(egui::Event::Text(_)))) {
+            i.events.remove(at);
+        }
+        return used;
     }
     if i.modifiers.matches_exact(shortcut.modifiers) && let Some(at) = i.events.iter().position(|e| matches!(e, egui::Event::Paste(_))) {
         i.events.remove(at);
@@ -1131,8 +1144,10 @@ pub fn entries() -> Result<Vec<Entry>, String> {
 
 pub fn write_entries(entries: &[Entry]) {
     if let Ok(text) = serde_json::to_string_pretty(entries) {
-        let _ = std::fs::create_dir_all(crate::settings::dir());
-        if let Err(error) = std::fs::write(path(), text) {
+        let old = std::fs::read_to_string(path()).unwrap_or_default();
+        let commented = !old.trim().is_empty() && serde_json::from_str::<Value>(&old).is_err();
+        let kept = if commented { std::fs::copy(path(), path().with_extension("json.bak")).map(drop) } else { Ok(()) };
+        if let Err(error) = kept.and_then(|_| crate::settings::store(&path(), &text)) {
             crate::ui::notify(format!("keybindings.json could not be written: {error}"));
         }
     }
@@ -1860,6 +1875,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_alt_shortcut_takes_its_letter_and_altgr_is_only_text() {
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let text = |t: &str| egui::Event::Text(t.into());
+        let shortcut = KeyboardShortcut::new(Modifiers::ALT, Key::L);
+        let left = |events: Vec<egui::Event>| {
+            let mut out = (false, vec![]);
+            let input = egui::RawInput { events, ..Default::default() };
+            egui::Context::default().run_ui(input, |ui| out = ui.input_mut(|i| (consume(i, &shortcut), i.events.clone()))).textures_delta.clear();
+            out
+        };
+        assert_eq!(left(vec![key(Key::A, Modifiers::NONE), text("a"), key(Key::L, Modifiers::ALT), text("l")]), (true, vec![key(Key::A, Modifiers::NONE), text("a")]));
+        let german = vec![key(Key::L, Modifiers::NONE), text("@")];
+        assert_eq!(left(german.clone()), (false, german));
+        assert_eq!(left(vec![key(Key::L, Modifiers::ALT), key(Key::L, Modifiers::ALT), text("l")]), (true, vec![text("l")]));
+    }
+
+    #[test]
     fn commands_are_grouped_in_category_order() {
         let mut groups: Vec<_> = all().iter().map(Command::category).collect();
         groups.dedup();
@@ -1937,6 +1969,25 @@ mod tests {
         assert_eq!(pick("ctrl+b", md(false)), Some(Command::ToggleSidebar));
         assert_eq!(pick("ctrl+i", md(false)), Some(Command::InlineChat));
         assert_eq!(pick("ctrl+b", serde_json::json!({"editorTextFocus": true, "editorLangId": "rust", "config.halo.markdown.formatKeys": true})), Some(Command::ToggleSidebar));
+    }
+
+    #[test]
+    fn option_with_a_letter_types_on_macos_unless_the_user_binds_it() {
+        let gone: Vec<String> = defaults().iter().filter(|b| types_with_option(&b.shortcut)).map(|b| key_text(&b.shortcut)).collect();
+        if cfg!(target_os = "macos") {
+            assert!(gone.is_empty());
+        } else {
+            for key in ["alt+l", "alt+z", "alt+s", "alt+q", "alt+o", "shift+alt+f"] {
+                assert!(gone.iter().any(|g| g == key), "{key}");
+            }
+        }
+        let typing = |b: &Binding| b.shortcut.modifiers.alt && !b.shortcut.modifiers.command && b.chord.is_none();
+        assert!(defaults().iter().any(|b| typing(b) && b.command == Command::MoveLineUp));
+        let kept: Vec<Binding> = defaults().into_iter().filter(|b| !types_with_option(&b.shortcut)).collect();
+        assert!(kept.iter().any(|b| b.command == Command::ToggleBookmark));
+        assert!(!kept.iter().any(|b| b.command == Command::ToggleWordWrap));
+        let user = Entry { key: "alt+z".into(), command: Command::ToggleWordWrap.id(), ..Entry::default() };
+        assert!(build(kept, &[user]).0.iter().any(|b| b.command == Command::ToggleWordWrap));
     }
 
     #[test]

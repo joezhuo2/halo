@@ -284,16 +284,18 @@ impl Pattern {
         fancy_regex::Regex::new(&format!("{flags}{source}")).map(|re| Self { re, regex }).map_err(|e| e.to_string())
     }
 
-    pub fn find(&self, hay: &str) -> Vec<(usize, usize)> {
-        let found = self.re.find_iter(hay).map_while(Result::ok).filter(|m| m.end() > m.start());
-        found.map(|m| (m.start(), m.end())).take(20_000).collect()
+    fn matches(&self, hay: &str) -> impl Iterator<Item = (usize, usize)> {
+        self.re.find_iter(hay).map_while(Result::ok).filter(|m| m.end() > m.start()).map(|m| (m.start(), m.end()))
     }
 
-    pub fn replacement(&self, found: &str, with: &str, preserve: bool) -> String {
-        let mut text = with.to_owned();
-        // shortcut: groups come from matching the found text alone, upgrade to whole-buffer captures if look-around replaces go wrong
+    pub fn find(&self, hay: &str) -> Vec<(usize, usize)> {
+        self.matches(hay).take(20_000).collect()
+    }
+
+    fn replacement(&self, hay: &str, (from, to): (usize, usize), with: &str, preserve: bool) -> String {
+        let (found, mut text) = (&hay[from..to], with.to_owned());
         if self.regex
-            && let Ok(Some(groups)) = self.re.captures(found)
+            && let Ok(Some(groups)) = self.re.captures_from_pos(hay, from)
         {
             text.clear();
             groups.expand(with, &mut text);
@@ -310,6 +312,22 @@ impl Pattern {
             _ => text,
         }
     }
+}
+
+fn braced(with: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(with.len()), with);
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let digits = tail[1..].bytes().take_while(u8::is_ascii_digit).count();
+        let used = if tail.starts_with("$$") { 2 } else { 1 + digits };
+        match digits {
+            0 => out.push_str(&tail[..used]),
+            _ => out.push_str(&format!("${{{}}}", &tail[1..used])),
+        }
+        rest = &tail[used..];
+    }
+    out + rest
 }
 
 const PAIRS: [(char, char); 6] = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\''), ('`', '`')];
@@ -541,8 +559,9 @@ impl Document {
         if !force && looks_binary(bytes, &text, lossy, encoding) {
             return None;
         }
-        let crlf = text.contains("\r\n");
-        if crlf {
+        let pairs = text.matches("\r\n").count();
+        let crlf = pairs * 2 > text.matches('\n').count();
+        if pairs > 0 {
             text = text.replace("\r\n", "\n");
         }
         let mut doc = Self::from_text(&text, name);
@@ -646,16 +665,23 @@ impl Document {
     }
 
     pub fn detect_indent(&self) -> Option<(bool, usize)> {
-        let (mut tabs, mut widths) = (0, [0usize; 9]);
+        let (mut tabs, mut spaced, mut last, mut steps) = (0, 0, 0, [0usize; 9]);
         for line in self.rope.lines().take(2000) {
-            match line.get_char(0) {
-                Some('\t') => tabs += 1,
-                Some(' ') => widths[line.chars().take(8).take_while(|c| *c == ' ').count()] += 1,
-                _ => {}
+            let lead = line.chars().take_while(|c| *c == ' ').count();
+            match line.get_char(lead) {
+                None | Some('\n' | '\r') => continue,
+                Some('\t') => {
+                    tabs += usize::from(lead == 0);
+                    continue;
+                }
+                _ => spaced += usize::from(lead > 1),
             }
+            if let Some(count) = steps.get_mut(lead.abs_diff(last)) {
+                *count += 1;
+            }
+            last = lead;
         }
-        let spaced: usize = widths[2..].iter().sum();
-        match (2..9).find(|width| widths[*width] > 0) {
+        match (2..9).max_by_key(|width| steps[*width]).filter(|width| steps[*width] > 0) {
             _ if tabs > spaced => Some((false, 0)),
             Some(width) => Some((true, width)),
             None => None,
@@ -701,9 +727,14 @@ impl Document {
     }
 
     pub fn apply(&mut self, sels: &mut Vec<Sel>, mut edits: EditList, kind: Kind, after: After) -> bool {
-        edits.retain(|(s, e, t)| s != e || !t.is_empty());
+        let still: Vec<usize> = edits.extract_if(.., |(s, e, t)| s == e && t.is_empty()).map(|e| e.0).collect();
         if edits.is_empty() || self.read_only {
             return false;
+        }
+        for (start, end, _) in &mut edits {
+            if start > end {
+                std::mem::swap(start, end);
+            }
         }
         edits.sort_by_key(|e| (e.0, e.1));
         let mut merged: EditList = Vec::with_capacity(edits.len());
@@ -748,7 +779,7 @@ impl Document {
             changes.push(Change { pos: at, removed, inserted: text.clone() });
         }
         *sels = match after {
-            After::Carets => ends.into_iter().map(Sel::caret).collect(),
+            After::Carets => ends.into_iter().chain(still.iter().map(|at| map_pos(&merged, *at))).map(Sel::caret).collect(),
             After::Map => before.iter().map(|s| Sel::new(map_pos(&merged, s.anchor), map_pos(&merged, s.head))).collect(),
         };
         merge_sels(sels);
@@ -1227,10 +1258,12 @@ impl Document {
     pub fn join_lines(&mut self, sels: &mut Vec<Sel>) -> bool {
         let mut edits: EditList = vec![];
         for (a, b) in self.blocks(sels) {
+            let mut empty = true;
             for line in (a..b.max(a + 1)).filter(|line| line + 1 < self.lines()) {
                 let from = self.line_start(line) + self.line_text(line).trim_end().chars().count();
                 let to = self.line_start(line + 1) + self.indent_of(line + 1);
-                let bare = from == self.line_start(line) || to == self.line_end(line + 1);
+                empty &= from == self.line_start(line);
+                let bare = empty || to == self.line_end(line + 1);
                 edits.push((from, to, if bare { String::new() } else { " ".to_owned() }));
             }
         }
@@ -1794,6 +1827,47 @@ impl Document {
         out
     }
 
+    pub fn replacements(&self, pattern: &Pattern, with: &str, preserve: bool, within: Option<(usize, usize)>) -> EditList {
+        let hay = self.rope.to_string();
+        let with = if pattern.regex { braced(with) } else { with.to_owned() };
+        let mut out = vec![];
+        let (mut byte, mut chars) = (0, 0);
+        for (from, to) in pattern.matches(&hay) {
+            chars += hay[byte..from].chars().count();
+            byte = from;
+            let end = chars + hay[from..to].chars().count();
+            if within.is_some_and(|w| end > w.1) {
+                break;
+            }
+            if within.is_none_or(|w| chars >= w.0) {
+                out.push((chars, end, pattern.replacement(&hay, (from, to), &with, preserve)));
+            }
+        }
+        out
+    }
+
+    pub fn replace(&mut self, sels: &mut Vec<Sel>, edits: EditList) -> bool {
+        let (Some(first), Some(last)) = (edits.first(), edits.last()) else { return false };
+        if edits.len() <= 1000 {
+            return self.apply(sels, edits, Kind::Other, After::Map);
+        }
+        let (from, to) = (first.0, last.1);
+        let (mut text, mut at) = (String::new(), from);
+        for (start, end, with) in &edits {
+            text.extend(self.rope.slice(at..*start).chunks());
+            text.push_str(with);
+            at = *end;
+        }
+        let mut moved: Vec<Sel> = sels.iter().map(|s| Sel::new(map_pos(&edits, s.anchor), map_pos(&edits, s.head))).collect();
+        let changed = self.apply(sels, vec![(from, to, text)], Kind::Other, After::Map);
+        if changed {
+            merge_sels(&mut moved);
+            *sels = moved;
+            self.fix_after(sels);
+        }
+        changed
+    }
+
     pub fn select_next_occurrence(&self, sels: &mut Vec<Sel>, skip: bool) -> Option<usize> {
         if sels.iter().any(Sel::is_empty) {
             for s in sels.iter_mut().filter(|s| s.is_empty()) {
@@ -1835,10 +1909,9 @@ impl Document {
         if sels.iter().all(|s| s.virt == 0) {
             return false;
         }
-        let mut targets = vec![];
         let mut edits: EditList = vec![];
         for s in sels.iter().filter(|s| s.virt > 0 && s.is_empty()) {
-            let (line, column) = (self.line_of(s.head), s.head - self.line_start(self.line_of(s.head)));
+            let column = s.head - self.line_start(self.line_of(s.head));
             let goal = column + s.virt;
             let mut pad = String::new();
             let mut at = column;
@@ -1847,18 +1920,10 @@ impl Document {
                 at = (at / size + 1) * size;
             }
             pad.push_str(&" ".repeat(goal - at));
-            targets.push((line, column + pad.chars().count()));
             edits.push((s.head, s.head, pad));
         }
         sels.iter_mut().for_each(|s| s.virt = 0);
-        if !self.apply(sels, edits, Kind::Type, After::Map) {
-            return false;
-        }
-        for (s, (line, column)) in sels.iter_mut().zip(targets) {
-            *s = Sel::caret(self.line_start(line) + column);
-        }
-        self.fix_after(sels);
-        true
+        self.apply(sels, edits, Kind::Type, After::Map)
     }
 
     pub fn column_select(&self, sels: &mut Vec<Sel>, held: &mut Option<[usize; 4]>, motion: Motion) {
@@ -2028,6 +2093,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_reversed_edit_replaces_the_same_text() {
+        let mut buf = Document::from_text("one two", String::new());
+        assert!(buf.apply(&mut vec![Sel::caret(0)], vec![(3, 0, "1".into()), (7, 4, "2".into())], Kind::Other, After::Map));
+        assert_eq!(buf.rope.to_string(), "1 2");
+    }
+
+    #[test]
     fn what_an_edit_leaves_known_matches_a_full_scan() {
         let mut seed = 9u64;
         let mut next = |limit: usize| {
@@ -2154,6 +2226,11 @@ ab	   x
         assert_eq!(d.rope.to_string(), "abcdef
 ab
 ");
+        let mut both = d.box_sels((5, 0), (9, 3));
+        assert!(d.fill_virtual(&mut both, None));
+        d.insert_text(&mut both, "x");
+        assert_eq!(d.rope.to_string(), "abcdexf\r\nab   x\r\n".replace('\r', ""));
+        d.undo(&mut both);
         let col = d.box_sels((3, 0), (9, 3));
         assert_eq!(col.iter().map(|s| (s.anchor, s.head, s.virt)).collect::<Vec<_>>(), [(3, 5, 0), (9, 9, 3)]);
         d.virtual_space = false;
@@ -2308,10 +2385,16 @@ ab
         assert_eq!(find("o.o", true, false, false, None), vec![]);
         assert!(Pattern::new("(", true, false, true).is_err());
         let swap = Pattern::new(r"(\w+)=(\w+)", true, false, true).unwrap();
-        assert_eq!(swap.replacement("a=b", "$2=$1", false), "b=a");
+        let replaced = |pattern: &Pattern, text: &str, with: &str, preserve| doc(text).replacements(pattern, with, preserve, None).remove(0).2;
+        assert_eq!(replaced(&swap, "a=b", "$2=$1", false), "b=a");
+        assert_eq!(replaced(&swap, "a=b", "$2Id $1_x ${1}é $$1", false), "bId a_x aé $1");
+        let around = Pattern::new(r"(?<=é)(foo)(?=bar)", true, false, true).unwrap();
+        let d = doc("éfoobar foo éfoobar");
+        assert_eq!(d.replacements(&around, "${1}X", false, None), [(1, 4, "fooX".to_owned()), (13, 16, "fooX".to_owned())]);
+        assert_eq!(d.replacements(&around, "$1X", false, Some((13, 16))), [(13, 16, "fooX".to_owned())]);
         let plain = Pattern::new("foo", false, false, false).unwrap();
-        assert_eq!(["foo", "Foo", "FOO"].map(|found| plain.replacement(found, "bar", true)), ["bar", "Bar", "BAR"]);
-        assert_eq!(plain.replacement("Foo", "$1", false), "$1");
+        assert_eq!(["foo", "Foo", "FOO"].map(|found| replaced(&plain, found, "bar", true)), ["bar", "Bar", "BAR"]);
+        assert_eq!(replaced(&plain, "Foo", "$1", false), "$1");
         let mut sels = vec![Sel::caret(5)];
         f.select_next_occurrence(&mut sels, false);
         f.select_next_occurrence(&mut sels, false);
@@ -2323,6 +2406,44 @@ ab
         let mut sels = vec![Sel::new(13, 16)];
         f.select_next_occurrence(&mut sels, true);
         assert_eq!(sels.iter().map(|s| (s.start(), s.end())).collect::<Vec<_>>(), [(4, 7)]);
+    }
+
+    #[test]
+    fn replaces_every_match_past_the_highlight_limit_as_one_edit() {
+        let mut d = doc(&"é a\n".repeat(30_000));
+        let pattern = Pattern::new("a", true, false, false).unwrap();
+        assert_eq!(d.find_all(&pattern, None).len(), 20_000);
+        let edits = d.replacements(&pattern, "bcd", false, None);
+        assert_eq!(edits.len(), 30_000);
+        let mut sels = vec![Sel::caret(4 * 25_000 + 1)];
+        assert!(d.replace(&mut sels, edits));
+        assert_eq!(d.rope.to_string(), "é bcd\n".repeat(30_000));
+        assert_eq!((sels.len(), sels[0].head), (1, 6 * 25_000 + 1));
+        assert_eq!(d.nodes[d.cur].t.changes.len(), 1);
+        d.undo(&mut sels);
+        assert_eq!((d.rope.to_string(), sels[0].head), ("é a\n".repeat(30_000), 4 * 25_000 + 1));
+    }
+
+    #[test]
+    fn keeps_carets_whose_edit_changes_nothing() {
+        let mut d = doc("ab\ncd\nef");
+        let mut sels = vec![Sel::caret(0), Sel::caret(4)];
+        d.backspace(&mut sels, false, false);
+        assert_eq!((d.rope.to_string().as_str(), sels.iter().map(|s| s.head).collect::<Vec<_>>()), ("ab\nd\nef", vec![0, 3]));
+        let mut sels = vec![Sel::caret(0), Sel::caret(3), Sel::caret(5)];
+        d.insert_text(&mut sels, "x\n\ny");
+        assert_eq!((d.rope.to_string().as_str(), sels.iter().map(|s| s.head).collect::<Vec<_>>()), ("xab\nd\nyef", vec![1, 4, 7]));
+    }
+
+    #[test]
+    fn joins_words_across_blank_lines_with_one_space() {
+        let joined = |text: &str| {
+            let mut d = doc(text);
+            let mut sels = vec![Sel::new(0, d.len())];
+            d.join_lines(&mut sels);
+            d.rope.to_string()
+        };
+        assert_eq!(["a\n\nb", "a\n  \n\n  b", "\n\nb", "a\n\n"].map(joined), ["a b", "a b", "b", "a\n"]);
     }
 
     #[test]
@@ -2570,6 +2691,9 @@ ab
         assert_eq!(doc("a\n  b\n    c\n").detect_indent(), Some((true, 2)));
         assert_eq!(doc("a\n\tb\n\t\tc\n    d").detect_indent(), Some((false, 0)));
         assert_eq!(doc("a\nb").detect_indent(), None);
+        assert_eq!(doc("a\n    b(\n      c)\n    d\ne\n").detect_indent(), Some((true, 4)));
+        assert_eq!(doc("a\n  b\n    c\n  \ne\n  f\n").detect_indent(), Some((true, 2)));
+        assert_eq!(doc("/*\n * a\n */\n").detect_indent(), None);
         let mut d = doc("a\n\tb\n\t  c\n");
         let mut sels = vec![Sel::caret(3)];
         d.convert_indent(&mut sels, true, 4);
@@ -2627,6 +2751,13 @@ ab
         assert_eq!(d.conflicts(), [[1, 3, 3, 5]]);
         d.resolve(&mut sels, [1, 3, 3, 5], Take::Current);
         assert_eq!(d.rope.to_string(), "a\nours\nb\nx\ny\n");
+    }
+
+    #[test]
+    fn mixed_line_endings_follow_the_majority() {
+        let crlf = |text: &str| Document::from_bytes(Path::new("a.txt"), text.as_bytes(), None, false).map(|d| (d.crlf, d.rope.to_string())).unwrap();
+        assert_eq!(crlf("a\r\nb\nc\n"), (false, "a\nb\nc\n".to_owned()));
+        assert_eq!(crlf("a\r\nb\r\nc\n"), (true, "a\nb\nc\n".to_owned()));
     }
 
     #[test]

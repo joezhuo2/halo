@@ -221,6 +221,20 @@ fn sqlite_file(path: &Path) -> bool {
     std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"SQLite format 3\0"
 }
 
+fn sqlite_path(database: &str, dir: Option<&Path>, from_url: bool) -> Result<String, String> {
+    let dir = dir.unwrap_or(Path::new(""));
+    let rest = database.strip_prefix('/').filter(|_| from_url);
+    let full = match rest {
+        Some(rest) if rest.starts_with('/') => dir.join(rest),
+        Some(rest) if dir.join(rest).is_file() => dir.join(rest),
+        _ => dir.join(database),
+    };
+    match std::fs::symlink_metadata(&full) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!("The SQLite file {} does not exist. Check the path, or create an empty file there to start a new database.", full.display())),
+        _ => Ok(crate::wsl::shell_path(&full)),
+    }
+}
+
 fn locate(starts: &[usize], message: &str) -> Option<(usize, usize)> {
     let line = engine::error_line(message)?;
     let index = starts.iter().rposition(|s| *s <= line)?;
@@ -376,7 +390,10 @@ impl Database {
             return ui::notify("Database tools do not run in Restricted Mode. Trust this folder to connect.");
         }
         let query = matches!(req.ask, Ask::Query { .. });
-        if query && !confirmed && settings.database_confirm_destructive && req.statements.iter().any(|s| sql::destructive(s)) {
+        if query && !confirmed && settings.database_confirm_destructive && req.statements.iter().any(|s| sql::destructive(entry.conn.kind, s)) {
+            if self.dialog.is_some() {
+                return self.queue.push(req);
+            }
             let message = format!("This runs DROP, TRUNCATE, or DELETE or UPDATE without WHERE on {} ({}). Run it?", entry.label, entry.conn.display());
             self.dialog = Some(Dialog::Confirm(message, req));
             return;
@@ -389,6 +406,7 @@ impl Database {
             }
             Source::Saved if conn.kind != Kind::Sqlite => match self.passwords.get(&req.id) {
                 Some(p) => conn.password = (!p.is_empty()).then(|| p.clone()),
+                None if self.dialog.is_some() => return self.queue.push(req),
                 None => {
                     self.dialog = Some(Dialog::Password(req.id.clone(), String::new(), req));
                     return;
@@ -396,24 +414,21 @@ impl Database {
             },
             _ => {}
         }
-        let file = match conn.kind {
-            Kind::Sqlite => {
-                let path = Path::new(&conn.database);
-                let full = if path.is_absolute() { path.to_path_buf() } else { entry.dir.clone().unwrap_or_default().join(path) };
-                crate::wsl::shell_path(&full)
-            }
-            _ => String::new(),
-        };
+        let from_url = matches!(entry.source, Source::Env(..));
         let cancel = Arc::new(AtomicBool::new(false));
         self.running.push((cancel.clone(), query));
         let (tx, ctx) = (self.channel.0.clone(), ctx.clone());
         let (timeout, max_rows, dir) = (Duration::from_secs(settings.database_query_timeout.max(1)), settings.database_max_rows.max(1), entry.dir.clone());
         std::thread::spawn(move || {
             let (input, starts) = engine::script(conn.kind, &req.statements);
-            let queries: Vec<bool> = req.statements.iter().map(|s| sql::is_query(s)).collect();
+            let queries: Vec<bool> = req.statements.iter().map(|s| sql::is_query(conn.kind, s)).collect();
             let start = Instant::now();
-            let spec = engine::Spec { conn: &conn, dir: dir.as_deref(), file, input, timeout };
-            let result = match engine::execute(&spec, &cancel) {
+            let file = match conn.kind {
+                Kind::Sqlite => sqlite_path(&conn.database, dir.as_deref(), from_url),
+                _ => Ok(String::new()),
+            };
+            let run = |file| engine::execute(&engine::Spec { conn: &conn, dir: dir.as_deref(), file, input, timeout, writes: queries.contains(&false) }, &cancel);
+            let result = match file.and_then(run) {
                 Err(e) => Err((e, None)),
                 Ok((out, _, true)) => Ok(engine::outcomes(conn.kind, &out, &queries, max_rows)),
                 Ok((_, err, false)) => Err((if err.trim().is_empty() { "The database tool failed without a message.".into() } else { err.trim().to_owned() }, locate(&starts, &err))),
@@ -631,9 +646,12 @@ impl Database {
                     if ok {
                         self.passwords.insert(id.clone(), std::mem::take(text));
                         result = Some(DialogResult::Run(req.clone()));
-                    } else if self.catalogs.get(id).is_some_and(|c| c.tables.is_none()) {
-                        self.catalogs.remove(id);
-                        self.open.remove(id);
+                    } else {
+                        self.queue.retain(|r| r.id != *id);
+                        if self.catalogs.get(id).is_some_and(|c| c.tables.is_none()) {
+                            self.catalogs.remove(id);
+                            self.open.remove(id);
+                        }
                     }
                 }
             }
@@ -925,10 +943,11 @@ impl Halo {
             self.database.run_after_pick = Some(file);
             return self.cmds.push(Command::Database(Op::SelectConnection));
         };
+        let kind = self.database.entries(&self.settings).into_iter().find(|e| e.id == id).map_or(Kind::default(), |e| e.conn.kind);
         let spans = match (file, start != end) {
-            (true, _) => sql::split(&text),
-            (false, true) => sql::split(&text[start..end]).into_iter().map(|(a, b)| (a + start, b + start)).collect(),
-            (false, false) => sql::at(&text, start).into_iter().collect(),
+            (true, _) => sql::split(kind, &text),
+            (false, true) => sql::split(kind, &text[start..end]).into_iter().map(|(a, b)| (a + start, b + start)).collect(),
+            (false, false) => sql::at(kind, &text, start).into_iter().collect(),
         };
         if spans.is_empty() {
             return ui::notify("There is no SQL statement to run.");
@@ -1033,6 +1052,36 @@ impl Halo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_wait_while_a_question_is_open() {
+        let saved = |name: &str| Saved { name: name.into(), driver: "postgres".into(), ..Default::default() };
+        let settings = Settings { database_connections: vec![saved("a"), saved("b")], ..Default::default() };
+        let ctx = egui::Context::default();
+        let mut db = Database::default();
+        let query = |statement: &str| Request { id: "saved:a".into(), ask: Ask::Query { title: String::new(), path: None, lines: vec![0] }, statements: vec![statement.into()] };
+        db.submit(Request { id: "saved:a".into(), ask: Ask::Tables, statements: vec![] }, false, &settings, &ctx);
+        db.submit(query("select 1"), false, &settings, &ctx);
+        db.submit(query("drop table t"), false, &settings, &ctx);
+        assert!(matches!(&db.dialog, Some(Dialog::Password(_, _, Request { ask: Ask::Tables, .. }))));
+        assert_eq!(db.queue.iter().map(|r| r.statements[0].as_str()).collect::<Vec<_>>(), ["select 1", "drop table t"]);
+        assert!(db.running.is_empty());
+    }
+
+    #[test]
+    fn a_sqlite_url_opens_the_project_file_and_never_a_missing_one() {
+        let dir = std::env::temp_dir().join(format!("halo-db-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app.db"), "").unwrap();
+        let found = Ok(crate::wsl::shell_path(&dir.join("app.db")));
+        assert_eq!(sqlite_path("/app.db", Some(&dir), true), found);
+        assert_eq!(sqlite_path("app.db", Some(&dir), false), found);
+        for (name, from_url) in [("/app.db", false), ("//app.db", true), ("/halo-missing.db", true), ("halo-missing.db", false)] {
+            assert!(sqlite_path(name, Some(&dir), from_url).unwrap_err().contains("does not exist"), "{name}");
+        }
+        assert!(!dir.join("halo-missing.db").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn builds_result_tables_and_statements() {

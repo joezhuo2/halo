@@ -244,15 +244,39 @@ pub fn exec_env(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Result<Strin
     command_within("git", dir, args, None, env)
 }
 
+fn first_with(path: &std::ffi::OsStr, program: &str) -> Option<PathBuf> {
+    std::env::split_paths(path).find(|dir| dir.join(program).is_file())
+}
+
+fn installed() -> std::io::Result<()> {
+    static FOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !cfg!(target_os = "macos") || FOUND.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    let stub = first_with(&std::env::var_os("PATH").unwrap_or_default(), "git").is_some_and(|dir| dir == Path::new("/usr/bin"));
+    if stub && !std::process::Command::new("/usr/bin/xcode-select").arg("-p").output().is_ok_and(|o| o.status.success()) {
+        return Err(std::io::Error::other("Git is not installed. Run xcode-select --install in a terminal, then try again"));
+    }
+    FOUND.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
 fn output(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> (String, std::io::Result<Option<std::process::Output>>) {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let (wrapped, wrapped_args) = crate::wsl::wrap(Some(dir), program, &args);
     let shown = format!("{wrapped} {}", wrapped_args.join(" ").replace('\n', " "));
+    if crate::trust::locked(dir) {
+        return (shown, Err(std::io::Error::other("this folder is not trusted")));
+    }
+    if let (Err(error), "git") = (installed(), program) {
+        return (shown, Err(error));
+    }
     #[cfg(windows)]
     if let Some(output) = env.is_empty().then(|| crate::wsl::pool::run(dir, program, &args, limit)).flatten() {
         return (shown, output);
     }
     let mut command = std::process::Command::new(&wrapped);
+    crate::login_path::apply(&mut command);
     let shared: String = env.iter().map(|(name, _)| format!(":{name}")).collect();
     command.args(wrapped_args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").envs(env.iter().copied()).env("WSLENV", format!("GIT_TERMINAL_PROMPT{shared}"));
     #[cfg(windows)]
@@ -294,6 +318,17 @@ fn command_within(program: &str, dir: &Path, args: &[&str], limit: Option<Durati
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     crate::output::log("Git", &stderr);
     Err(if stderr.is_empty() { stdout.trim().to_owned() } else { stderr })
+}
+
+fn unmarked(top: &Path, files: &[&str]) -> Result<String, String> {
+    for file in files {
+        let bytes = std::fs::read(top.join(file)).unwrap_or_default();
+        let has = |mark: &[u8]| bytes.split(|b| *b == b'\n').any(|line| line.starts_with(mark));
+        if has(b"<<<<<<<") && has(b">>>>>>>") {
+            return Err(format!("{file} still has conflict markers. Resolve them, then stage it."));
+        }
+    }
+    Ok(String::new())
 }
 
 type Watched = Arc<Mutex<Option<(PathBuf, Duration)>>>;
@@ -493,7 +528,7 @@ fn key(path: &Path) -> String {
 fn parse_branch(header: &str) -> Option<String> {
     let rest = header.strip_prefix("## ")?;
     if let Some(name) = rest.strip_prefix("No commits yet on ") {
-        return Some(name.to_owned());
+        return name.split("...").next().map(str::to_owned);
     }
     if rest.starts_with("HEAD (no branch)") {
         return None;
@@ -504,6 +539,9 @@ fn parse_branch(header: &str) -> Option<String> {
 
 fn parse_tracking(header: &str) -> Option<(usize, usize)> {
     let rest = header.split_once("...")?.1;
+    if rest.ends_with(" [gone]") {
+        return None;
+    }
     let count = |key: &str| {
         let digits = rest.split_once(key)?.1.split(|c: char| !c.is_ascii_digit()).next()?;
         digits.parse().ok()
@@ -926,8 +964,7 @@ impl Git {
         let top = self.status.as_ref().map_or_else(std::env::temp_dir, |status| status.top.clone());
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let text = match exec(&top, &args) {
+            let text = match crate::history::diff_text(&top, &args) {
                 Err(error) if error.starts_with("Could not run") => return crate::ui::notify(error),
                 result => result.unwrap_or_else(|error| error),
             };
@@ -1186,7 +1223,12 @@ impl Git {
 
     pub fn stage(&mut self, paths: &[String]) {
         if !self.blocked() {
+            let conflicted = self.changes(false).iter().filter(|c| c.state == FileState::Conflicted && (paths.is_empty() || paths.contains(&c.path)));
+            let check: Vec<String> = std::iter::once("markers".to_owned()).chain(conflicted.map(|c| c.path.clone())).collect();
             self.shift(paths, true);
+            if check.len() > 1 {
+                self.enqueue(&[&check.iter().map(String::as_str).collect::<Vec<_>>()]);
+            }
             self.act_on(&["--literal-pathspecs", "add", "-A", "--"], paths);
         }
     }
@@ -1223,6 +1265,10 @@ impl Git {
         let Some(top) = self.top().map(Path::to_path_buf) else { return };
         let picked: HashSet<&str> = target.iter().map(String::as_str).collect();
         let hit = self.changes(false).iter().filter(|c| picked.is_empty() || picked.contains(c.path.as_str()));
+        if let Some(change) = hit.clone().find(|c| c.state == FileState::Conflicted) {
+            self.error = Some(format!("{} has merge conflicts, so nothing was discarded. Resolve it or abort the merge first.", change.path));
+            return;
+        }
         let (new, tracked): (Vec<&Change>, Vec<&Change>) = hit.partition(|c| c.state == FileState::Added);
         let new: Vec<PathBuf> = new.into_iter().map(|c| top.join(&c.path)).collect();
         let tracked: Vec<String> = tracked.into_iter().map(|c| c.path.clone()).collect();
@@ -1262,6 +1308,10 @@ impl Git {
     }
 
     pub fn commit(&mut self, message: &str) -> bool {
+        if let Some(change) = self.changes(false).iter().find(|c| c.state == FileState::Conflicted) {
+            self.error = Some(format!("{} still has merge conflicts. Resolve and stage it before you commit.", change.path));
+            return false;
+        }
         let Some(status) = self.status.as_mut().filter(|_| !self.busy || self.shifted) else { return false };
         let all = status.staged.is_empty();
         status.staged.clear();
@@ -1347,6 +1397,7 @@ impl Git {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 match args.split_first() {
                     Some((&"gh", rest)) => command("gh", &top, rest)?,
+                    Some((&"markers", files)) => unmarked(&top, files)?,
                     _ => exec(&top, &args)?,
                 };
             }
@@ -1477,6 +1528,9 @@ mod tests {
         assert_eq!(parse_tracking("## dev...origin/dev [ahead 12, behind 3]"), Some((12, 3)));
         assert_eq!(parse_tracking("## dev...origin/dev"), Some((0, 0)));
         assert_eq!(parse_tracking("## dev"), None);
+        assert_eq!(parse_tracking("## dev...origin/dev [gone]"), None);
+        assert_eq!(parse_branch("## No commits yet on main...origin/main [gone]").as_deref(), Some("main"));
+        assert_eq!(parse_branch("## No commits yet on main").as_deref(), Some("main"));
         use FileState::*;
         let entry = |path: &str, state, staged, unstaged| Entry { path: path.into(), state, staged, unstaged };
         assert_eq!(
@@ -1872,5 +1926,61 @@ mod tests {
         g.switch("missing", false);
         g.wait(|g| g.error().is_some());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn conflicted_files_are_not_committed_staged_or_discarded() {
+        let dir = std::env::temp_dir().join(format!("halo-git-conflict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| exec(&dir, args);
+        for args in [&["init", "-q", "-b", "trunk"][..], &["config", "user.email", "t@example.com"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"]] {
+            git(args).unwrap();
+        }
+        let write = |text: &str| std::fs::write(dir.join("a.txt"), text).unwrap();
+        write("one\n");
+        git(&["add", "."]).unwrap();
+        git(&["commit", "-qm", "base"]).unwrap();
+        git(&["checkout", "-qb", "side"]).unwrap();
+        write("theirs\n");
+        git(&["commit", "-qam", "theirs"]).unwrap();
+        git(&["checkout", "-q", "trunk"]).unwrap();
+        write("ours\n");
+        git(&["commit", "-qam", "ours"]).unwrap();
+        assert!(git(&["merge", "-q", "side"]).is_err());
+        std::fs::write(dir.join("new.txt"), "x").unwrap();
+
+        let mut g = Git::new();
+        g.set_roots(vec![dir.clone()], &egui::Context::default());
+        g.wait(|g| !g.loading() && g.changes(false).len() == 2);
+        assert!(!g.commit("merge"));
+        assert!(g.error().is_some_and(|e| e.contains("a.txt still has merge conflicts")));
+        g.discard(&[]);
+        assert!(g.error().is_some_and(|e| e.contains("nothing was discarded")));
+        assert!(!g.busy() && dir.join("new.txt").exists());
+        g.stage(&[]);
+        g.wait(|g| !g.busy() && !g.loading() && g.changes(false).len() == 2);
+        assert!(g.error().is_some_and(|e| e.contains("a.txt still has conflict markers")), "{:?}", g.error());
+        assert!(git(&["status", "--porcelain"]).unwrap().contains("UU a.txt"));
+        write("both\n");
+        g.stage(&["a.txt".to_owned()]);
+        g.wait(|g| !g.busy() && !g.loading() && g.changes(true).len() == 1);
+        assert_eq!(g.error(), None);
+        assert!(g.commit("merge"));
+        g.wait(|g| !g.busy() && !g.loading() && g.changes(true).is_empty());
+        assert_eq!(git(&["show", "HEAD:a.txt"]).unwrap(), "both\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_the_folder_that_a_program_runs_from() {
+        let dir = std::env::temp_dir().join(format!("halo-path-{}", std::process::id()));
+        let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+        [&a, &b, &c].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        [&b, &c].iter().for_each(|d| std::fs::write(d.join("git"), "").unwrap());
+        let path = std::env::join_paths([&a, &b, &c]).unwrap();
+        assert_eq!(first_with(&path, "git"), Some(b));
+        assert_eq!(first_with(&path, "none"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

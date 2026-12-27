@@ -273,3 +273,18 @@ fn paints_each_diagram_type_headless_and_exports_svg() {
     let _ = ctx.run_ui(input, |ui| note = show(ui, &theme, 14.0, "pie\n\"a\" : x\n", 0).err());
     assert!(note.is_some_and(|n| n.starts_with("Mermaid")));
 }
+
+#[test]
+fn too_many_links_give_a_note_and_long_links_are_shortened() {
+    let list = |p: &str, n: usize| (0..n).map(|i| format!("{p}{i}")).collect::<Vec<_>>().join(" & ");
+    let start = std::time::Instant::now();
+    let source = format!("graph TD\n{} --> {}\n", list("a", 200), list("b", 200));
+    let note = render(&source, 14.0, &m).err().unwrap().note(0);
+    assert!(note.contains("40000 links"), "{note}");
+    let chain: String = (0..499).map(|i| format!("n{i} --> n{}\n", i + 1)).chain((0..501).map(|i| format!("n{} {}> n{}\n", i % 250, "-".repeat(5000), 499 - i % 249))).collect();
+    let took = start.elapsed();
+    let drawn = render(&format!("graph TD\n{chain}"), 14.0, &m);
+    println!("{took:?} {:?}", start.elapsed());
+    assert!(drawn.is_ok());
+    assert!(graph(&format!("graph TD\na {}> b\n", "-".repeat(1_000_000))).edges[0].len == MAX_SPAN);
+}

@@ -129,7 +129,11 @@ pub(crate) fn list_files(folder: &Path) -> Vec<String> {
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
-            if path.is_dir() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() && path.is_dir() {
+                continue;
+            }
+            if kind.is_dir() {
                 if !name.starts_with('.') && name != "node_modules" && name != "target" {
                     stack.push(path);
                 }
@@ -158,7 +162,27 @@ fn parse_grep(text: &str) -> Vec<Item> {
 
 fn grep(folder: &Path, needle: &str) -> Vec<Item> {
     let args = ["grep", "--no-index", "--exclude-standard", "-n", "-I", "-i", "-F", "-z", "-e", needle];
-    parse_grep(&git::run(folder, &args).unwrap_or_default())
+    match git::exec(folder, &args) {
+        Ok(text) => parse_grep(&text),
+        Err(error) if error.is_empty() => vec![],
+        Err(_) => read_grep(folder, needle),
+    }
+}
+
+fn read_grep(folder: &Path, needle: &str) -> Vec<Item> {
+    let query = crate::find::Query { text: needle.to_owned(), ..Default::default() };
+    let mut out = vec![];
+    crate::find::each_file(&[(folder.to_path_buf(), String::new())], &query, |path, text, hits| {
+        let mut lines: Vec<usize> = hits.iter().map(|hit| hit.line).collect();
+        lines.dedup();
+        let mut all = text.lines().enumerate();
+        for line in lines.into_iter().take(SHOWN * 4) {
+            let found = all.find(|(index, _)| index + 1 == line).map_or("", |(_, text)| text.trim());
+            out.push(Item::Hit(path.clone(), line, found.to_owned()));
+        }
+    });
+    out.truncate(SHOWN * 4);
+    out
 }
 
 fn list_roots(roots: &[(PathBuf, String)]) -> Vec<String> {
@@ -557,6 +581,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_folder_link_back_to_its_parent_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("halo-search-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("a.txt"), "Needle one\nneedle needle\n").unwrap();
+        let link = dir.join("sub").join("up");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&dir).output().unwrap().status.success());
+        assert_eq!(list_files(&dir), ["sub/a.txt"]);
+        let hit = |line, text: &str| Item::Hit("sub/a.txt".into(), line, text.into());
+        assert_eq!(read_grep(&dir, "needle"), [hit(1, "Needle one"), hit(2, "needle needle")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ranks_parses_and_picks_modes() {
         assert!(score("xyz", "src/app.rs").is_none());
         for (query, text) in [("sar", "src/App.rs"), ("S r", "src/app.rs"), ("zz", "abc"), ("_b", "a_b9c"), ("", "abc")] {
@@ -634,5 +675,16 @@ mod tests {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert!(list_files(here).contains(&"src/search.rs".to_owned()));
         assert!(grep(here, "fn ranks_parses_and_picks_modes").iter().any(|i| matches!(i, Item::Hit(p, _, _) if p == "src/search.rs")));
+    }
+
+    #[test]
+    fn text_search_works_without_git() {
+        let dir = std::env::temp_dir().join(format!("halo-scan-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "one\n  Needle here\n").unwrap();
+        std::fs::write(dir.join("b.bin"), b"needle\0").unwrap();
+        let hits = read_grep(&dir, "needle");
+        assert!(matches!(&hits[..], [Item::Hit(path, 2, text)] if path == "src/a.rs" && text == "Needle here"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

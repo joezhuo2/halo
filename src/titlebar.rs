@@ -48,6 +48,7 @@ impl Halo {
                     ui.add_space(if NATIVE_BUTTONS && !fullscreen { 78.0 } else { 14.0 });
                     ui::logo(ui, 20.0, theme.dark);
                     ui.add_space(10.0);
+                    ui.spacing_mut().interact_size.y = 26.0;
                     menus_right = egui::MenuBar::new()
                         .ui(ui, |ui| {
                             ui.spacing_mut().button_padding = vec2(9.0, 5.0);

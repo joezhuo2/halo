@@ -334,6 +334,7 @@ pub fn edits(value: &Value) -> Vec<Edit> {
             let (start, end) = range(if edit.get("range").is_some() { &edit["range"] } else { &edit["insert"] });
             Edit { start, end, text: edit["newText"].as_str().unwrap_or_default().replace("\r\n", "\n") }
         })
+        .filter(|edit| edit.start <= edit.end)
         .collect()
 }
 
@@ -374,7 +375,7 @@ pub fn completions(value: &Value) -> (Vec<Completion>, bool) {
                 kind: item["kind"].as_u64().unwrap_or(1) as u8,
                 filter: item["filterText"].as_str().unwrap_or(&label).to_owned(),
                 sort: item["sortText"].as_str().unwrap_or(&label).to_owned(),
-                text: text.to_owned(),
+                text: text.replace("\r\n", "\n"),
                 snippet: item["insertTextFormat"] == 2,
                 range: edit.is_object().then(|| range(span)),
                 extra: edits(&item["additionalTextEdits"]),
@@ -644,7 +645,7 @@ pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
         return direct.is_file().then(|| direct.to_path_buf());
     }
     let extensions: &[&str] = if cfg!(windows) && direct.extension().is_none() { &[".exe", ".cmd", ".bat"] } else { &[""] };
-    let paths = std::env::var_os("PATH")?;
+    let paths = crate::login_path::get()?;
     std::env::split_paths(&paths).find_map(|dir| extensions.iter().map(|e| dir.join(format!("{name}{e}"))).find(|p| p.is_file()))
 }
 
@@ -658,6 +659,10 @@ fn python_section(section: &str, python: Option<&str>) -> Value {
 
 fn workspace_folders(folders: &[(PathBuf, String)]) -> Value {
     Value::Array(folders.iter().map(|(path, name)| json!({"uri": uri(path), "name": name})).collect())
+}
+
+fn trusted_folders(folders: &[(PathBuf, String)]) -> Vec<(PathBuf, String)> {
+    folders.iter().filter(|(folder, _)| crate::trust::trusted(folder)).cloned().collect()
 }
 
 fn folders_changed(old: &[(PathBuf, String)], new: &[(PathBuf, String)]) -> Option<Value> {
@@ -874,14 +879,34 @@ fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 's
 const LINUX_PATH_ONLY: &str =
     r#"p=$(command -v "$0") || p=$0; k=; IFS=:; for d in $PATH; do case $d in /mnt/*) ;; *) k=${k:+$k:}$d ;; esac; done; unset IFS; export PATH="$k"; exec "$p" "$@""#;
 
+fn split_command(command: &str) -> Vec<String> {
+    let command = command.trim();
+    let ends = command.match_indices(char::is_whitespace).map(|(i, _)| i).chain([command.len()]);
+    let program = ends.map(|i| &command[..i]).find(|p| Path::new(p).is_absolute() && Path::new(p).is_file());
+    let mut out: Vec<String> = program.map(str::to_owned).into_iter().collect();
+    let (mut word, mut quoted) = (None::<String>, false);
+    for c in command[program.map_or(0, str::len)..].chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            c if c.is_whitespace() && !quoted => out.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    out.extend(word);
+    out
+}
+
 fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, String> {
-    let mut parts = command.split_whitespace();
-    let name = parts.next().ok_or("the command is empty")?;
+    let parts = split_command(command);
+    let (name, parts) = parts.split_first().ok_or("the command is empty")?;
     let wsl = crate::wsl::parse(root).map(|(distro, _)| distro);
     let mut process = match &wsl {
         // a login shell so servers installed under ~/.local/bin or by version managers are on PATH
         Some(_) => {
-            let args: Vec<String> = ["-lc", LINUX_PATH_ONLY, name].into_iter().chain(parts).map(str::to_owned).collect();
+            let args: Vec<String> = ["-lc", LINUX_PATH_ONLY, name.as_str()].into_iter().chain(parts.iter().map(String::as_str)).map(str::to_owned).collect();
             let (program, args) = crate::wsl::wrap(Some(root), "sh", &args);
             let mut process = crate::terminal::hidden_command(&program);
             process.args(args);
@@ -895,6 +920,7 @@ fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, Stri
         }
     };
     let mut child = process
+        .env(crate::trust::NO_PLANTED.0, crate::trust::NO_PLANTED.1)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -936,6 +962,8 @@ pub struct Lsp {
     root: Option<PathBuf>,
     folders: Vec<(PathBuf, String)>,
     config: (bool, BTreeMap<String, String>),
+    trust: u64,
+    login_path: bool,
     servers: Vec<Server>,
     failed: HashSet<String>,
     next_id: u64,
@@ -952,16 +980,24 @@ pub struct Lsp {
 
 impl Lsp {
     pub fn configure(&mut self, settings: &Settings, root: Option<&Path>) {
-        if self.config.0 == settings.lsp && self.config.1 == settings.servers && self.root.as_deref() == root {
+        if !self.login_path && crate::login_path::found() {
+            self.login_path = true;
+            if !self.failed.is_empty() {
+                self.restart();
+            }
+        }
+        let trust = crate::trust::generation();
+        if self.config.0 == settings.lsp && self.config.1 == settings.servers && self.root.as_deref() == root && self.trust == trust {
             return;
         }
+        self.trust = trust;
         self.config = (settings.lsp, settings.servers.clone());
         self.root = root.map(Path::to_path_buf);
         self.restart();
     }
 
     pub fn set_folders(&mut self, folders: Vec<(PathBuf, String)>) {
-        if let Some(change) = folders_changed(&self.folders, &folders) {
+        if let Some(change) = folders_changed(&trusted_folders(&self.folders), &trusted_folders(&folders)) {
             self.servers.iter_mut().for_each(|s| s.notify("workspace/didChangeWorkspaceFolders", change.clone()));
         }
         self.folders = folders;
@@ -992,11 +1028,25 @@ impl Lsp {
         self.servers.iter().position(|s| s.open.contains_key(&key))
     }
 
+    fn owner(&self, path: &Path) -> Option<PathBuf> {
+        let side = |f: &Path| crate::wsl::parse(f).map(|(d, _)| d);
+        let owner = self.folders.iter().map(|(f, _)| f).filter(|f| path.starts_with(f)).max_by_key(|f| f.components().count());
+        owner.cloned().or_else(|| self.root.clone().filter(|root| side(root) == side(path)))
+    }
+
+    fn allowed(&self, path: &Path, trusted: impl Fn(&Path) -> bool) -> bool {
+        self.owner(path).is_none_or(|folder| trusted(&folder))
+    }
+
     pub fn open(&mut self, path: &Path, text: impl FnOnce() -> String, ctx: &egui::Context) -> bool {
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let Some(program) = self.config.1.get(&ext).filter(|c| self.config.0 && !c.trim().is_empty()).cloned() else { return false };
         let distro = crate::wsl::parse(path).map(|(distro, _)| distro);
         if distro.is_none() && path.to_string_lossy().starts_with(r"\\") {
+            return false;
+        }
+        if !self.allowed(path, crate::trust::trusted) {
+            self.note(format!("{program} was not started for {}: its folder is not trusted", path.display()));
             return false;
         }
         if self.index_of(path).is_some() {
@@ -1011,15 +1061,13 @@ impl Lsp {
             Some(index) => index,
             None if self.failed.contains(&command) => return false,
             None => {
-                let same_side = |f: &PathBuf| crate::wsl::parse(f).map(|(d, _)| d) == distro;
-                let owner = self.folders.iter().map(|(f, _)| f).filter(|f| path.starts_with(f)).max_by_key(|f| f.components().count());
-                let root = owner.cloned().or_else(|| self.root.clone().filter(same_side)).or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_default();
+                let root = self.owner(path).or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_default();
                 match spawn(&program, &root, ctx) {
                     Ok(mut server) => {
                         self.next_id += 1;
                         server.init = self.next_id;
                         server.command = command.clone();
-                        server.write(&initialize(server.init, &root, &self.folders));
+                        server.write(&initialize(server.init, &root, &trusted_folders(&self.folders)));
                         self.note(format!("Started {command} in {}", root.display()));
                         self.servers.push(server);
                         self.servers.len() - 1
@@ -1334,7 +1382,7 @@ impl Lsp {
             (_, Some(id)) => {
                 let result = match method.as_str() {
                     "workspace/configuration" => params["items"].as_array().into_iter().flatten().map(|item| python_section(item["section"].as_str().unwrap_or_default(), self.python.as_deref())).collect(),
-                    "workspace/workspaceFolders" => workspace_folders(&self.folders),
+                    "workspace/workspaceFolders" => workspace_folders(&trusted_folders(&self.folders)),
                     "workspace/applyEdit" => {
                         self.edits.push(params["edit"].clone());
                         json!({"applied": true})
@@ -1392,6 +1440,40 @@ impl Lsp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_commands_keep_quoted_and_spaced_paths_whole() {
+        assert_eq!(split_command("  pylsp  -v --log  x "), ["pylsp", "-v", "--log", "x"]);
+        assert_eq!(split_command(r#""C:\Program Files\a b\x.exe" --at="c d" """#), [r"C:\Program Files\a b\x.exe", "--at=c d", ""]);
+        assert!(split_command("  ").is_empty());
+        let dir = std::env::temp_dir().join(format!("halo lsp {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("my server.exe");
+        std::fs::write(&exe, "").unwrap();
+        let exe = exe.to_str().unwrap();
+        assert_eq!(split_command(&format!("{exe} --stdio")), [exe, "--stdio"]);
+        assert_eq!(split_command(exe), [exe]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn servers_need_a_trusted_folder_only_when_one_is_open() {
+        let (safe, other) = (PathBuf::from("/w/safe"), PathBuf::from("/w/other"));
+        let trusted = |folder: &Path| folder == safe;
+        let mut lsp = Lsp::default();
+        assert!(lsp.allowed(Path::new("/x/a.rs"), trusted));
+        lsp.root = Some(other.clone());
+        assert!(!lsp.allowed(Path::new("/x/a.rs"), trusted));
+        lsp.folders = vec![(safe.clone(), "safe".into()), (other, "other".into())];
+        assert!(lsp.allowed(Path::new("/w/safe/a.rs"), trusted) && !lsp.allowed(Path::new("/w/other/a.rs"), trusted));
+    }
+
+    #[test]
+    fn reversed_edits_are_dropped() {
+        let edit = |from: Pos, to: Pos| json!({"range": range_json(from, to), "newText": "x"});
+        let kept = edits(&json!([edit((2, 0), (1, 4)), edit((1, 0), (1, 4)), edit((3, 5), (3, 2)), edit((4, 0), (4, 0))]));
+        assert_eq!(kept.iter().map(|e| e.start).collect::<Vec<_>>(), [(1, 0), (4, 0)]);
+    }
 
     #[test]
     fn maps_wsl_uris_both_ways() {
@@ -1498,11 +1580,11 @@ mod tests {
         assert_eq!(linked_ranges(&Value::Null), None);
 
         let (items, incomplete) = completions(&json!({"isIncomplete": true, "items": [
-            {"label": "push", "kind": 2, "detail": "fn(T)", "insertText": "push($1)", "insertTextFormat": 2},
+            {"label": "push", "kind": 2, "detail": "fn(T)", "insertText": "push(\r\n$1)", "insertTextFormat": 2},
             {"label": "len", "textEdit": {"range": span, "newText": "len()"}, "additionalTextEdits": [{"range": span, "newText": "use x;"}]},
         ]}));
         assert!(incomplete);
-        assert_eq!((items[0].text.as_str(), items[0].detail.as_str(), items[0].range), ("push($1)", "fn(T)", None));
+        assert_eq!((items[0].text.as_str(), items[0].detail.as_str(), items[0].range), ("push(\n$1)", "fn(T)", None));
         assert!(items[0].snippet && !items[1].snippet);
         assert_eq!((items[1].text.as_str(), items[1].range, items[1].extra.len()), ("len()", Some(((2, 4), (2, 7))), 1));
 

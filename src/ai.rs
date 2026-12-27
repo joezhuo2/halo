@@ -54,6 +54,11 @@ fn native(args: &[String]) -> Vec<String> {
     args.iter().map(|a| if cfg!(windows) { escape_arg(a) } else { a.clone() }).collect()
 }
 
+fn batch(script: &str, args: &[String]) -> Vec<String> {
+    let line: Vec<String> = [format!("\"{script}\"")].into_iter().chain(args.iter().map(|a| escape_arg(a))).collect();
+    vec!["/s".into(), "/c".into(), format!("\"{}\"", line.join(" "))]
+}
+
 type Launch = (String, Vec<String>, Vec<(String, String)>);
 
 fn launch(cli: &str, cwd: Option<&Path>, user: &Map<String, Value>) -> Launch {
@@ -63,8 +68,12 @@ fn launch(cli: &str, cwd: Option<&Path>, user: &Map<String, Value>) -> Launch {
         let line: String = env.iter().map(|(k, v)| format!("{k}={} ", sh(v))).chain([cli.to_owned()]).chain(args.iter().map(|a| format!(" {}", sh(a)))).collect();
         let (program, args) = crate::wsl::wrap(cwd, "bash", &["-lic".into(), line]);
         (program, native(&args), vec![])
-    } else if let Some(exe) = locate(cli).filter(|p| !cfg!(windows) || p.extension().is_some_and(|e| e == "exe")) {
-        (exe.to_string_lossy().into_owned(), native(&args), env)
+    } else if let Some(exe) = locate(cli) {
+        let program = exe.to_string_lossy().into_owned();
+        match cfg!(windows) && exe.extension().is_none_or(|e| e != "exe") {
+            true => ("cmd.exe".into(), batch(&program, &args), env),
+            false => (program, native(&args), env),
+        }
     } else if cfg!(windows) {
         ("cmd.exe".into(), ["/c".to_owned(), cli.to_owned()].into_iter().chain(native(&args)).collect(), env)
     } else {
@@ -139,6 +148,7 @@ pub struct AiPanel {
     tabs: Vec<Tab>,
     next: u64,
     found: [Option<bool>; 4],
+    login_path: bool,
     focused: bool,
     pub review: crate::agent_changes::Review,
     pub mcp: crate::mcp::Manager,
@@ -224,7 +234,7 @@ impl AiPanel {
             return ui::notify_info("There are no enabled MCP servers to write.");
         }
         let path = crate::mcp::gemini_file(root);
-        match crate::mcp::gemini_merge(std::fs::read_to_string(&path).ok().as_deref(), &list) {
+        match crate::mcp::load(&path).and_then(|text| crate::mcp::gemini_merge(text.as_deref(), &list)) {
             Ok(text) => self.gemini = Some((path, text, list.len())),
             Err(error) => ui::notify(error),
         }
@@ -316,8 +326,9 @@ impl AiPanel {
         }
     }
 
-    fn spawn(&mut self, (program, args, env): Launch, cwd: Option<&Path>, ctx: &egui::Context) {
+    fn spawn(&mut self, (program, args, mut env): Launch, cwd: Option<&Path>, ctx: &egui::Context) {
         self.found = Default::default();
+        env.push((crate::trust::NO_PLANTED.0.into(), crate::trust::NO_PLANTED.1.into()));
         let tab = &mut self.tabs[self.tab];
         match Terminal::spawn_with(TERMINAL_ID + tab.id, &tab.label(), &program, &args, cwd, &env, ctx.clone()) {
             Ok(terminal) => {
@@ -469,6 +480,9 @@ impl AiPanel {
                 }
                 None => {
                     let wsl = cwd.and_then(crate::wsl::parse).is_some();
+                    if !self.login_path && crate::login_path::found() {
+                        (self.login_path, self.found) = (true, Default::default());
+                    }
                     let found = wsl || *self.found[kind].get_or_insert_with(|| locate(cli).is_some());
                     ui.set_opacity(ui::fade_in(ui, Id::new(("ai_start", id))));
                     ui.vertical_centered(|ui| {
@@ -587,6 +601,7 @@ mod tests {
         assert_eq!(escape_arg("a b"), "\"a b\"");
         assert_eq!(escape_arg(r#"x={"k"="v"}"#), r#""x={\"k\"=\"v\"}""#);
         assert_eq!(escape_arg(r"C:\dir with space\"), r#""C:\dir with space\\""#);
+        assert_eq!(batch(r"C:\a b\codex.cmd", &["-c".into(), "x y".into()]), ["/s", "/c", r#"""C:\a b\codex.cmd" -c "x y"""#]);
         let user = serde_json::json!({"web": {"type": "http", "url": "https://h/mcp"}});
         let (_, args, env) = launch("halo-no-such-cli-xyz", None, user.as_object().unwrap());
         assert!(env.is_empty() && args.iter().all(|a| !a.contains("mcp")));

@@ -1001,7 +1001,7 @@ impl Editors {
         let mut replace = |buf: &mut Document, sels: &mut Vec<Sel>| {
             let edits = edits(buf);
             let count = edits.len();
-            buf.apply(sels, edits, Kind::Other, After::Map);
+            buf.replace(sels, edits);
             count
         };
         let Some(id) = self.find_doc(path).inspect(|id| self.load_now(*id)) else {
@@ -1292,6 +1292,15 @@ impl Editors {
 
     fn dirty_saved(&self) -> Vec<u64> {
         self.docs.iter().filter(|(_, d)| d.dirty() && d.buf.path.is_some()).map(|(id, _)| *id).collect()
+    }
+
+    pub fn save_untitled(&mut self) {
+        let ids: Vec<u64> = self.docs.iter().filter(|(_, d)| d.dirty() && d.buf.path.is_none() && !d.buf.read_only).map(|(id, _)| *id).collect();
+        for id in ids {
+            if !self.save_doc(id, false) {
+                break;
+            }
+        }
     }
 
     pub fn auto_save(&mut self, settings: &Settings, ctx: &egui::Context) {
@@ -1942,6 +1951,18 @@ impl Editors {
         self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)))
     }
 
+    pub fn not_backed_up(&self, kept: usize) -> (u64, usize) {
+        use std::hash::{Hash, Hasher};
+        let mut docs: Vec<_> = self.docs.iter().filter(|(_, d)| d.buf.is_dirty() && !d.buf.read_only).map(|(id, d)| (*id, d.buf.version, d.backed != d.buf.version, d.buf.len())).collect();
+        docs.sort_unstable();
+        if docs.len() == kept && docs.iter().all(|d| !d.2) {
+            return (0, 0);
+        }
+        let mut hash = std::hash::DefaultHasher::new();
+        docs.hash(&mut hash);
+        (hash.finish().max(1), docs.iter().filter(|d| d.2).map(|d| d.3).sum())
+    }
+
     pub fn backup(&mut self, dir: &Path) -> Vec<Backup> {
         let _ = std::fs::create_dir_all(dir);
         let mut ids: Vec<u64> = self.groups.iter().flat_map(|group| &group.tabs).map(|tab| tab.doc).collect();
@@ -1963,7 +1984,7 @@ impl Editors {
             if doc.backed == 0 {
                 continue;
             }
-            out.push(Backup { path: doc.buf.path.clone(), title: doc.buf.title.clone(), file });
+            out.push(Backup { path: doc.buf.path.clone(), title: doc.buf.title.clone(), file, disk: doc.buf.disk_hash });
         }
         for stale in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
             if !out.iter().any(|kept| kept.file == stale) {
@@ -1989,7 +2010,12 @@ impl Editors {
             });
             match id.and_then(|id| self.docs.get_mut(&id)) {
                 Some(doc) if doc.buf.rope == text.as_str() => {}
-                Some(doc) => drop(doc.buf.apply(&mut vec![Sel::caret(0)], vec![(0, doc.buf.len(), text)], Kind::Other, After::Carets)),
+                Some(doc) => {
+                    doc.buf.apply(&mut vec![Sel::caret(0)], vec![(0, doc.buf.len(), text)], Kind::Other, After::Carets);
+                    if backup.disk.is_some() && backup.disk != doc.buf.disk_hash {
+                        (doc.buf.disk, doc.buf.disk_hash, doc.stale) = (Some(std::time::UNIX_EPOCH), backup.disk, true);
+                    }
+                }
                 None => {
                     let mut buf = Document::from_text(&text, backup.title.clone());
                     buf.path = backup.path.clone();
@@ -2014,10 +2040,7 @@ impl Editors {
         if std::fs::write(&mine, if doc.buf.crlf { text.replace('\n', "\r\n") } else { text }).is_err() {
             return;
         }
-        let (theirs, ours) = (path.to_string_lossy(), mine.to_string_lossy());
-        let out = match crate::git::exec(&dir, &["diff", "--no-index", "--no-color", "--", theirs.as_ref(), ours.as_ref()]) {
-            Ok(out) | Err(out) => out,
-        };
+        let (Ok(out) | Err(out)) = crate::history::no_index(&crate::history::diff_args(&path, &mine));
         let _ = std::fs::remove_file(&mine);
         self.open_text(&title, &out, Some(Path::new("changes.diff")));
     }
@@ -2078,6 +2101,7 @@ impl Editors {
                 Ok(buf) if buf.rope != doc.buf.rope => {
                     doc.hl = Highlighter::new(Some(&path), &buf.rope);
                     doc.max_cols = (0, 0);
+                    doc.folds.clear();
                     doc.buf = buf;
                     reloaded = true;
                 }
@@ -2705,7 +2729,7 @@ impl Editors {
             self.want_focus = false;
         }
         let has_focus = ui.memory(|m| m.has_focus(id)) && self.grid.os_focus;
-        let mut typed_move = false;
+        let (mut typed_move, mut composing) = (false, String::new());
         if has_focus {
             self.focused = true;
             self.active = g;
@@ -2720,6 +2744,7 @@ impl Editors {
             }
             let page = ((text_rect.height() / line_h) as usize).saturating_sub(2).max(1);
             let mut events = ui.input(|i| i.events.clone());
+            composing = ui::compose(&ctx, id, &mut events);
             events.retain(|e| !crate::a11y::tab_moves_focus() || !matches!(e, Event::Key { key: Key::Tab, .. }));
             if let Some(jump) = self.jump.as_mut().filter(|j| j.0 == doc_id) {
                 let cancel = events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape, pressed: true, .. }));
@@ -4161,6 +4186,9 @@ impl Editors {
         if is_active {
             self.popups(ui, theme, doc_id, buf, tab, caret_at, line_h, &font);
         }
+        if let Some(at) = caret_at.filter(|_| has_focus && !vim_block) {
+            ui::ime(ui, Rect::from_min_size(at, vec2(char_w, line_h)), &composing, &font, theme);
+        }
         self.chat_ui(ui, theme, (doc_id, is_active), buf, tab, text_rect, (out.state.offset, gutter_w, line_h), (&font, style));
         if let (Some(top), Some((_, size, _))) = (zone_y, zone) {
             let rect = Rect::from_min_size(pos2(text_rect.left(), top), vec2(text_rect.width(), size as f32 * line_h));
@@ -4313,6 +4341,8 @@ impl Editors {
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         let shift = ui.input(|i| i.modifiers.shift);
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        let tab_key = ui.input(|i| i.key_pressed(Key::Tab));
+        let (query_id, with_id, mut to_replace) = (Id::new("editor_find_query"), Id::new("editor_find_with"), false);
         let (mut step, mut close, mut replace_one, mut replace_all) = (0, false, false, false);
         let current = tab.sels.first().and_then(|s| self.find.matches.iter().position(|m| m.0 == s.start() && m.1 == s.end()));
         ui.scope_builder(UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 5.0))), |ui| {
@@ -4324,7 +4354,6 @@ impl Editors {
                 if ui::icon_button(ui, theme, caret, 22.0, false, "Toggle Replace").clicked() {
                     self.find.replace ^= true;
                 }
-                let query_id = Id::new("editor_find_query");
                 ui::recall(ui, query_id, &self.find.history, &mut self.find.at, &mut self.find.query);
                 let field = ui.add(TextEdit::singleline(&mut self.find.query).id(query_id).margin(ui::FIELD).desired_width(170.0).hint_text("Find"));
                 if self.find.focus {
@@ -4340,6 +4369,8 @@ impl Editors {
                         field.request_focus();
                     } else if escape {
                         close = true;
+                    } else if tab_key && !shift && self.find.replace {
+                        to_replace = true;
                     }
                 }
                 ui.add_space(4.0);
@@ -4380,7 +4411,7 @@ impl Editors {
             if self.find.replace {
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
-                    let field = ui.add(TextEdit::singleline(&mut self.find.with).margin(ui::FIELD).desired_width(170.0).hint_text("Replace"));
+                    let field = ui.add(TextEdit::singleline(&mut self.find.with).id(with_id).margin(ui::FIELD).desired_width(170.0).hint_text("Replace"));
                     if field.has_focus() {
                         self.focused = true;
                     }
@@ -4403,21 +4434,27 @@ impl Editors {
                 });
             }
         });
+        if to_replace {
+            ui.memory_mut(|m| m.request_focus(with_id));
+        }
         let f = &mut self.find;
         if (step != 0 || close || replace_one || replace_all) && !f.query.is_empty() {
             f.history.retain(|h| *h != f.query);
             f.history.push(f.query.clone());
             f.at = None;
         }
-        let targets: &[(usize, usize)] = match (replace_all, replace_one, current) {
-            (true, ..) => &f.matches,
-            (_, true, Some(index)) => &f.matches[index..index + 1],
-            _ => &[],
+        let within = match (replace_all, replace_one, current) {
+            (true, ..) if !f.matches.is_empty() => Some(f.scope),
+            (false, true, Some(index)) => Some(Some(f.matches[index])),
+            _ => None,
         };
-        if let Some(pattern) = Pattern::new(&f.query, f.case, f.word, f.regex).ok().filter(|_| !targets.is_empty()) {
+        if let Some((within, pattern)) = within.zip(Pattern::new(&f.query, f.case, f.word, f.regex).ok()) {
             let before = buf.len();
-            let edits = targets.iter().map(|m| (m.0, m.1, pattern.replacement(&buf.text_of(m.0, m.1), &f.with, f.preserve))).collect();
-            buf.apply(&mut tab.sels, edits, Kind::Other, After::Carets);
+            let edits = buf.replacements(&pattern, &f.with, f.preserve, within);
+            match replace_all {
+                true => buf.replace(&mut tab.sels, edits),
+                false => buf.apply(&mut tab.sels, edits, Kind::Other, After::Carets),
+            };
             tab.sels.truncate(1);
             f.scope = f.scope.map(|(from, to)| (from, (to + buf.len()).saturating_sub(before)));
             f.matches = buf.find_all(&pattern, f.scope);
@@ -4488,6 +4525,25 @@ mod tests {
 
     fn key(key: Key, modifiers: egui::Modifiers) -> Event {
         Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn text_from_an_input_method_is_inserted_once_at_the_caret() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let mut editors = Editors::new();
+        editors.exec(&Command::NewFile, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![key(Key::Q, Default::default()), Event::Text("@".into())]);
+        frame(&ctx, &mut editors, vec![Event::Ime(egui::ImeEvent::Preedit { text: "に".into(), active_range_chars: None })]);
+        frame(&ctx, &mut editors, vec![Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None }), Event::Ime(egui::ImeEvent::Commit("日本".into()))]);
+        ctx.enable_accesskit();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), focused: true, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| editors.ui(ui, &Theme::dark(), &settings, &Git::new(), &mut vec![]));
+        assert!(out.platform_output.ime.is_some_and(|ime| ime.rect.is_positive() && ime.rect.left() > 0.0));
+        let nodes = crate::a11y::tree(&mut out);
+        assert_eq!(crate::a11y::node(&nodes, crate::ui::Role::MultilineTextInput, "Untitled-1").value(), Some("@日本"));
     }
 
     #[test]
@@ -4739,6 +4795,15 @@ end", "word ".repeat(100)))], &settings);
         };
         let expect = [("Untitled-1", "draft", true), ("a.txt", "mine disk\n", true), ("clean.txt", "same\n", false)];
         assert_eq!(texts(&again), expect.map(|(title, text, dirty)| (title.to_owned(), text.to_owned(), dirty)));
+        assert!(again.docs.values().all(|d| !d.stale));
+        std::fs::write(dir.join("a.txt"), "theirs\n").unwrap();
+        let mut late = Editors::new();
+        late.restore(&backups);
+        let id = late.find_doc(&dir.join("a.txt")).unwrap();
+        assert!(!late.save_doc(id, false) && late.docs[&id].stale, "a file changed while Halo was closed is not overwritten");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "theirs\n");
+        assert_eq!(late.backup(&dir.join("late"))[0].disk, backups[0].disk);
+        std::fs::write(dir.join("a.txt"), "disk\n").unwrap();
         again.exec(&Command::NewFile, &settings, &ctx);
         assert!(again.docs.values().any(|d| d.buf.title == "Untitled-2"));
         again.discard_all();
@@ -5156,6 +5221,23 @@ end", "word ".repeat(100)))], &settings);
             recalled.push(editors.find.query.clone());
         }
         assert_eq!(recalled, ["beta", "beta", "alpha", ""]);
+    }
+
+    #[test]
+    fn tab_moves_from_the_find_field_to_the_replace_field() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let mut editors = Editors::new();
+        editors.exec(&Command::NewFile, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![Event::Paste("one foo".into())]);
+        editors.exec(&Command::Replace, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        for events in [vec![Event::Text("foo".into())], vec![key(Key::Tab, Default::default())], vec![], vec![Event::Text("bar".into())]] {
+            frame(&ctx, &mut editors, events);
+        }
+        assert_eq!((editors.find.query.as_str(), editors.find.with.as_str()), ("foo", "bar"));
     }
 
     #[test]
@@ -5786,6 +5868,12 @@ three
         std::fs::write(&path, "other\n").unwrap();
         editors.reload_clean();
         assert_eq!(text(&editors), "1\nx");
+        editors.docs.values_mut().for_each(|d| {
+            d.buf.mark_clean();
+            d.folds = vec![(0, 40)];
+        });
+        editors.reload_clean();
+        assert_eq!((text(&editors).as_str(), editors.docs.values().all(|d| d.folds.is_empty())), ("other\n", true));
         let _ = std::fs::remove_file(&path);
     }
 

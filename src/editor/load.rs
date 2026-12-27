@@ -150,11 +150,14 @@ impl Editors {
                 Loaded::Binary => self.docs.get_mut(&id).iter_mut().for_each(|d| d.content = Content::Binary),
                 Loaded::Huge => self.docs.get_mut(&id).iter_mut().for_each(|d| d.content = Content::Stream(Box::new(StreamView::open(d.buf.path.clone().unwrap_or_default(), ctx)))),
                 Loaded::Failed(error) => {
-                    self.banner = Some((error, None));
                     let tabs: Vec<_> = (0..self.groups.len()).flat_map(|g| (0..self.groups[g].tabs.len()).rev().map(move |t| (g, t))).collect();
                     let tabs: Vec<_> = tabs.into_iter().filter(|(g, t)| self.groups[*g].tabs[*t].doc == id).collect();
                     for (g, t) in tabs {
                         self.close_tab(g, t);
+                    }
+                    match self.is_empty() {
+                        true => ui::notify(error),
+                        false => self.banner = Some((error, None)),
                     }
                 }
             }
@@ -417,6 +420,22 @@ mod tests {
     }
 
     #[test]
+    fn closing_all_editors_asks_about_unsaved_hex_edits() {
+        let dir = dir("hex-close");
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "abc").unwrap();
+        let mut editors = Editors::new();
+        editors.open(&path);
+        editors.finish_loads();
+        assert!(editors.hex_active());
+        let Content::Hex(hex) = &mut editors.docs.values_mut().next().unwrap().content else { panic!() };
+        hex.dirty = true;
+        editors.close_all_tabs();
+        assert!(editors.closing.is_some() && editors.docs.len() == 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn files_load_in_the_background_and_keep_a_pending_jump() {
         let dir = dir("pending");
         let path = dir.join("a.txt");
@@ -445,7 +464,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(editors.is_empty() && editors.docs.is_empty() && editors.banner.as_ref().is_some_and(|b| b.0.contains("Cannot open")));
+        assert!(editors.is_empty() && editors.docs.is_empty() && editors.banner.is_none());
     }
 
     #[test]

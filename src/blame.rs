@@ -81,7 +81,7 @@ pub fn web_url(remote: &str, hash: &str) -> Option<(&'static str, String)> {
 
 type Detail = (String, Option<(&'static str, String)>);
 
-fn filename(raw: &str) -> String {
+pub(crate) fn filename(raw: &str) -> String {
     let Some(quoted) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return raw.into() };
     let mut bytes = vec![];
     let mut chars = quoted.bytes();
@@ -181,7 +181,7 @@ impl Blame {
                 }
                 Err(error) => {
                     (self.failed, self.lines) = (true, None);
-                    if error.starts_with("Could not run") { crate::ui::notify(error) }
+                    if error.starts_with("Could not run") && !crate::trust::locked(path) { crate::ui::notify(error) }
                 }
             }
         }

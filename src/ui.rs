@@ -457,6 +457,45 @@ pub fn tabs(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut us
     tab_row(ui, theme, id, labels, active, false).0
 }
 
+pub fn tabs_within(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize, room: f32) -> Option<usize> {
+    const MORE: f32 = 26.0;
+    let widths: Vec<f32> = labels.iter().map(|l| ui.painter().layout_no_wrap((*l).to_owned(), FontId::proportional(NOTE), Color32::PLACEHOLDER).size().x + 20.0).collect();
+    let order = tabs_that_fit(&widths, *active, room, MORE);
+    let shown: Vec<&str> = order.iter().map(|i| labels[*i]).collect();
+    let mut at = order.iter().position(|i| i == active).unwrap_or(0);
+    let before = at;
+    let dragged = tabs(ui, theme, id, &shown, &mut at);
+    if at != before {
+        *active = order[at];
+    }
+    if order.len() < labels.len() {
+        ui.menu_button(egui::RichText::new(icons::DOTS_THREE).size(BODY).color(theme.text_dim), |ui| {
+            menu_pad(ui);
+            for index in (0..labels.len()).filter(|i| !order.contains(i)) {
+                if menu_item(ui, labels[index]).clicked() {
+                    *active = index;
+                    ui.close();
+                }
+            }
+        });
+    }
+    dragged.map(|i| order[i])
+}
+
+fn tabs_that_fit(widths: &[f32], active: usize, room: f32, more: f32) -> Vec<usize> {
+    for count in (1..=widths.len()).rev() {
+        let mut order: Vec<usize> = (0..count).collect();
+        if active >= count && active < widths.len() {
+            order[count - 1] = active;
+        }
+        let rest = if count < widths.len() { more } else { 0.0 };
+        if count == 1 || order.iter().map(|i| widths[*i]).sum::<f32>() + rest <= room {
+            return order;
+        }
+    }
+    vec![]
+}
+
 pub fn tab_row(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize, closable: bool) -> (Option<usize>, Option<usize>) {
     let (mut underline, mut dragged, mut closed) = (None, None, None);
     let extra = if closable { 16.0 } else { 0.0 };
@@ -840,6 +879,65 @@ pub fn direct_wheel(events: &mut Vec<egui::Event>, line: f32, smooth: bool) {
         .collect();
 }
 
+pub fn quiet_ime(events: &mut Vec<egui::Event>, composing: &mut bool) {
+    events.retain(|event| match event {
+        egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => std::mem::replace(composing, !text.is_empty()) || !text.is_empty(),
+        _ => true,
+    });
+}
+
+pub fn compose(ctx: &egui::Context, id: Id, events: &mut Vec<egui::Event>) -> String {
+    let (id, pass) = (id.with("ime"), ctx.cumulative_pass_nr());
+    let last = ctx.data(|d| d.get_temp::<(u64, String)>(id));
+    let mut composing = last.filter(|(at, _)| at + 1 >= pass).map(|(_, text)| text).unwrap_or_default();
+    events.retain_mut(|event| {
+        let text = match event {
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                composing = std::mem::take(text);
+                return false;
+            }
+            egui::Event::Ime(egui::ImeEvent::Commit(text)) => std::mem::take(text),
+            egui::Event::Ime(_) => return false,
+            _ => return true,
+        };
+        composing.clear();
+        let typed = !matches!(text.as_str(), "" | "\n" | "\r");
+        *event = egui::Event::Text(text);
+        typed
+    });
+    ctx.data_mut(|d| d.insert_temp(id, (pass, composing.clone())));
+    composing
+}
+
+pub fn ime(ui: &Ui, caret: Rect, composing: &str, font: &FontId, theme: &Theme) {
+    let shown = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default() * caret;
+    ui.output_mut(|o| {
+        o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: shown, cursor_rect: shown, should_interrupt_composition: false });
+    });
+    if composing.is_empty() {
+        return;
+    }
+    let galley = ui.painter().layout_no_wrap(composing.to_owned(), font.clone(), theme.text);
+    let clip = ui.clip_rect();
+    let left = caret.left().min(clip.right() - galley.size().x).max(clip.left());
+    let area = Rect::from_min_size(egui::pos2(left, caret.top()), egui::vec2(galley.size().x, caret.height().max(galley.size().y)));
+    ui.painter().rect_filled(area, CornerRadius::ZERO, theme.bg);
+    ui.painter().galley(area.min, galley, theme.text);
+    ui.painter().hline(area.x_range(), area.bottom() - 1.0, egui::Stroke::new(1.0, theme.accent));
+}
+
+pub fn option_text(events: &mut Vec<egui::Event>) {
+    let mut at = 0;
+    while at + 1 < events.len() {
+        if matches!(&events[at..at + 2], [egui::Event::Key { pressed: true, modifiers, .. }, egui::Event::Text(text)]
+            if modifiers.alt && !modifiers.ctrl && !modifiers.command && text.is_ascii())
+        {
+            events.remove(at);
+        }
+        at += 1;
+    }
+}
+
 pub fn hold_releases(events: &mut Vec<egui::Event>, held: &mut Vec<egui::Event>) {
     let release = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: false, modifiers, .. } if modifiers.is_none());
     if events.is_empty() {
@@ -856,6 +954,47 @@ pub fn hold_releases(events: &mut Vec<egui::Event>, held: &mut Vec<egui::Event>)
 pub(crate) mod tests {
     use super::*;
     use egui::{Event, PointerButton, pos2};
+
+    #[test]
+    fn a_composition_is_shown_and_its_result_is_typed_once() {
+        let ctx = egui::Context::default();
+        let preedit = |text: &str| Event::Ime(egui::ImeEvent::Preedit { text: text.into(), active_range_chars: None });
+        let commit = |text: &str| Event::Ime(egui::ImeEvent::Commit(text.into()));
+        let step = |mut events: Vec<Event>| {
+            let mut shown = String::new();
+            ctx.run_ui(Default::default(), |ui| shown = compose(ui.ctx(), Id::new("t"), &mut events)).textures_delta.clear();
+            (shown, events)
+        };
+        assert_eq!(step(vec![preedit("に")]), ("に".to_owned(), vec![]));
+        assert_eq!(step(vec![]), ("に".to_owned(), vec![]));
+        assert_eq!(step(vec![preedit(""), commit("日本")]), (String::new(), vec![Event::Text("日本".into())]));
+        assert_eq!(step(vec![commit(""), commit("\n")]), (String::new(), vec![]));
+        step(vec![preedit("に")]);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        assert_eq!(step(vec![]).0, "");
+
+        let mut composing = false;
+        let mut kept = |text: &str| {
+            let mut events = vec![preedit(text)];
+            quiet_ime(&mut events, &mut composing);
+            events.len()
+        };
+        assert_eq!([kept(""), kept("に"), kept(""), kept("")], [0, 1, 1, 0]);
+    }
+
+    #[test]
+    fn a_character_typed_with_option_is_not_a_shortcut() {
+        let key = |modifiers| Event::Key { key: egui::Key::L, physical_key: None, pressed: true, repeat: false, modifiers };
+        let kept = |modifiers, text: &str| {
+            let mut events = vec![key(modifiers), Event::Text(text.into())];
+            option_text(&mut events);
+            events.len()
+        };
+        assert_eq!(kept(egui::Modifiers::ALT, "@"), 1);
+        assert_eq!(kept(egui::Modifiers::ALT, "¬"), 2);
+        assert_eq!(kept(egui::Modifiers::NONE, "l"), 2);
+    }
 
     pub(crate) fn menu_keys(ctx: &egui::Context) -> Option<Vec<char>> {
         ctx.data(|d| d.get_temp::<(u64, Id, Vec<char>)>(Id::new("menu_keys_active").with(ctx.viewport_id()))).map(|a| a.2)
@@ -1126,6 +1265,16 @@ pub(crate) mod tests {
         let input = egui::RawInput { max_texture_side: Some(16384), ..Default::default() };
         ctx.run_ui(input, |ui| { ui.label("text"); }).textures_delta.clear();
         assert_eq!(ctx.fonts(|f| f.font_image_size()[0]), 4096);
+    }
+
+    #[test]
+    fn tabs_without_room_move_into_a_menu_and_the_active_one_stays() {
+        let widths = [80.0, 70.0, 120.0, 80.0, 60.0];
+        assert_eq!(tabs_that_fit(&widths, 4, 410.0, 26.0), [0, 1, 2, 3, 4]);
+        assert_eq!(tabs_that_fit(&widths, 0, 400.0, 26.0), [0, 1, 2, 3]);
+        assert_eq!(tabs_that_fit(&widths, 4, 300.0, 26.0), [0, 1, 4]);
+        assert_eq!(tabs_that_fit(&widths, 3, 40.0, 26.0), [3]);
+        assert!(tabs_that_fit(&[], 0, 40.0, 26.0).is_empty());
     }
 
     #[test]

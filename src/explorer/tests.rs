@@ -366,6 +366,24 @@ mod headless {
     }
 
     #[test]
+    fn a_folder_opened_in_the_background_shows_its_loading_state_first() {
+        let (dir, ctx, mut explorer) = setup("loading", &["top.txt"]);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.txt"), "").unwrap();
+        explorer.refresh();
+        explorer.background = true;
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        explorer.toggle_folders(Some(dir.join("src")), 0.0);
+        assert_eq!(names(&explorer), ["src", "top.txt"]);
+        assert!(explorer.loading.contains(&dir.join("src")) && explorer.opened.is_some());
+        settle(&mut explorer);
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        assert_eq!(names(&explorer), ["src", "a.txt", "top.txt"]);
+        assert!(explorer.opened.is_none() && explorer.loading.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn rows_are_tree_items_with_levels_and_expanded_states() {
         use crate::ui::Role;
         let (dir, ctx, mut explorer) = setup("a11y", &["top.txt"]);
@@ -639,6 +657,115 @@ mod headless {
         assert_eq!(names(&explorer), ["two.txt"]);
         let _ = (std::fs::remove_dir_all(&a), std::fs::remove_dir_all(&b));
     }
+}
+
+fn settle(explorer: &mut Explorer) {
+    let ctx = egui::Context::default();
+    loop {
+        if explorer.dirty {
+            explorer.build();
+        }
+        explorer.fetch(&ctx);
+        let Some(rx) = explorer.fetches.pop() else { break };
+        rx.iter().collect::<Vec<_>>().into_iter().for_each(|scan| explorer.arrive(scan));
+    }
+}
+
+fn in_background(dir: &Path) -> Explorer {
+    let mut explorer = Explorer::new();
+    explorer.background = true;
+    explorer.set_roots(vec![dir.to_path_buf()], vec![String::new()], None);
+    explorer.compact = true;
+    explorer
+}
+
+#[test]
+fn the_first_listing_never_reads_on_the_calling_thread_and_keeps_what_was_restored() {
+    let dir = temp("background");
+    std::fs::create_dir_all(dir.join("src/one/two")).unwrap();
+    std::fs::create_dir_all(dir.join("shut")).unwrap();
+    for file in ["src/one/two/a.ts", "src/one/two/a.js", "src/b.txt", "shut/c.txt", "top.txt"] {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    let deep = dir.join("src/one/two");
+    let mut explorer = in_background(&dir);
+    explorer.nest = true;
+    explorer.patterns = [("*.ts".to_owned(), "${capture}.js".to_owned())].into();
+    let state = TreeState { expanded: vec![dir.join("src"), deep.clone()], flipped: vec![deep.join("a.ts")], cursor: Some(deep.join("a.ts")), collapsed: false, open_editors: true };
+    explorer.restore_tree(&state, None);
+    explorer.build();
+    assert!(explorer.children.is_empty() && explorer.rows.is_empty());
+    explorer.scanned();
+    assert_eq!((explorer.sel.cursor.clone(), explorer.scroll_to.clone()), (state.cursor.clone(), state.cursor.clone()));
+    settle(&mut explorer);
+    assert_eq!(names(&explorer), ["shut", "src", "one/two", "a.ts", "b.txt", "top.txt"]);
+    assert!(explorer.loading.is_empty() && explorer.peeking.is_empty() && !explorer.children.contains_key(&dir.join("shut")));
+    assert_eq!((explorer.sel.cursor.clone(), explorer.flipped.len()), (state.cursor, 1));
+    let mut kept = explorer.tree_state().expanded;
+    kept.sort();
+    assert_eq!(kept, state.expanded);
+
+    explorer.toggle_folders(Some(dir.join("shut")), 0.0);
+    assert_eq!((explorer.opened.clone(), explorer.rows.len()), (Some(dir.join("shut")), 6));
+    settle(&mut explorer);
+    assert!(names(&explorer).contains(&"c.txt"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn background_listing_reveals_a_nested_file_and_ends_for_a_missing_folder() {
+    let dir = temp("background-reveal");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    for file in ["src/a.ts", "src/a.js"] {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    let mut explorer = in_background(&dir);
+    (explorer.nest, explorer.nest_expand) = (true, false);
+    explorer.patterns = [("*.ts".to_owned(), "${capture}.js".to_owned())].into();
+    assert!(explorer.focus_file(&dir.join("src/a.js")));
+    settle(&mut explorer);
+    assert_eq!(names(&explorer), ["src", "a.ts", "a.js"]);
+    assert_eq!(explorer.sel.cursor, Some(dir.join("src/a.js")));
+
+    std::fs::write(dir.join("src/new.txt"), "").unwrap();
+    explorer.refresh();
+    explorer.want(&dir.join("src"));
+    explorer.sel.set(dir.join("src/new.txt"));
+    explorer.build();
+    assert_eq!((names(&explorer), explorer.sel.cursor.clone()), (vec!["src", "a.ts", "a.js"], Some(dir.join("src/new.txt"))));
+    settle(&mut explorer);
+    assert_eq!((names(&explorer), explorer.sel.cursor.clone()), (vec!["src", "a.ts", "a.js", "new.txt"], Some(dir.join("src/new.txt"))));
+
+    let mut gone = in_background(&dir.join("missing"));
+    settle(&mut gone);
+    assert!(gone.rows.is_empty() && gone.loading.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn renaming_only_the_case_never_replaces_another_file() {
+    let dir = temp("rename-case");
+    std::fs::write(dir.join("Foo"), "upper").unwrap();
+    std::fs::write(dir.join("bar"), "bar").unwrap();
+    let mut explorer = Explorer::new();
+    explorer.set_roots(vec![dir.clone()], vec![String::new()], None);
+    let mut rename = |to: &str| {
+        explorer.edit = Some(Edit { kind: EditKind::Rename, target: dir.join("Foo"), text: to.into(), focus: false });
+        explorer.commit_edit(&mut vec![]);
+        (explorer.edit.take(), explorer.error.take()).1
+    };
+    assert_eq!(rename("bar").as_deref(), Some("\"bar\" already exists here."));
+    assert_eq!(std::fs::read_to_string(dir.join("bar")).unwrap(), "bar");
+    if !dir.join("foo").exists() {
+        std::fs::write(dir.join("foo"), "lower").unwrap();
+        assert_eq!(rename("foo").as_deref(), Some("\"foo\" already exists here."));
+        assert_eq!(std::fs::read_to_string(dir.join("foo")).unwrap(), "lower");
+        std::fs::remove_file(dir.join("foo")).unwrap();
+    }
+    assert_eq!(rename("foo"), None);
+    assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name() == "foo"));
+    assert_eq!(std::fs::read_to_string(dir.join("foo")).unwrap(), "upper");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

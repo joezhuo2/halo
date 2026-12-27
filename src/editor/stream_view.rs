@@ -5,12 +5,14 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const STEP: usize = 1024;
 const MAX_HITS: usize = 200_000;
 const SHOWN: usize = 2000;
+const PIECE: u64 = 4 << 20;
 
 #[derive(Default)]
 pub struct Index {
@@ -67,6 +69,23 @@ pub fn scan(index: &Mutex<Index>, path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+fn skip_line(reader: &mut impl BufRead) -> bool {
+    let mut any = false;
+    while let Ok(found) = reader.fill_buf() {
+        if found.is_empty() {
+            break;
+        }
+        any = true;
+        let end = found.iter().position(|b| *b == b'\n');
+        let used = end.map_or(found.len(), |at| at + 1);
+        reader.consume(used);
+        if end.is_some() {
+            break;
+        }
+    }
+    any
+}
+
 pub fn read_lines(index: &Mutex<Index>, path: &Path, top: usize, count: usize) -> Vec<String> {
     let (start, skip, total) = {
         let index = index.lock().unwrap();
@@ -80,22 +99,21 @@ pub fn read_lines(index: &Mutex<Index>, path: &Path, top: usize, count: usize) -
     let mut reader = BufReader::with_capacity(1 << 16, file);
     let mut line = Vec::new();
     for _ in 0..skip {
-        line.clear();
-        if reader.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
+        if !skip_line(&mut reader) {
             return vec![];
         }
     }
     let mut out = Vec::with_capacity(count);
-    while out.len() < count.min(total.saturating_sub(top)) {
+    let wanted = count.min(total.saturating_sub(top));
+    while out.len() < wanted {
         line.clear();
         let read = reader.by_ref().take(SHOWN as u64 * 4).read_until(b'\n', &mut line).unwrap_or(0);
         if read == 0 {
             out.push(String::new());
             break;
         }
-        if !line.ends_with(b"\n") {
-            let mut rest = Vec::new();
-            let _ = reader.read_until(b'\n', &mut rest);
+        if !line.ends_with(b"\n") && out.len() + 1 < wanted {
+            skip_line(&mut reader);
         }
         let text = String::from_utf8_lossy(&line);
         out.push(text.trim_end_matches(['\n', '\r']).chars().take(SHOWN).map(|c| if c == '\t' { ' ' } else { c }).collect());
@@ -111,13 +129,22 @@ pub fn search(path: &Path, needle: &str, stop: &AtomicBool, hits: &Mutex<(Vec<us
     let (mut line, mut number, mut found) = (Vec::new(), 0, Vec::new());
     while !stop.load(Ordering::Relaxed) {
         line.clear();
-        if reader.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
+        let (mut any, mut hit) = (false, false);
+        while !stop.load(Ordering::Relaxed) && reader.by_ref().take(PIECE).read_until(b'\n', &mut line).unwrap_or(0) > 0 {
+            any = true;
+            if fold {
+                line.make_ascii_lowercase();
+            }
+            hit |= line.windows(needle.len()).any(|w| w == needle.as_slice());
+            if line.ends_with(b"\n") {
+                break;
+            }
+            line.drain(..line.len().saturating_sub(needle.len() - 1));
+        }
+        if !any {
             break;
         }
-        if fold {
-            line.make_ascii_lowercase();
-        }
-        if line.windows(needle.len()).any(|w| w == needle.as_slice()) {
+        if hit {
             found.push(number);
             if found.len() >= MAX_HITS {
                 break;
@@ -133,13 +160,16 @@ pub fn search(path: &Path, needle: &str, stop: &AtomicBool, hits: &Mutex<(Vec<us
     hits.1 = true;
 }
 
+type Lines = (usize, usize, u64, Vec<String>);
+
 pub struct StreamView {
     path: PathBuf,
     pub index: Arc<Mutex<Index>>,
     stop: Arc<AtomicBool>,
     top: usize,
     pub follow: bool,
-    cache: (usize, usize, u64, Vec<String>),
+    cache: Lines,
+    reading: Option<Receiver<Lines>>,
     query: String,
     searched: String,
     hits: Arc<Mutex<(Vec<usize>, bool)>>,
@@ -176,7 +206,7 @@ impl StreamView {
             }
         });
         let done = Arc::new(Mutex::new((vec![], true)));
-        StreamView { path, index, stop, top: 0, follow: false, cache: (usize::MAX, 0, 0, vec![]), query: String::new(), searched: String::new(), hits: done, search_stop: Arc::new(AtomicBool::new(false)), current: None, picked: None }
+        StreamView { path, index, stop, top: 0, follow: false, cache: (usize::MAX, 0, 0, vec![]), reading: None, query: String::new(), searched: String::new(), hits: done, search_stop: Arc::new(AtomicBool::new(false)), current: None, picked: None }
     }
 
     fn start_search(&mut self, ctx: &egui::Context) {
@@ -192,6 +222,29 @@ impl StreamView {
             search(&path, &needle, &stop, &hits);
             ctx.request_repaint();
         });
+    }
+
+    fn refresh(&mut self, rows: usize, scanned: u64, ctx: &egui::Context) {
+        let mut wait = Duration::ZERO;
+        loop {
+            match self.reading.as_ref().map(|rx| rx.recv_timeout(wait)) {
+                Some(Ok(lines)) => (self.cache, self.reading) = (lines, None),
+                Some(Err(RecvTimeoutError::Timeout)) => return,
+                Some(Err(RecvTimeoutError::Disconnected)) => self.reading = None,
+                None => {}
+            }
+            if (self.cache.0, self.cache.1, self.cache.2) == (self.top, rows, scanned) || !wait.is_zero() {
+                return;
+            }
+            let (tx, rx) = channel();
+            let (index, path, top, ctx) = (self.index.clone(), self.path.clone(), self.top, ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send((top, rows, scanned, read_lines(&index, &path, top, rows)));
+                ctx.request_repaint();
+            });
+            self.reading = Some(rx);
+            wait = Duration::from_millis(8);
+        }
     }
 
     fn step(&mut self, forward: bool, rows: usize) {
@@ -301,9 +354,7 @@ impl StreamView {
             self.top = max_top;
         }
         self.top = self.top.min(max_top);
-        if (self.cache.0, self.cache.1, self.cache.2) != (self.top, rows, scanned) {
-            self.cache = (self.top, rows, scanned, read_lines(&self.index, &self.path, self.top, rows));
-        }
+        self.refresh(rows, scanned, ui.ctx());
         let gutter = ((self.top + rows).to_string().len().max(4) as f32 + 2.0) * ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0'));
         let painter = ui.painter().with_clip_rect(body);
         let current = self.current.and_then(|c| self.hits.lock().unwrap().0.get(c).copied());
@@ -316,8 +367,9 @@ impl StreamView {
             self.picked = resp.interact_pointer_pos().map(|p| self.top + ((p.y - body.top()) / row_h) as usize);
         }
         for (i, text) in self.cache.3.iter().enumerate() {
-            let line = self.top + i;
-            let y = body.top() + i as f32 * row_h;
+            let line = self.cache.0 + i;
+            let Some(row) = line.checked_sub(self.top).filter(|row| *row < rows) else { continue };
+            let y = body.top() + row as f32 * row_h;
             let row = Rect::from_min_size(pos2(body.left(), y), vec2(body.width() - 10.0, row_h));
             if Some(line) == current || Some(line) == self.picked {
                 painter.rect_filled(row, CornerRadius::ZERO, ui::with_alpha(theme.accent, if Some(line) == current { 0.18 } else { 0.1 }));
@@ -338,7 +390,7 @@ impl StreamView {
         let thumb_top = track.top() + (track.height() - thumb_h) * if max_top == 0 { 0.0 } else { self.top as f32 / max_top as f32 };
         let thumb = Rect::from_min_size(pos2(track.left() + 2.0, thumb_top), vec2(6.0, thumb_h));
         painter.rect_filled(thumb, CornerRadius::same(3), ui::with_alpha(theme.text_dim, if bar_resp.hovered() || bar_resp.dragged() { 0.5 } else { 0.25 }));
-        let picked = self.picked.and_then(|p| p.checked_sub(self.top)).and_then(|i| self.cache.3.get(i)).cloned();
+        let picked = self.picked.and_then(|p| p.checked_sub(self.cache.0)).and_then(|i| self.cache.3.get(i)).cloned();
         resp.context_menu(|ui| {
             if ui::menu_item_with(ui, "Copy Line", "Copy Line", picked.is_some(), "").clicked() {
                 ui.ctx().copy_text(picked.clone().unwrap_or_default());
@@ -369,6 +421,38 @@ mod tests {
         }
         drop(stream);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_huge_line_is_shown_cut_off_and_searched_in_pieces() {
+        let path = std::env::temp_dir().join(format!("halo-one-line-{}.json", std::process::id()));
+        let mut text = vec![b'a'; PIECE as usize * 2 + 100];
+        text[PIECE as usize - 3..][..6].copy_from_slice(b"Needle");
+        text.extend_from_slice(b"\nsecond\nneedle");
+        std::fs::write(&path, &text).unwrap();
+        let index = Mutex::new(Index::default());
+        assert!(scan(&index, &path).unwrap());
+        let lines = read_lines(&index, &path, 0, 3);
+        assert_eq!((lines[0].len(), lines[1].as_str(), lines[2].as_str()), (SHOWN, "second", "needle"));
+        assert_eq!(read_lines(&index, &path, 1, 1), ["second"]);
+        for (needle, found) in [("needle", vec![0, 2]), ("Needle", vec![0]), ("missing", vec![])] {
+            let hits = Mutex::new((vec![], false));
+            search(&path, needle, &AtomicBool::new(false), &hits);
+            assert_eq!(hits.lock().unwrap().0, found, "{needle}");
+        }
+        let (ctx, mut stream) = (egui::Context::default(), StreamView::open(path.clone(), &egui::Context::default()));
+        for _ in 0..500 {
+            ctx.run_ui(Default::default(), |ui| {
+                stream.ui(ui, &Theme::dark(), Rect::from_min_size(ui.min_rect().min, vec2(600.0, 200.0)), 14.0);
+            }).textures_delta.clear();
+            if stream.cache.3.len() == 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(stream.cache.3[1], "second");
+        drop(stream);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

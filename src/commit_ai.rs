@@ -84,17 +84,16 @@ pub(crate) fn invocation(top: &Path) -> Result<(String, Vec<String>), String> {
         return Ok(crate::wsl::wrap(Some(top), "bash", &["-lic".into(), script.into()]));
     }
     let clis: [(&str, &[&str]); 2] = [("claude", &["-p"]), ("codex", &["exec", "-s", "read-only", "-"])];
-    let (cli, args, exe) = clis.into_iter().find_map(|(cli, args)| Some((cli, args, crate::ai::locate(cli)?)))
-        .ok_or("Install the Claude or Codex CLI to use AI features.")?;
-    let args = args.iter().map(|a| a.to_string());
-    Ok(match !cfg!(windows) || exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
-        true => (exe.to_string_lossy().into_owned(), args.collect()),
-        false => ("cmd.exe".into(), ["/c".to_owned(), cli.to_owned()].into_iter().chain(args).collect()),
-    })
+    let (exe, args) = clis.into_iter().find_map(|(cli, args)| Some((crate::ai::locate(cli)?, args))).ok_or("Install the Claude or Codex CLI to use AI features.")?;
+    Ok((exe.to_string_lossy().into_owned(), args.iter().map(|a| a.to_string()).collect()))
 }
 
 pub(crate) fn run(top: &Path, (program, args): (String, Vec<String>), input: &str, cancel: &AtomicBool) -> Result<String, String> {
+    if crate::trust::locked(top) {
+        return Err("AI requests are off because this folder is not trusted. Trust it first with Workspaces: Manage Workspace Trust.".into());
+    }
     let mut child = crate::terminal::hidden_command(&program)
+        .env(crate::trust::NO_PLANTED.0, crate::trust::NO_PLANTED.1)
         .args(&args)
         .current_dir(top)
         .stdin(Stdio::piped())

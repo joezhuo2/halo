@@ -226,7 +226,7 @@ impl DiffTab {
 
     fn new(load: &Load, left: String) -> Self {
         let crlf = left.contains("\r\n");
-        let left = left.replace("\r\n", "\n");
+        let left = if load.spec.right.is_none() { left.trim_start_matches('\u{feff}') } else { &left }.replace("\r\n", "\n");
         let rope = Rope::from_str(&left);
         let hl = Highlighter::new(Some(&load.top.join(&load.spec.rel)), &rope);
         Self {
@@ -386,7 +386,7 @@ fn picks(hunks: &[Hunk], ranges: &[Range<usize>]) -> (HashSet<usize>, HashSet<us
 }
 
 fn staged(index: &str, right: &str, ranges: &[Range<usize>]) -> Option<String> {
-    let hunks = diff::lines(index, right);
+    let hunks = diff::lines_with(index, right, false);
     let (gone, added) = picks(&hunks, ranges);
     if gone.is_empty() && added.is_empty() {
         return None;
@@ -395,9 +395,9 @@ fn staged(index: &str, right: &str, ranges: &[Range<usize>]) -> Option<String> {
 }
 
 fn unstaged(head: &str, index: &str, right: &str, ranges: &[Range<usize>]) -> Option<String> {
-    let work = diff::lines(index, right);
+    let work = diff::lines_with(index, right, false);
     let lines: Vec<Range<usize>> = ranges.iter().cloned().flatten().filter_map(|line| old_line(&work, line)).map(|line| line..line + 1).collect();
-    let hunks = diff::lines(head, index);
+    let hunks = diff::lines_with(head, index, false);
     let (gone, added) = picks(&hunks, &lines);
     if gone.is_empty() && added.is_empty() {
         return None;
@@ -468,7 +468,7 @@ impl Diffs {
                 let rel = format!("{}{name}", lines.next().unwrap_or_default().trim());
                 let text = crate::git::exec(&top, &["show", &format!("HEAD:{rel}")]).unwrap_or_default();
                 let crlf = text.contains("\r\n");
-                let text = Arc::new(text.replace("\r\n", "\n"));
+                let text = Arc::new(text.trim_start_matches('\u{feff}').replace("\r\n", "\n"));
                 Base { top, rel, text, crlf, model: Model::default(), version: 0, at: Instant::now() }
             });
             let _ = tx.send(Msg::Base(doc, result.map_err(|_| format!("{name} is not in a Git repository."))));
@@ -493,14 +493,15 @@ impl Diffs {
             let index = crate::git::exec(&top, &["show", &format!(":{rel}")]).map_err(|_| format!("{rel} has no staged version yet. Stage the whole file first."));
             let result = index.and_then(|index| {
                 let crlf = index.contains("\r\n");
-                let plain = index.replace("\r\n", "\n");
+                let mark = if index.starts_with('\u{feff}') { "\u{feff}" } else { "" };
+                let plain = index.trim_start_matches('\u{feff}').replace("\r\n", "\n");
                 let mut next = if only { None } else { staged(&plain, &right, &ranges).map(|target| (target, "Change staged.")) };
                 if next.is_none() && (only || either) {
-                    let head = crate::git::exec(&top, &["show", &format!("HEAD:{rel}")]).unwrap_or_default().replace("\r\n", "\n");
+                    let head = crate::git::exec(&top, &["show", &format!("HEAD:{rel}")]).unwrap_or_default().trim_start_matches('\u{feff}').replace("\r\n", "\n");
                     next = unstaged(&head, &plain, &right, &ranges).map(|target| (target, "Change unstaged."));
                 }
                 match next {
-                    Some((target, done)) => apply(&top, &diff::patch(&rel, &index, &eol(&target, crlf)), false).map(|_| done),
+                    Some((target, done)) => apply(&top, &diff::patch(&rel, &index, &eol(&format!("{mark}{target}"), crlf)), false).map(|_| done),
                     None => Ok(if only { "This change is not staged." } else { "This change is already staged." }),
                 }
             });
@@ -784,7 +785,11 @@ impl Editors {
             .groups
             .iter()
             .enumerate()
-            .find_map(|(g, group)| Some((g, group.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.title == load.title))?)));
+            .find_map(|(g, group)| Some((g, group.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.title == load.title && d.top == load.top && d.spec.rel == load.spec.rel))?)))
+            .filter(|(g, t)| {
+                let old = self.groups[*g].tabs[*t].doc;
+                self.find_doc(&path) == Some(old) || !self.docs.get(&old).is_some_and(Doc::dirty)
+            });
         let doc = match &right {
             None => match self.find_doc(&path) {
                 Some(id) => {
@@ -919,7 +924,7 @@ impl Editors {
         let area = body.with_min_y(body.top() + BAR).with_max_y(body.bottom() - dock(d, body));
         let starts = &tab.rows.1;
         let Some(rows) = starts.last().map(|r| *r as usize) else { return };
-        let id = Id::new(("diff_view", &d.title));
+        let id = Id::new(("diff_view", &d.spec.rel, &d.title));
         if !d.inline {
             let left = area.with_max_x(area.center().x - GAP / 2.0);
             paint_left(ui, theme, d, left, starts, settings);
@@ -1893,6 +1898,81 @@ mod tests {
         editors.exec(&Command::GoTo(2, 1), &settings, &ctx);
         editors.exec(&Command::RevertHunk, &settings, &ctx);
         assert_eq!(active(&editors).1.rope.to_string(), "one\ntwo\nthree\nfour\nfive\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_diff_of_another_file_with_the_same_name_keeps_unsaved_edits() {
+        let ctx = egui::Context::default();
+        let dir = repo("same-name", "one\n");
+        for folder in ["a", "b"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            std::fs::write(dir.join(folder).join("x.txt"), "one\n").unwrap();
+        }
+        crate::git::exec(&dir, &["add", "."]).unwrap();
+        std::fs::write(dir.join("a/x.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("b/x.txt"), "three\n").unwrap();
+        let mut editors = Editors::new();
+        assert!(editors.compare("x.txt (changes)", &strings(&["diff", "--", "a/x.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the first diff", |e| !e.groups[0].tabs.is_empty());
+        let first = editors.groups[0].tabs[0].doc;
+        frame(&ctx, &mut editors, vec![Event::Text("X".into())]);
+        assert_eq!(editors.docs[&first].buf.rope.to_string(), "Xtwo\n");
+        assert!(editors.compare("x.txt (changes)", &strings(&["diff", "--", "b/x.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the second diff", |e| e.groups[0].tabs.len() == 2);
+        assert_eq!(editors.docs[&first].buf.rope.to_string(), "Xtwo\n");
+        assert_eq!(active(&editors).1.rope.to_string(), "three\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stages_the_shown_lines_of_a_change_that_repeats_its_neighbours() {
+        let test = |name: &str| format!("    #[test]\n    fn {name}() {{\n        {name}!();\n    }}\n");
+        let before = format!("mod tests {{\n{}\n{}}}\n", test("a"), test("c"));
+        let after = format!("mod tests {{\n{}\n{}\n{}}}\n", test("a"), test("b"), test("c"));
+        let shown: Vec<Range<usize>> = diff::lines_with(&before, &after, false).into_iter().map(|h| h.right).collect();
+        assert!(shown.len() == 1 && shown[0] == (6..11));
+        assert_eq!(staged(&before, &after, &shown), Some(after.clone()));
+        assert_eq!(unstaged(&before, &after, &after, &shown), Some(before));
+    }
+
+    #[test]
+    fn a_byte_order_mark_survives_stage_unstage_and_revert() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let old = "\u{feff}one\r\ntwo\r\nthree\r\nfour\r\n";
+        let new = "\u{feff}ONE\r\ntwo\r\nthree\r\nFOUR\r\n";
+        let dir = repo("bom", old);
+        std::fs::write(dir.join("a.txt"), new).unwrap();
+        let index = || crate::git::exec(&dir, &["show", ":a.txt"]).unwrap();
+        let mut editors = Editors::new();
+        assert!(editors.compare("a.txt (changes)", &strings(&["diff", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the diff tab", |e| !e.groups[0].tabs.is_empty());
+        assert_eq!(hunks(&editors), 2);
+        editors.exec(&Command::GoTo(4, 1), &settings, &ctx);
+        editors.exec(&Command::StageHunk, &settings, &ctx);
+        settle(&ctx, &mut editors, "the staged last line", |e| hunks(e) == 1);
+        assert_eq!(index(), old.replace("four", "FOUR"));
+        editors.exec(&Command::GoTo(1, 1), &settings, &ctx);
+        editors.exec(&Command::StageHunk, &settings, &ctx);
+        settle(&ctx, &mut editors, "the staged first line", |e| hunks(e) == 0);
+        assert_eq!(index(), new);
+
+        assert!(editors.compare("a.txt (staged)", &strings(&["diff", "--cached", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the staged diff", |e| active(e).0.diff.as_ref().is_some_and(|d| d.title == "a.txt (staged)"));
+        editors.exec(&Command::GoTo(1, 1), &settings, &ctx);
+        editors.exec(&Command::UnstageHunk, &settings, &ctx);
+        settle(&ctx, &mut editors, "the unstaged first line", |e| hunks(e) == 1);
+        assert_eq!(index(), old.replace("four", "FOUR"));
+
+        assert!(editors.compare("a.txt (changes)", &strings(&["diff", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the diff again", |e| active(e).0.diff.as_ref().is_some_and(|d| d.title == "a.txt (changes)"));
+        editors.exec(&Command::GoTo(1, 1), &settings, &ctx);
+        editors.exec(&Command::RevertHunk, &settings, &ctx);
+        let (g, t) = editors.active_tab().unwrap();
+        let id = editors.groups[g].tabs[t].doc;
+        assert!(editors.save_doc(id, false));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), new.replace("ONE", "one"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -223,7 +223,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
-| Panel tab header + buttons (new terminal, close `X`) | Tab labels, right-aligned icons | `terminal.rs` | `BottomPanel::header` |
+| Panel tab header + buttons (new terminal, close `X`) | Tab labels, a `…` menu for tabs that do not fit, right-aligned icons | `terminal.rs` | `BottomPanel::header` |
 | Panel body dispatch | Chooses the tab body | `terminal.rs` | `BottomPanel::body`, `enum PanelTab` |
 | Terminal groups / split panes | Tabs of terminals, side list | `terminal.rs` | `BottomPanel::terminals`, `struct Group`, `BottomPanel::split` |
 | Terminal grid (cells, cursor, selection, scrollback) | Shell output | `terminal.rs` | `Terminal::ui`, `struct Terminal` |
@@ -342,7 +342,7 @@ floating: [continue][step][...] toolbar, top-centre
 | About dialog | Logo, version | `app.rs` | `Halo::dialogs` |
 | Unsaved changes on exit | Save All / Don't Save / Cancel | `app.rs` | `Halo::dialogs` (`confirm_exit`) |
 | Restart / update dialog | Update ready | `update.rs` | `Halo::restart_dialog` |
-| Workspace trust prompt | Trust folder | `trust.rs` | `Prompt::ui` |
+| Workspace trust prompt | Trust folder; until then Source Control says why it is empty and offers Manage Workspace Trust (`scm.rs`, `Scm::ui`) | `trust.rs` | `Prompt::ui` |
 | Profiles dialog | Profile picker/editor | `profiles.rs` | `Dialog::ui` |
 | Run-with-args form | Parameter form | `run_form.rs` | `Form::ui` |
 | Accessibility help | Keyboard help overlay | `a11y.rs` | `help_ui` |

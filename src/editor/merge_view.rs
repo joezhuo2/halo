@@ -1,4 +1,4 @@
-use super::buffer::{After, Document, Kind, Sel};
+use super::buffer::{After, Document, Encoding, Kind, Sel};
 use super::diff;
 use super::diff_view::hatch;
 use super::highlight::Highlighter;
@@ -100,6 +100,8 @@ pub(super) struct Stages {
     rel: String,
     texts: [String; 3],
     names: [String; 2],
+    bom: bool,
+    gone: [bool; 2],
 }
 
 fn stages(path: &Path) -> Result<Stages, String> {
@@ -114,10 +116,13 @@ fn stages(path: &Path) -> Result<Stages, String> {
     if current.is_err() && incoming.is_err() {
         return Err(format!("{name} has no merge conflict in Git."));
     }
+    let gone = [base.is_ok() && incoming.is_err(), base.is_ok() && current.is_err()];
     let texts = [base, current, incoming].map(Result::unwrap_or_default);
     if texts.iter().any(|t| t.as_bytes().iter().take(8000).any(|b| *b == 0)) {
         return Err(format!("{name} is a binary file, so the merge editor cannot show it."));
     }
+    let bom = texts[1..].iter().any(|t| t.starts_with('\u{feff}'));
+    let texts = texts.map(|t| t.trim_start_matches('\u{feff}').to_owned());
     let label = |rev: &str| {
         let hash = crate::git::exec(&top, &["rev-parse", "-q", "--verify", rev]).ok()?;
         let named = crate::git::exec(&top, &["name-rev", "--name-only", "--no-undefined", rev]).unwrap_or_default();
@@ -127,7 +132,22 @@ fn stages(path: &Path) -> Result<Stages, String> {
     let incoming = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].into_iter().find_map(label).unwrap_or_default();
     let branch = crate::git::exec(&top, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default().trim().to_owned();
     let current = if branch.is_empty() || branch == "HEAD" { label("HEAD").unwrap_or_default() } else { branch };
-    Ok(Stages { top, rel, texts, names: [incoming, current] })
+    Ok(Stages { top, rel, texts, names: [incoming, current], bom, gone })
+}
+
+fn untouched(buf: &Document, texts: &[String; 3]) -> bool {
+    let model = Merge::new(&texts[0], &texts[1], &texts[2]);
+    let lines = |a: usize, b: usize| buf.text_of(buf.line_start(a), if b < buf.lines() { buf.line_start(b) } else { buf.len() });
+    let (mut current, mut incoming, mut at) = (String::new(), String::new(), 0);
+    for [start, base, mid, end] in buf.conflicts() {
+        let before = lines(at, start);
+        current += &(before.clone() + &lines(start + 1, base));
+        incoming += &(before + &lines(mid + 1, end));
+        at = end + 1;
+    }
+    let rest = if at < buf.lines() { lines(at, buf.lines()) } else { String::new() };
+    let same = |text: String, state| merge::same(text.trim_start_matches('\u{feff}'), &model.whole(state));
+    same(current + &rest, State::Current) && same(incoming + &rest, State::Incoming)
 }
 
 enum Msg {
@@ -139,6 +159,7 @@ pub(super) struct Merges {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     confirm: Option<u64>,
+    ask: Option<(PathBuf, Stages)>,
     at: Option<usize>,
     refresh: bool,
 }
@@ -146,7 +167,7 @@ pub(super) struct Merges {
 impl Default for Merges {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, confirm: None, at: None, refresh: false }
+        Self { tx, rx, confirm: None, ask: None, at: None, refresh: false }
     }
 }
 
@@ -161,6 +182,7 @@ pub(super) struct MergeTab {
     top: PathBuf,
     rel: String,
     names: [String; 2],
+    gone: [bool; 2],
     model: Merge,
     panes: [Pane; 3],
     marks: HashMap<(usize, usize), Vec<Range<usize>>>,
@@ -207,6 +229,7 @@ impl MergeTab {
             top: stages.top,
             rel: stages.rel,
             names: stages.names,
+            gone: stages.gone,
             model,
             panes,
             marks,
@@ -227,6 +250,14 @@ impl MergeTab {
             (self.rows, self.pads) = self.model.align(&self.ranges, self.base);
             self.synced = buf.version;
         }
+    }
+
+    fn deletes(&self) -> bool {
+        self.model.conflicts().any(|k| match self.model.chunks[k].state {
+            State::Incoming => self.gone[0],
+            State::Current => self.gone[1],
+            _ => false,
+        })
     }
 
     fn conflict_at(&self, line: usize) -> Option<usize> {
@@ -278,14 +309,14 @@ impl Editors {
                         let _ = self.merges.tx.send(Msg::Loaded(path, Ok(stages)));
                         break;
                     }
-                    self.place_merge(&path, stages);
+                    self.place_merge(&path, stages, false);
                 }
-                Msg::Staged(path, Ok(rel)) => {
+                Msg::Staged(path, Ok(done)) => {
                     while let Some((g, t)) = self.merge_tab_of(&path) {
                         self.close_tab(g, t);
                     }
                     self.merges.refresh = true;
-                    self.banner = notice(format!("Merge completed, {rel} is staged."));
+                    self.banner = notice(done);
                 }
                 Msg::Loaded(_, Err(error)) | Msg::Staged(_, Err(error)) => self.banner = Some((error, None)),
             }
@@ -297,7 +328,7 @@ impl Editors {
         self.groups.iter().enumerate().find_map(|(g, group)| Some((g, found(group)?)))
     }
 
-    fn place_merge(&mut self, path: &Path, stages: Stages) {
+    fn place_merge(&mut self, path: &Path, stages: Stages, replace: bool) {
         let id = match self.find_doc(path) {
             Some(id) => {
                 self.load_now(id);
@@ -320,9 +351,18 @@ impl Editors {
                 self.groups[g].tabs.len() - 1
             }
         };
+        if !replace && self.docs.get(&id).is_some_and(|d| !d.buf.conflicts().is_empty() && !untouched(&d.buf, &stages.texts)) {
+            (self.groups[g].active, self.want_focus) = (t, true);
+            self.merges.ask = Some((path.to_path_buf(), stages));
+            return;
+        }
+        let bom = stages.bom;
         let mut m = MergeTab::new(path, stages);
         let (Some(doc), tab) = (self.docs.get_mut(&id), &mut self.groups[g].tabs[t]) else { return };
         if !doc.buf.conflicts().is_empty() {
+            if bom && doc.buf.encoding == Encoding::Utf8 {
+                doc.buf.encoding = Encoding::Utf8Bom;
+            }
             let result = m.model.render();
             doc.buf.apply(&mut tab.sels, vec![(0, doc.buf.len(), result)], Kind::Other, After::Carets);
         }
@@ -550,19 +590,54 @@ impl Editors {
 
     fn complete_merge(&mut self, doc_id: u64, ctx: &egui::Context) {
         let tabs = self.groups.iter().flat_map(|g| &g.tabs).filter(|t| t.doc == doc_id);
-        let Some((top, rel, path)) = tabs.filter_map(|t| t.merge.as_ref()).map(|m| (m.top.clone(), m.rel.clone(), m.path.clone())).next() else { return };
-        if !self.save_doc(doc_id, false) {
+        let Some((top, rel, path, deletes)) = tabs.filter_map(|t| t.merge.as_ref()).map(|m| (m.top.clone(), m.rel.clone(), m.path.clone(), m.deletes())).next() else { return };
+        if self.docs.get(&doc_id).is_some_and(|d| !d.buf.conflicts().is_empty()) {
+            self.banner = notice(format!("{rel} still has conflict markers. Resolve them first."));
+            return;
+        }
+        let deletes = deletes && self.docs.get(&doc_id).is_some_and(|d| d.buf.len() == 0);
+        if !deletes && !self.save_doc(doc_id, false) {
             return;
         }
         let (tx, ctx) = (self.merges.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let staged = crate::git::exec(&top, &["add", "--", &rel]).map(|_| rel.clone()).map_err(|e| format!("Git could not stage {rel}: {e}"));
+            let (args, done) = if deletes { (&["rm", "-q", "-f", "--"][..], "deleted") } else { (&["add", "--"][..], "staged") };
+            let args: Vec<&str> = ["--literal-pathspecs"].iter().chain(args).copied().chain([rel.as_str()]).collect();
+            let staged = crate::git::exec(&top, &args).map(|_| format!("Merge completed, {rel} is {done}.")).map_err(|e| format!("Git could not stage {rel}: {e}"));
             let _ = tx.send(Msg::Staged(path, staged));
             ctx.request_repaint();
         });
     }
 
+    fn merge_ask(&mut self, ctx: &egui::Context) {
+        let Some((path, stages)) = self.merges.ask.take() else { return };
+        let mut choice = None;
+        let modal = ui::modal(ctx, "merge_replace", ui::Enter::Primary, |ui, keys| {
+            ui::outline(ui);
+            ui.set_width(360.0);
+            ui.heading("Replace your edits?");
+            ui.label(format!("{} was edited since the merge stopped. The merge editor starts again from Git's versions, so those edits would be lost.", stages.rel));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                for (i, label) in ["Keep My Text", "Replace"].into_iter().enumerate() {
+                    if keys.choice(ui, label, i == 0) {
+                        choice = Some(i);
+                    }
+                }
+            });
+        });
+        if choice.is_none() && modal.should_close() {
+            choice = Some(0);
+        }
+        match choice {
+            Some(1) => self.place_merge(&path, stages, true),
+            Some(_) => self.want_focus = true,
+            None => self.merges.ask = Some((path, stages)),
+        }
+    }
+
     pub(super) fn merge_dialog(&mut self, ctx: &egui::Context) {
+        self.merge_ask(ctx);
         let Some(doc_id) = self.merges.confirm else { return };
         let tabs = self.groups.iter().flat_map(|g| &g.tabs).filter(|t| t.doc == doc_id);
         let Some(left) = tabs.filter_map(|t| t.merge.as_ref()).map(|m| m.model.remaining()).next() else {
@@ -624,6 +699,10 @@ mod tests {
     }
 
     fn conflict_repo(name: &str) -> PathBuf {
+        conflict_of(name, "one\ntwo\nthree\nfour\nfive\n", Some("one\nTWO theirs\nand more\nthree\nfour\nFIVE\n"), "one\nTWO ours\nthree\nfour\nfive\n")
+    }
+
+    fn conflict_of(name: &str, base: &str, theirs: Option<&str>, ours: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("halo-merge-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -635,13 +714,19 @@ mod tests {
             std::fs::write(dir.join("a.txt"), text).unwrap();
             run(&["commit", "-q", "-am", message]).unwrap();
         };
-        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+        std::fs::write(dir.join("a.txt"), base).unwrap();
         run(&["add", "."]).unwrap();
         run(&["commit", "-q", "-m", "base"]).unwrap();
         run(&["checkout", "-q", "-b", "feature"]).unwrap();
-        commit("one\nTWO theirs\nand more\nthree\nfour\nFIVE\n", "theirs");
+        match theirs {
+            Some(text) => commit(text, "theirs"),
+            None => {
+                run(&["rm", "-q", "a.txt"]).unwrap();
+                run(&["commit", "-q", "-m", "theirs"]).unwrap();
+            }
+        }
         run(&["checkout", "-q", "trunk"]).unwrap();
-        commit("one\nTWO ours\nthree\nfour\nfive\n", "ours");
+        commit(ours, "ours");
         assert!(run(&["merge", "-q", "feature"]).is_err());
         dir
     }
@@ -753,6 +838,65 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), resolved);
         assert_eq!(crate::git::exec(&dir, &["show", ":a.txt"]).unwrap(), resolved);
         assert_eq!(crate::git::exec(&dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn asks_before_it_replaces_a_file_that_was_resolved_by_hand() {
+        let dir = conflict_of("asks", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", Some("1\nB\n3\n4\n5\n6\n7\nD\n9\n"), "1\nb\n3\n4\n5\n6\n7\nd\n9\n");
+        let (ctx, settings) = (egui::Context::default(), Settings::default());
+        let file = dir.join("a.txt");
+        let marked = std::fs::read_to_string(&file).unwrap();
+        assert!(untouched(&Document::load(&file).unwrap(), &stages(&file).unwrap().texts), "{marked}");
+        let end = marked.find(">>>>>>>").unwrap();
+        let end = end + marked[end..].find('\n').unwrap() + 1;
+        let mine = format!("1\nby hand\n{}", &marked[end..]);
+        std::fs::write(&file, &mine).unwrap();
+        let mut editors = Editors::new();
+        editors.open_merge(&file, &ctx);
+        settle(&ctx, &mut editors, "the question", |e| e.merges.ask.is_some());
+        let text = |e: &Editors| e.docs[&e.groups[0].tabs[0].doc].buf.rope.to_string();
+        assert!(text(&editors) == mine && editors.groups[0].tabs[0].merge.is_none());
+        let (path, stages) = editors.merges.ask.take().unwrap();
+        editors.place_merge(&path, stages, true);
+        assert!(text(&editors) == "1\n2\n3\n4\n5\n6\n7\n8\n9\n" && editors.groups[0].tabs[0].merge.is_some());
+        editors.exec(&Command::Undo, &settings, &ctx);
+        editors.exec(&Command::MergeComplete, &settings, &ctx);
+        assert_eq!(text(&editors), mine);
+        assert!(editors.banner.as_ref().is_some_and(|b| b.0.contains("conflict markers")), "{:?}", editors.banner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_byte_order_mark_survives_the_merge_editor() {
+        for (name, line) in [("bom-first", 1), ("bom-later", 2)] {
+            let text = |word: &str| format!("\u{feff}{}\n{}\nend\n", if line == 1 { word } else { "one" }, if line == 2 { word } else { "two" });
+            let dir = conflict_of(name, &text("base"), Some(&text("theirs")), &text("ours"));
+            let (ctx, settings) = (egui::Context::default(), Settings::default());
+            let mut editors = Editors::new();
+            editors.open_merge(&dir.join("a.txt"), &ctx);
+            settle(&ctx, &mut editors, "the merge tab", |e| e.groups[0].tabs.first().is_some_and(|t| t.merge.is_some()));
+            editors.exec(&Command::MergeAcceptIncoming, &settings, &ctx);
+            editors.exec(&Command::MergeComplete, &settings, &ctx);
+            settle(&ctx, &mut editors, "the staged merge", |e| e.groups[0].tabs.is_empty());
+            assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), text("theirs"));
+            assert_eq!(crate::git::exec(&dir, &["show", ":a.txt"]).unwrap(), text("theirs"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn accepting_the_side_that_deleted_the_file_deletes_it() {
+        let dir = conflict_of("deletes", "one\ntwo\n", None, "one\nTWO\n");
+        let (ctx, settings) = (egui::Context::default(), Settings::default());
+        let mut editors = Editors::new();
+        editors.open_merge(&dir.join("a.txt"), &ctx);
+        settle(&ctx, &mut editors, "the merge tab", |e| e.groups[0].tabs.first().is_some_and(|t| t.merge.is_some()));
+        editors.exec(&Command::MergeAcceptIncoming, &settings, &ctx);
+        editors.exec(&Command::MergeComplete, &settings, &ctx);
+        settle(&ctx, &mut editors, "the deleted file", |e| e.groups[0].tabs.is_empty());
+        assert!(!dir.join("a.txt").exists());
+        assert_eq!(crate::git::exec(&dir, &["ls-files"]).unwrap(), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

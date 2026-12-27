@@ -290,11 +290,15 @@ fn same_kind(default: &Value, value: &Value) -> bool {
 
 pub fn valid(map: Map<String, Value>, origin: &str, errors: &mut Vec<String>) -> Map<String, Value> {
     let defaults = defaults();
-    let deep = |key: &String, value: &Value| {
-        !(value.is_array() || value.is_object()) || serde_json::from_value::<Settings>(Value::Object(Map::from_iter([(key.clone(), value.clone())]))).is_ok()
-    };
-    let (good, bad): (Map<String, Value>, Map<String, Value>) =
-        map.into_iter().partition(|(k, v)| defaults.get(k).is_some_and(|d| same_kind(d, v)) && deep(k, v));
+    let fits = |map: Map<String, Value>| serde_json::from_value::<Settings>(Value::Object(map)).is_ok();
+    let (mut good, mut bad): (Map<String, Value>, Map<String, Value>) =
+        map.into_iter().partition(|(k, v)| defaults.get(k).is_some_and(|d| same_kind(d, v)));
+    if !fits(good.clone()) {
+        let (kept, wrong): (Map<String, Value>, Map<String, Value>) =
+            good.into_iter().partition(|(k, v)| fits(Map::from_iter([(k.clone(), v.clone())])));
+        good = kept;
+        bad.extend(wrong);
+    }
     for key in bad.keys() {
         let name = vscode_key(key).unwrap_or_else(|| key.clone());
         errors.push(format!("{origin}: the value of \"{name}\" is not valid, so it is not used."));
@@ -387,6 +391,9 @@ fn read_file(path: &Path, errors: &mut Vec<String>) -> Option<Map<String, Value>
             return None;
         }
     };
+    if text.trim_start_matches('\u{feff}').trim().is_empty() {
+        return Some(Map::new());
+    }
     match crate::jsonc::parse(&text) {
         Ok(Value::Object(map)) => Some(map),
         Ok(_) => {
@@ -541,7 +548,10 @@ fn change(path: &Path, nested: bool, layer: Layer, lang: Option<&str>, edits: &[
     } else {
         apply(&mut whole, layer, lang, edits);
     }
-    crate::settings::write(path, &whole);
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    if let Err(error) = crate::settings::update(path, &text, &whole) {
+        crate::ui::notify(format!("{} could not be written: {error}", path.display()));
+    }
     true
 }
 
@@ -617,6 +627,16 @@ mod tests {
     }
 
     #[test]
+    fn a_number_out_of_range_only_loses_its_own_setting() {
+        let mut errors = vec![];
+        let user = obj(json!({"tab_size": 3, "liveServer.settings.port": 70000, "terminals": [1], "editor.fontSize": 15}));
+        let (s, ..) = resolve(&[(&user, "settings.json")], &mut errors);
+        assert_eq!((s.tab_size, s.font_size, s.live_port), (3, 15.0, Settings::default().live_port));
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().any(|e| e.contains("liveServer.settings.port")) && errors.iter().any(|e| e.contains("terminal.integrated.profiles")));
+    }
+
+    #[test]
     fn a_change_keeps_what_others_wrote_and_leaves_an_unreadable_file_alone() {
         let dir = std::env::temp_dir().join(format!("halo-layers-write-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -630,6 +650,24 @@ mod tests {
         std::fs::write(&file, r#"{"folders": [], "settings": {"editor.fontSize": 15}}"#).unwrap();
         assert!(change(&file, true, Layer::Workspace, None, &edits));
         assert_eq!(read(), json!({"folders": [], "settings": {"editor.fontSize": 15, "editor.tabSize": 3}}));
+        let text = "{\r\n    // \"tab_size\": 9\r\n    \"theme\": \"light\", // mine\r\n    \"[rust]\": { \"tab_size\": 8 }, /* rust */\r\n}";
+        std::fs::write(&file, text).unwrap();
+        assert!(change(&file, false, Layer::User, None, &edits));
+        let added = text.replace("/* rust */", "/* rust */\r\n    \"tab_size\": 3,");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), added);
+        assert!(change(&file, false, Layer::User, Some("rust"), &edits));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), added.replace("\"tab_size\": 8", "\"tab_size\": 3"));
+        assert!(change(&file, false, Layer::User, None, &[("tab_size".to_owned(), None)]));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text.replace("\"tab_size\": 8", "\"tab_size\": 3"));
+        assert!(!dir.join("settings.json.bak").exists());
+        for blank in ["", "\r\n", "\u{feff}"] {
+            std::fs::write(&file, blank).unwrap();
+            assert!(change(&file, false, Layer::User, None, &edits));
+            assert_eq!(read(), json!({"tab_size": 3}));
+        }
+        crate::settings::update(&file, "not json", &obj(json!({"a": 1}))).unwrap();
+        assert_eq!(read(), json!({"a": 1}));
+        assert!(std::fs::read_to_string(dir.join("settings.json.bak")).unwrap().contains("tab_size"));
         let latin = b"{\"theme\": \"light\"} // caf\xe9";
         std::fs::write(&file, latin).unwrap();
         let mut errors = vec![];

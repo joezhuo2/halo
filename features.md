@@ -290,7 +290,8 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
 - **EditorConfig** is built in: indentation, line endings, charset, trailing
   whitespace and final newline follow `.editorconfig` files.
 - **Hot exit:** unsaved and untitled files come back the next time Halo
-  opens. A file changed by another program reloads by itself within about a
+  opens, also after a crash: they are backed up two seconds after you stop
+  typing. A file changed by another program reloads by itself within about a
   second. When a file you changed also changes on disk, a bar offers Compare,
   Use Disk Version and Overwrite.
 - **Process Explorer** (Developer: Open Process Explorer): CPU and memory of
@@ -628,7 +629,8 @@ Each of these can be switched off under **Settings > Text Editor**.
   reloads the page; a change to CSS only swaps the styles without a reload.
   `Alt+L Alt+C` or the status bar item stops it. Settings under
   `liveServer.settings.*` set the host, port, ignored folders and whether a
-  browser opens.
+  browser opens. The server answers only to its own address and never serves
+  hidden files such as `.env` or `.git`.
 
 ## Live Share
 

@@ -22,6 +22,27 @@ struct Vars {
     all: Workspace,
 }
 
+fn linux_vars(vars: &Vars) -> Vars {
+    let linux = |path: &Path| PathBuf::from(crate::wsl::shell_path(path));
+    let mut vars = Vars { workspace: linux(&vars.workspace), file: vars.file.as_deref().map(linux), all: vars.all.clone() };
+    vars.all.folders.iter_mut().for_each(|f| f.path = linux(&f.path));
+    vars
+}
+
+fn wsl_args(cwd: &Path, process: bool, command: &str, args: &[String]) -> (String, Vec<String>) {
+    let line = std::iter::once(command.to_owned()).chain(args.iter().map(|a| quote(a))).collect::<Vec<_>>().join(" ");
+    let (program, args) = match process {
+        true => crate::wsl::wrap(Some(cwd), command, args),
+        false => crate::wsl::wrap(Some(cwd), "sh", &["-lc".to_owned(), line]),
+    };
+    (program, crate::docker::native(args))
+}
+
+fn wslenv(env: &mut BTreeMap<String, String>, outer: Option<String>) {
+    let names = outer.into_iter().filter(|v| !v.is_empty()).chain(env.keys().filter(|k| *k != "WSLENV").cloned()).collect::<Vec<_>>().join(":");
+    env.insert("WSLENV".to_owned(), names);
+}
+
 fn substitute(text: &str, vars: &Vars) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = text;
@@ -1034,14 +1055,25 @@ impl Tasks {
         let label = run.sched.nodes[node].label.clone();
         let def = self.def(&label).cloned().ok_or_else(|| format!("There is no task named '{label}'."))?;
         let vars = &Vars { workspace: def.folder.clone(), ..run.vars.clone() };
-        let command = substitute(&def.command, vars)?;
-        let args = def.args.iter().map(|a| substitute(a, vars)).collect::<Result<Vec<_>, _>>()?;
-        let env = def.env.iter().map(|(k, v)| Ok((k.clone(), substitute(v, vars)?))).collect::<Result<BTreeMap<_, _>, String>>()?;
         let cwd = match &def.cwd {
-            Some(cwd) => vars.workspace.join(substitute(cwd, vars)?),
+            Some(cwd) => match substitute(cwd, vars)? {
+                linux if linux.starts_with('/') && crate::wsl::parse(&vars.workspace).is_some() => crate::wsl::local(&vars.workspace, &linux),
+                cwd => vars.workspace.join(cwd),
+            },
             None => vars.workspace.clone(),
         };
-        let (program, args) = launch_args(def.process, &command, &args);
+        let wsl = crate::wsl::parse(&cwd).is_some();
+        let vars = &if wsl { linux_vars(vars) } else { vars.clone() };
+        let command = substitute(&def.command, vars)?;
+        let args = def.args.iter().map(|a| substitute(a, vars)).collect::<Result<Vec<_>, _>>()?;
+        let mut env = def.env.iter().map(|(k, v)| Ok((k.clone(), substitute(v, vars)?))).collect::<Result<BTreeMap<_, _>, String>>()?;
+        if wsl && !env.is_empty() {
+            wslenv(&mut env, std::env::var("WSLENV").ok());
+        }
+        let (program, args) = match wsl {
+            true => wsl_args(&cwd, def.process, &command, &args),
+            false => launch_args(def.process, &command, &args),
+        };
         let owners: Vec<&str> = def.matchers.iter().map(|m| m.owner.as_str()).collect();
         self.problems.retain(|p| !owners.contains(&p.owner.as_str()));
         let pane = bottom.run_task(&label, (program.as_str(), args.as_slice()), &env, Some(&cwd), def.reveal && !run.quiet, ctx)?;
@@ -1144,8 +1176,7 @@ impl Halo {
                 let Some((raw, root)) = self.tasks.def(&label).map(|d| (d.raw.clone(), d.folder.clone())) else { return };
                 let label = self.tasks.def(&label).map_or(label, |d| d.base.clone());
                 let path = tasks_path(&root);
-                let existing = std::fs::read_to_string(&path).ok();
-                match with_default_build(existing.as_deref(), &label, &raw, os_key()) {
+                match crate::jsonc::load(&path).and_then(|text| with_default_build(text.as_deref(), &label, &raw, os_key())) {
                     Ok(text) => {
                         let _ = std::fs::create_dir_all(root.join(".vscode"));
                         match std::fs::write(&path, text) {
@@ -1501,6 +1532,22 @@ mod tests {
         assert_eq!(doc["tasks"][1]["group"]["isDefault"], true);
         assert_eq!(doc["tasks"].as_array().unwrap().len(), 2);
         assert!(with_default_build(Some("{"), "x", &raw, "linux").is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_task_in_a_wsl_folder_runs_inside_the_distribution() {
+        let root = PathBuf::from(r"\\wsl.localhost\My Distro\home\joe\my app");
+        let vars = linux_vars(&Vars { file: Some(root.join(r"src\main.c")), all: Workspace::single(root.clone()), workspace: root.clone() });
+        let ok = |t: &str| substitute(t, &vars).unwrap();
+        assert_eq!(ok("${workspaceFolder}|${file}|${relativeFile}"), "/home/joe/my app|/home/joe/my app/src/main.c|src/main.c");
+        let (program, args) = wsl_args(&root, false, "make", &["a b".to_owned()]);
+        assert_eq!(program, "wsl.exe");
+        assert_eq!(args, ["-d", "\"My Distro\"", "--cd", "\"/home/joe/my app\"", "-e", "sh", "-lc", r#""make \"a b\"""#]);
+        assert_eq!(wsl_args(&root, true, "gcc", &["a b".to_owned()]).1[4..], ["-e", "gcc", "\"a b\""]);
+        let mut env = BTreeMap::from([("A".to_owned(), "1".to_owned()), ("B".to_owned(), "2".to_owned())]);
+        wslenv(&mut env, Some("USER/u".to_owned()));
+        assert_eq!(env["WSLENV"], "USER/u:A:B");
     }
 
     #[test]

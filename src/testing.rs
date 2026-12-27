@@ -214,7 +214,7 @@ fn kill(pid: u32) {
     #[cfg(windows)]
     let _ = crate::terminal::hidden_command("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
     #[cfg(not(windows))]
-    let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).output();
+    let _ = std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).output();
 }
 
 fn stop(ctl: &Shared) {
@@ -229,7 +229,10 @@ fn stream(program: &str, args: &[String], cwd: &Path, ctl: &Shared, mut each: im
     if ctl.lock().unwrap().cancelled {
         return Err("Cancelled.".into());
     }
-    let spawned = crate::terminal::hidden_command(program).args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut command = crate::terminal::hidden_command(program);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let spawned = command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = spawned.map_err(|e| format!("Could not run {program}: {e}"))?;
     {
         let mut ctl = ctl.lock().unwrap();
@@ -273,8 +276,15 @@ fn tail(text: &str, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
-fn discover(root: &Path, kind: Kind, ctl: &Shared) -> Result<Vec<Test>, String> {
-    let (code, out, err) = capture(kind.program(), &tp::list_args(kind), root, ctl)?;
+fn program(kind: Kind, python: Option<&Path>) -> String {
+    match python.filter(|_| kind == Kind::Python) {
+        Some(python) => python.to_string_lossy().into_owned(),
+        None => kind.program().to_owned(),
+    }
+}
+
+fn discover(root: &Path, kind: Kind, python: Option<&Path>, ctl: &Shared) -> Result<Vec<Test>, String> {
+    let (code, out, err) = capture(&program(kind, python), &tp::list_args(kind), root, ctl)?;
     let tests = match kind {
         Kind::Rust => {
             let files: Vec<(PathBuf, String)> = tp::sources(root, &["rs"]).into_iter().filter_map(|p| Some((p.clone(), std::fs::read_to_string(&p).ok()?))).collect();
@@ -313,8 +323,7 @@ fn read_coverage(kind: Kind, root: &Path, cover: &Path) -> Vec<(PathBuf, Hits)> 
     tp::lcov(&text).into_iter().map(|(file, hits)| (root.join(file), hits)).collect()
 }
 
-fn run_job(root: &Path, job: &Job, picked: &[Test], tx: &Sender<Msg>, ctl: &Shared, ctx: &egui::Context) -> Result<Finished, String> {
-    let program = job.kind.program();
+fn run_job(root: &Path, job: &Job, program: &str, picked: &[Test], tx: &Sender<Msg>, ctl: &Shared, ctx: &egui::Context) -> Result<Finished, String> {
     if job.coverage && let Some((args, notice)) = tp::coverage_check(job.kind, root) {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         if args.is_empty() || !capture(program, &args, root, ctl).is_ok_and(|r| r.0 == Some(0)) {
@@ -350,6 +359,7 @@ fn debug_build(root: &Path, test: &Test, ctl: &Shared) -> Result<Config, String>
 
 pub struct Testing {
     root: Option<PathBuf>,
+    python: Option<PathBuf>,
     parked: Vec<Testing>,
     loaded: bool,
     kinds: Vec<Kind>,
@@ -378,6 +388,7 @@ impl Default for Testing {
     fn default() -> Self {
         Self {
             root: None,
+            python: None,
             parked: vec![],
             loaded: false,
             kinds: vec![],
@@ -424,6 +435,14 @@ impl Testing {
         self.parked = parked;
     }
 
+    fn set_python(&mut self, python: Option<&Path>) {
+        let python = python.filter(|_| self.root.as_deref().is_some_and(|r| crate::wsl::parse(r).is_none()));
+        if self.python.as_deref() != python {
+            self.python = python.map(Path::to_path_buf);
+            self.loaded &= !self.kinds.contains(&Kind::Python) && !self.listing();
+        }
+    }
+
     fn ensure(&mut self, ctx: &egui::Context) {
         if !self.loaded && self.root.is_some() {
             self.refresh(ctx);
@@ -437,13 +456,13 @@ impl Testing {
         let (tx, rx) = channel();
         let ctl = Shared::default();
         self.listing.push(Proc { rx, ctl: ctl.clone() });
-        let ctx = ctx.clone();
+        let (ctx, python) = (ctx.clone(), self.python.clone());
         std::thread::spawn(move || {
             let kinds = tp::detect(&root);
             let _ = tx.send(Msg::Kinds(kinds.clone()));
             ctx.request_repaint();
             for kind in kinds {
-                let _ = tx.send(Msg::Listed(kind, discover(&root, kind, &ctl)));
+                let _ = tx.send(Msg::Listed(kind, discover(&root, kind, python.as_deref(), &ctl)));
                 ctx.request_repaint();
             }
         });
@@ -493,9 +512,10 @@ impl Testing {
         let picked: Vec<Test> = self.tests.iter().filter(|t| picks(&job)(t)).cloned().collect();
         let (tx, rx) = channel();
         let ctl = Shared::default();
+        let program = program(job.kind, self.python.as_deref());
         let (thread_job, thread_ctl, ctx) = (job.clone(), ctl.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let result = run_job(&root, &thread_job, &picked, &tx, &thread_ctl, &ctx);
+            let result = run_job(&root, &thread_job, &program, &picked, &tx, &thread_ctl, &ctx);
             let _ = tx.send(Msg::Done(result));
             ctx.request_repaint();
         });
@@ -963,6 +983,7 @@ impl Halo {
     pub(crate) fn testing_frame(&mut self, ctx: &egui::Context) {
         let folder = self.active_root();
         self.testing.set_root(folder.as_deref(), self.session.workspace.is_multi());
+        self.testing.set_python(self.editors.python.as_deref());
         self.testing.poll(ctx);
         for (path, line, delta) in std::mem::take(&mut self.editors.tests.edited) {
             self.testing.edited(&path, line, delta);
@@ -1044,6 +1065,36 @@ impl Halo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn cancelling_ends_the_programs_a_test_run_started() {
+        let ctl = Shared::default();
+        let other = ctl.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            stop(&other);
+        });
+        let started = std::time::Instant::now();
+        let _ = stream("sh", &["-c".to_owned(), "sleep 60; true".to_owned()], Path::new("."), &ctl, |_, _| {});
+        assert!(started.elapsed().as_secs() < 20);
+    }
+
+    #[test]
+    fn python_tests_use_the_chosen_interpreter() {
+        let chosen = Path::new("/w/.venv/bin/python");
+        assert_eq!(program(Kind::Python, Some(chosen)), "/w/.venv/bin/python");
+        assert_eq!(program(Kind::Python, None), Kind::Python.program());
+        assert_eq!(program(Kind::Rust, Some(chosen)), "cargo");
+        let mut testing = Testing { root: Some(PathBuf::from("/w")), loaded: true, kinds: vec![Kind::Python], ..Default::default() };
+        testing.set_python(None);
+        assert!(testing.loaded);
+        testing.set_python(Some(chosen));
+        assert!(!testing.loaded && testing.python.as_deref() == Some(chosen));
+        let mut wsl = Testing { root: Some(PathBuf::from(r"\\wsl.localhost\Ubuntu\w")), ..Default::default() };
+        wsl.set_python(Some(chosen));
+        assert_eq!(wsl.python, None);
+    }
 
     fn sample() -> Vec<Test> {
         let mut tests = vec![

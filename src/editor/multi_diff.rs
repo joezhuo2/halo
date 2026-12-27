@@ -71,6 +71,9 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
 }
 
 pub fn single(args: &[String], path: &str) -> Option<Vec<String>> {
+    if args.iter().any(|a| a == "--no-index") {
+        return None;
+    }
     let mut out: Vec<String> = match args.first().map(String::as_str) {
         Some("diff" | "show") => args.iter().take_while(|a| *a != "--").cloned().collect(),
         Some("stash") => {
@@ -98,8 +101,7 @@ impl MultiDiff {
         let (tx, rx) = channel();
         let (dir, list, ctx) = (top.clone(), args.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let list: Vec<&str> = list.iter().map(String::as_str).collect();
-            let _ = tx.send(crate::git::exec(&dir, &list));
+            let _ = tx.send(crate::history::diff_text(&dir, &list));
             ctx.request_repaint();
         });
         Self { title: title.to_owned(), top, args, rx: Some(rx), files: vec![], error: None, closed: HashSet::new() }

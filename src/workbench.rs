@@ -468,7 +468,7 @@ fn side_menu(ui: &mut Ui, right: bool, cmds: &mut Vec<Command>) {
 }
 
 impl Halo {
-    fn visible(&mut self, place: Place) -> &mut bool {
+    pub(crate) fn visible(&mut self, place: Place) -> &mut bool {
         match place {
             Place::Primary => &mut self.session.sidebar,
             Place::Secondary => &mut self.session.ai,
@@ -736,8 +736,10 @@ impl Halo {
 
     fn icon_strip(&mut self, ui: &mut Ui, rect: Rect, place: Place, vertical: bool) {
         let theme = self.theme.clone();
-        let size = if vertical { vec2(ACTIVITY, 44.0) } else { vec2(36.0, STRIP) };
         let tops = self.session.layout.tops(place);
+        let fixed = if place != Place::Primary { 0 } else if cfg!(windows) { 3 } else { 2 };
+        let room = if vertical { rect.height() } else { rect.width() } / (tops.len() + fixed).max(1) as f32;
+        let size = if vertical { vec2(ACTIVITY, room.clamp(20.0, 44.0)) } else { vec2(room.clamp(20.0, 36.0), STRIP) };
         let shown = self.session.layout.shown(place).filter(|_| self.is_visible(place));
         let primary = place == Place::Primary;
         let right = Edge::side(&self.settings.sidebar_location) == Edge::Right;

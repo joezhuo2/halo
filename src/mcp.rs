@@ -98,8 +98,16 @@ fn parse(text: &str) -> Result<Value, String> {
     Ok(doc)
 }
 
+pub fn load(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{} could not be read: {e}.", path.display())),
+    }
+}
+
 pub fn read(root: &Path) -> Result<Vec<Server>, String> {
-    let Ok(text) = std::fs::read_to_string(file(root)) else { return Ok(vec![]) };
+    let Some(text) = load(&file(root))? else { return Ok(vec![]) };
     let doc = parse(&text)?;
     Ok(doc.get("mcpServers").and_then(Value::as_object).map(|m| servers(m, false)).unwrap_or_default())
 }
@@ -110,10 +118,8 @@ pub fn to_map<'a>(list: impl IntoIterator<Item = &'a Server>) -> Map<String, Val
 
 pub fn write(root: &Path, list: &[Server]) -> Result<(), String> {
     let path = file(root);
-    let mut doc = match std::fs::read_to_string(&path) {
-        Ok(text) => parse(&text).map_err(|e| format!("{e} It was not changed."))?,
-        Err(_) => json!({}),
-    };
+    let doc = load(&path).and_then(|text| text.map_or(Ok(json!({})), |text| parse(&text)));
+    let mut doc = doc.map_err(|e| format!("{e} It was not changed."))?;
     let object = doc.as_object_mut().ok_or(".mcp.json must contain an object.")?;
     object.insert("mcpServers".into(), Value::Object(to_map(list.iter().filter(|s| !s.user))));
     let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n";
@@ -337,6 +343,27 @@ impl Manager {
         (self.open, self.form, self.remove, self.error, self.changed) = (true, None, None, error, false);
     }
 
+    fn put(&mut self, root: Option<&Path>, acts: &mut Vec<Act>, index: Option<usize>, server: Server) -> bool {
+        let (before, error, user) = (self.list.clone(), self.error.take(), server.user);
+        let old = index.map(|i| self.list[i].user).filter(|old| *old != user);
+        match index {
+            Some(i) => self.list[i] = server,
+            None => self.list.push(server),
+        }
+        self.save(root, acts, user);
+        if self.error.is_some() {
+            self.list = before;
+            return false;
+        }
+        if user {
+            self.error = error;
+        }
+        if let Some(old) = old {
+            self.save(root, acts, old);
+        }
+        true
+    }
+
     fn save(&mut self, root: Option<&Path>, acts: &mut Vec<Act>, user: bool) {
         self.changed = true;
         if user {
@@ -410,23 +437,13 @@ impl Manager {
                 if let Some(problem) = problem {
                     ui.colored_label(theme.text_dim, problem);
                 }
+                if let Some(error) = &self.error {
+                    ui.colored_label(theme.warning, error);
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(problem.is_none(), egui::Button::new("Save")).clicked() {
-                        let server = form.server();
-                        let mut scopes = vec![server.user];
-                        match form.index {
-                            Some(i) => {
-                                scopes.push(self.list[i].user);
-                                self.list[i] = server;
-                            }
-                            None => self.list.push(server),
-                        }
-                        scopes.dedup();
-                        for user in scopes {
-                            self.save(root, &mut acts, user);
-                        }
-                        keep = false;
+                        keep = !self.put(root, &mut acts, form.index, form.server());
                     }
                     if ui.button("Cancel").clicked() {
                         keep = false;
@@ -551,6 +568,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_failed_move_to_the_workspace_keeps_the_user_server() {
+        let root = dir("move");
+        std::fs::write(file(&root), "{ broken").unwrap();
+        let mine = Server { name: "mine".into(), spec: json!({"command": "x"}).as_object().unwrap().clone(), user: true };
+        let mut manager = Manager { list: vec![mine.clone()], ..Default::default() };
+        let mut acts = vec![];
+        let moved = Server { user: false, ..mine };
+        assert!(!manager.put(Some(&root), &mut acts, Some(0), moved.clone()));
+        assert!(acts.is_empty() && manager.list[0].user && manager.error.is_some());
+        std::fs::remove_file(file(&root)).unwrap();
+        assert!(manager.put(Some(&root), &mut acts, Some(0), moved));
+        assert!(matches!(&acts[..], [Act::SaveUser(left)] if left.is_empty()) && manager.error.is_none());
+        assert_eq!(read(&root).unwrap()[0].name, "mine");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_replaced() {
+        let root = dir("utf16");
+        let bytes: Vec<u8> = "\u{feff}{\"mcpServers\": {}}".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(file(&root), &bytes).unwrap();
+        assert!(read(&root).is_err() && write(&root, &[]).unwrap_err().ends_with("It was not changed."));
+        assert_eq!(std::fs::read(file(&root)).unwrap(), bytes);
+        assert_eq!(load(&root.join("none.json")), Ok(None));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -128,8 +128,11 @@ impl Ctx<'_> {
     }
 
     fn word_end(&self, i: usize, big: bool) -> usize {
+        self.word_end_at(i + 1, big)
+    }
+
+    fn word_end_at(&self, mut i: usize, big: bool) -> usize {
         let len = self.buf.len();
-        let mut i = i + 1;
         while i < len && class(self.ch(i), big) == 0 {
             i += 1;
         }
@@ -280,6 +283,8 @@ impl Vim {
                         _ => None,
                     };
                     match (key, mapped) {
+                        (Key::Enter, Some(_)) if self.keys.ends_with('r') => self.feed('\n', &mut cx, &mut out),
+                        (_, Some(_)) if self.keys.ends_with(['r', 'f', 't', 'F', 'T']) => self.keys.clear(),
                         (_, Some(c)) => self.feed(c, &mut cx, &mut out),
                         (Key::Escape, _) => {
                             self.keys.clear();
@@ -699,8 +704,11 @@ impl Vim {
                 if end > cx.buf.line_end(line) {
                     return Step::Bad;
                 }
-                cx.edit(head, end, with.to_string().repeat(k));
-                cx.set(end - 1);
+                match with {
+                    '\n' => cx.edit(head, end, with.to_string()),
+                    _ => cx.edit(head, end, with.to_string().repeat(k)),
+                };
+                cx.set(if with == '\n' { head + 1 } else { end - 1 });
                 record(self);
                 return Step::Got(false);
             }
@@ -776,17 +784,15 @@ impl Vim {
                 (cx.buf.line_start(line), if last + 1 >= cx.buf.lines() { cx.buf.len() } else { cx.buf.line_start(last + 1) }, true)
             }
             Some(_) => {
-                let motion = match (op, motion.chars().next()) {
-                    ('c', Some('w')) if cx.buf.len() > head && class(cx.ch(head), false) != 0 => "e".to_owned() + &motion[1..],
-                    ('c', Some('W')) if cx.buf.len() > head && class(cx.ch(head), true) != 0 => "E".to_owned() + &motion[1..],
-                    _ => motion.to_owned(),
-                };
-                let mut span = match self.motion(&motion, n, cx, head) {
+                let big = motion.starts_with('W');
+                let change = op == 'c' && motion.starts_with(['w', 'W']) && cx.buf.len() > head && class(cx.ch(head), big) != 0;
+                let mut span = match self.motion(motion, n, cx, head) {
+                    _ if change => Span { to: (1..k).fold(cx.word_end_at(head, big), |p, _| cx.word_end(p, big)), lines: false, incl: true },
                     Step::Got(span) => span,
                     Step::Wait => return Step::Wait,
                     Step::Bad => return Step::Bad,
                 };
-                if matches!(motion.chars().next(), Some('w' | 'W')) && cx.buf.line_of(span.to) > line && head < cx.buf.line_end(line) {
+                if !change && motion.starts_with(['w', 'W']) && cx.buf.line_of(span.to) > line && head < cx.buf.line_end(line) {
                     span.to = cx.buf.line_end(line);
                 }
                 self.range(cx, head, span)
@@ -848,6 +854,9 @@ mod tests {
         assert_eq!(run("one two three", 0, "dw").0, "two three");
         assert_eq!(run("one two three", 0, "d2w").0, "three");
         assert_eq!(run("one two three", 0, "cw|ONE|<esc>").0, "ONE two three");
+        assert_eq!(run("a b c", 0, "cw|X|<esc>").0, "X b c");
+        assert_eq!(run("one two three", 2, "cw|X|<esc>").0, "onX two three");
+        assert_eq!(run("a b c", 0, "2cW|X|<esc>").0, "X c");
         assert_eq!(run("one two three", 4, "D").0, "one ");
         assert_eq!(run("abc", 0, "x").0, "bc");
         assert_eq!(run("abc", 0, "3x").0, "");
@@ -855,6 +864,9 @@ mod tests {
         assert_eq!(run("a,b,c", 0, "df,").0, "b,c");
         assert_eq!(run("a,b,c", 0, "f,;").1, 3);
         assert_eq!(run("abc", 1, "rx").0, "axc");
+        let (text, at, _) = run("ab cd", 2, "r|<cr>");
+        assert_eq!((text.as_str(), at), ("ab\ncd", 3));
+        assert_eq!(run("ajb\nc", 0, "f|<cr>|x").0, "jb\nc");
         assert_eq!(run("abc", 0, "~~").0, "ABc");
         assert_eq!(run("one\ntwo\n", 0, "dw").0, "\ntwo\n");
     }

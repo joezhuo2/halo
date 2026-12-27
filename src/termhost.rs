@@ -1,4 +1,4 @@
-use crate::shell_integration::{Integration, Pump};
+use crate::shell_integration::{BURST, Integration, Pump};
 use crate::terminal::Size;
 use crate::terminal_restore::{lines, serialize};
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
@@ -9,7 +9,7 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, EventedReadWrite};
 use polling::{Event as Interest, PollMode, Poller};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::{self, BufRead, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -216,6 +216,7 @@ struct Relay {
     term: Arc<FairMutex<Term<Events>>>,
     host: Arc<Host>,
     pump: Pump,
+    poll: Option<Arc<Poller>>,
 }
 
 impl Relay {
@@ -236,18 +237,19 @@ impl Relay {
 
 impl Read for Relay {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let (cap, mut processed) = (buf.len().min(1 << 16), 0);
-        while processed < 1 << 16 {
+        let (cap, mut processed) = (buf.len().min(BURST), 0);
+        while processed < BURST {
             match self.pty.reader().read(&mut buf[..cap]) {
-                Ok(0) => break,
+                Ok(0) => return Ok(0),
                 Ok(n) => {
                     self.forward(&buf[..n]);
                     processed += n;
                 }
-                Err(e) if processed > 0 && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => break,
+                Err(e) if processed > 0 && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => return Ok(0),
                 Err(e) => return Err(e),
             }
         }
+        crate::shell_integration::read_again(self.poll.as_ref())?;
         Ok(0)
     }
 }
@@ -257,6 +259,7 @@ impl EventedReadWrite for Relay {
     type Writer = <tty::Pty as EventedReadWrite>::Writer;
 
     unsafe fn register(&mut self, poll: &Arc<Poller>, event: Interest, mode: PollMode) -> io::Result<()> {
+        self.poll = Some(poll.clone());
         unsafe { crate::shell_integration::register(&mut self.pty, poll, event, mode) }
     }
 
@@ -367,7 +370,7 @@ fn serve(spec: Spec) -> io::Result<()> {
     let events = Events(host.clone());
     let config = Config { scrolling_history: spec.scrollback, ..Default::default() };
     let term = Arc::new(FairMutex::new(Term::new(config, &Size { cols: window.num_cols as usize, rows: window.num_lines as usize }, events.clone())));
-    let relay = Relay { pty, term: term.clone(), host: host.clone(), pump: Pump::default() };
+    let relay = Relay { pty, term: term.clone(), host: host.clone(), pump: Pump::default(), poll: None };
     let event_loop = EventLoop::new(term.clone(), events, relay, true, false)?;
     let _ = host.sender.set(event_loop.channel());
     let running = event_loop.spawn();
@@ -431,7 +434,7 @@ impl Hosted {
 pub struct Remote {
     stream: TcpStream,
     inbox: Vec<u8>,
-    output: VecDeque<u8>,
+    left: usize,
     head: Vec<u8>,
     pending: usize,
     resize: Option<WindowSize>,
@@ -452,20 +455,27 @@ fn status(code: i32) -> ExitStatus {
 }
 
 impl Remote {
-    fn receive(&mut self, chunk: &[u8]) {
-        self.inbox.extend_from_slice(chunk);
-        loop {
-            match take(&mut self.inbox) {
-                Ok(Some((OUTPUT, body))) => self.output.extend(body),
-                Ok(Some((EXIT, body))) => self.exit = Some(<[u8; 4]>::try_from(body).ok().map(i32::from_le_bytes)),
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(_) => {
-                    self.exit = Some(None);
-                    break;
-                }
-            }
+    fn receive(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left > 0 {
+            let want = self.left.min(buf.len());
+            let n = self.stream.read(&mut buf[..want])?;
+            self.left -= n;
+            return if n == 0 { Err(ErrorKind::UnexpectedEof.into()) } else { Ok(n) };
         }
+        let body = if self.inbox.len() < 5 { 0 } else { length(&self.inbox)? };
+        let mut part = vec![0; 5 + body - self.inbox.len()];
+        let n = self.stream.read(&mut part)?;
+        if n == 0 {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        self.inbox.extend_from_slice(&part[..n]);
+        if self.inbox.len() == 5 && self.inbox[0] == OUTPUT {
+            self.left = length(&self.inbox)?;
+            self.inbox.clear();
+        } else if let Some((EXIT, body)) = take(&mut self.inbox)? {
+            self.exit = Some(<[u8; 4]>::try_from(body).ok().map(i32::from_le_bytes));
+        }
+        Ok(0)
     }
 
     fn end(&mut self) -> io::Result<()> {
@@ -492,21 +502,17 @@ impl Remote {
 
 impl Read for Remote {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut chunk = [0; 1 << 16];
-        while self.output.is_empty() && self.exit.is_none() {
-            match self.stream.read(&mut chunk) {
-                Ok(0) => self.exit = Some(None),
-                Ok(n) => self.receive(&chunk[..n]),
+        while self.exit.is_none() {
+            match self.receive(buf) {
+                Ok(0) => {}
+                Ok(n) => return Ok(n),
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(e),
                 Err(_) => self.exit = Some(None),
             }
         }
-        if self.output.is_empty() {
-            self.end()?;
-            return Ok(0);
-        }
-        self.output.read(buf)
+        self.end()?;
+        Ok(0)
     }
 }
 
@@ -644,12 +650,17 @@ pub fn attach(dir: &Path, id: &str, window: WindowSize) -> io::Result<(Remote, H
         return Err(io::Error::new(ErrorKind::ConnectionRefused, "the terminal host refused the connection"));
     }
     stream.set_read_timeout(None)?;
+    let (remote, kill) = remote(stream)?;
+    Ok((remote, Hosted { id: id.to_owned(), kill }))
+}
+
+fn remote(stream: TcpStream) -> io::Result<(Remote, Arc<AtomicBool>)> {
     stream.set_nonblocking(true)?;
     let kill = Arc::new(AtomicBool::new(false));
     let remote = Remote {
         stream,
         inbox: vec![],
-        output: VecDeque::new(),
+        left: 0,
         head: vec![],
         pending: 0,
         resize: None,
@@ -658,7 +669,7 @@ pub fn attach(dir: &Path, id: &str, window: WindowSize) -> io::Result<(Remote, H
         ended: false,
         kill: kill.clone(),
     };
-    Ok((remote, Hosted { id: id.to_owned(), kill }))
+    Ok((remote, kill))
 }
 
 pub fn reap(dir: &Path, keep: &[&str]) {
@@ -671,7 +682,7 @@ pub fn reap(dir: &Path, keep: &[&str]) {
 }
 
 fn command() -> io::Result<Command> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = Command::new(crate::update::exe()?);
     match cfg!(test) {
         true => command.args(["termhost::tests::host_process", "--exact", "--ignored", "--nocapture"]),
         false => command.arg("--terminal-host"),
@@ -775,6 +786,10 @@ pub mod tests {
     }
 
     pub fn until(what: impl Fn() -> bool) -> bool {
+        until_mut(what)
+    }
+
+    fn until_mut(mut what: impl FnMut() -> bool) -> bool {
         let started = Instant::now();
         while !what() && started.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(50));
@@ -825,6 +840,56 @@ pub mod tests {
         assert_eq!(unhex(&hex(&token)), Some(token));
         assert!(unhex("zz").is_none() && same(&token, &token) && !same(&token, &[0; 16]));
         assert_ne!(random(), random());
+    }
+
+    #[test]
+    fn a_kept_alive_client_reads_a_burst_and_then_the_exit() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (client, _) = remote(TcpStream::connect(listener.local_addr().unwrap()).unwrap()).unwrap();
+        let mut stream = listener.accept().unwrap().0;
+        std::thread::spawn({
+            let mut stream = stream.try_clone().unwrap();
+            move || send(&mut stream, OUTPUT, crate::shell_integration::tests::burst().as_bytes())
+        });
+        crate::shell_integration::tests::swallows_a_burst(client);
+
+        let (mut client, _) = remote(TcpStream::connect(listener.local_addr().unwrap()).unwrap()).unwrap();
+        stream = listener.accept().unwrap().0;
+        let wire = [frame(READY, &[]), frame(OUTPUT, b"hello"), frame(OUTPUT, b""), frame(EXIT, &7i32.to_le_bytes())].concat();
+        for byte in &wire {
+            stream.write_all(&[*byte]).unwrap();
+        }
+        let (mut text, mut buf) = (vec![], [0; 3]);
+        assert!(until_mut(|| {
+            if let Ok(n) = client.read(&mut buf) {
+                text.extend_from_slice(&buf[..n]);
+            }
+            client.exit.is_some()
+        }));
+        assert_eq!((text.as_slice(), client.exit), (&b"hello"[..], Some(Some(7))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_host_passes_on_a_burst_that_waited_for_its_client() {
+        let hosts = Hosts::new("burst");
+        let (remote, hosted, pid) = shell(&hosts);
+        let file = hosts.dir.join("burst.txt");
+        let lines = 40_000;
+        std::fs::write(&file, (0..lines).map(|i| format!("{i:06} {}\r\n", "x".repeat(60))).collect::<String>()).unwrap();
+        let mut stream = blocking(&remote);
+        send(&mut stream, INPUT, format!("type {}\r", file.display()).as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        let mut text = vec![];
+        let last = format!("{:06} {}", lines - 1, "x".repeat(60)).into_bytes();
+        while !text.windows(last.len()).rev().take(1 << 17).any(|w| w == last) {
+            let (kind, body) = read_frame(&mut stream).expect("the host goes on sending");
+            assert_eq!(kind, OUTPUT);
+            text.extend(body);
+        }
+        hosted.kill();
+        drop(remote);
+        assert!(hosts.gone(&hosted.id, pid));
     }
 
     #[test]

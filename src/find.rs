@@ -254,7 +254,7 @@ impl FindPanel {
         {
             let edits = |buf: &crate::editor::Document| match structural.as_mut() {
                 Some(structural) => structural.edits(buf, with),
-                None => buf.find_all(pattern, None).into_iter().map(|(a, b)| (a, b, pattern.replacement(&buf.text_of(a, b), with, preserve))).collect(),
+                None => buf.replacements(pattern, with, preserve, None),
             };
             job.failed.extend(editors.replace_in(&path, edits).err());
             if started.elapsed() >= limit {
@@ -310,10 +310,11 @@ impl FindPanel {
             let mut field = |ui: &mut Ui, text: &mut String, hint: &str, focus: bool| {
                 let resp = ui.add(TextEdit::singleline(text).margin(ui::FIELD).desired_width(width).hint_text(hint));
                 focused = focused.or(resp.has_focus().then_some(pass));
-                if focus || (resp.lost_focus() && enter) {
+                let entered = resp.lost_focus() && enter;
+                if focus || entered {
                     resp.request_focus();
                 }
-                resp.lost_focus() && enter
+                entered
             };
             go |= field(ui, &mut self.query.text, "Search", std::mem::take(&mut self.focus));
             let (mut open, mut new, mut collapse, mut clear) = (false, false, false, false);
@@ -535,7 +536,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&other);
         let mut editors = Editors::new();
         let any = Pattern::new("foo", false, false, false).unwrap();
-        let edits = |buf: &crate::editor::Document| buf.find_all(&any, None).into_iter().map(|(a, b)| (a, b, any.replacement(&buf.text_of(a, b), "bar", true))).collect();
+        let edits = |buf: &crate::editor::Document| buf.replacements(&any, "bar", true, None);
         assert_eq!(editors.replace_in(&dir.join("sub/a.txt"), edits), Ok(2));
         assert_eq!(std::fs::read_to_string(dir.join("sub/a.txt")).unwrap(), "one bar\r\nBar two\r\n");
         std::fs::write(dir.join("latin.txt"), b"bar \xe9\n").unwrap();
@@ -571,6 +572,28 @@ mod tests {
         errors.sort();
         assert!(found.is_empty());
         assert_eq!(errors, ["The pattern is not valid Python code.", "The pattern is not valid Rust code."]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enter_in_the_search_field_starts_the_search_and_keeps_the_focus() {
+        use eframe::egui::{Event, RawInput};
+        let dir = std::env::temp_dir().join(format!("halo-find-enter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "one foo\n").unwrap();
+        let (roots, ctx) = ([(dir.clone(), String::new())], egui::Context::default());
+        let (mut panel, mut editors) = (FindPanel { focus: true, ..Default::default() }, Editors::new());
+        let mut frame = |panel: &mut FindPanel, events| {
+            ctx.run_ui(RawInput { events, ..Default::default() }, |ui| panel.ui(ui, &Theme::dark(), &roots, &mut editors, &mut vec![])).textures_delta.clear();
+        };
+        let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        frame(&mut panel, vec![]);
+        frame(&mut panel, vec![Event::Text("foo".into())]);
+        assert!(panel.rx.is_none() && panel.searched.text.is_empty());
+        frame(&mut panel, vec![enter(true), enter(false)]);
+        assert_eq!(panel.searched.text, "foo");
+        frame(&mut panel, vec![Event::Text("d".into())]);
+        assert_eq!(panel.query.text, "food");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

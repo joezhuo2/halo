@@ -226,6 +226,10 @@ pub(super) fn from_lsp(buf: &Document, (line, col): Pos) -> usize {
     buf.line_start(line) + lsp::utf16_to_char(buf.rope.line(line).chars(), col).min(buf.line_len(line))
 }
 
+fn placed<'a>(buf: &'a Document, edits: &'a [lsp::Edit]) -> impl Iterator<Item = (usize, usize, String)> + 'a {
+    edits.iter().filter(|e| e.start.0 <= buf.lines()).map(|e| (from_lsp(buf, e.start), from_lsp(buf, e.end), e.text.clone()))
+}
+
 fn on_word(buf: &Document, head: usize) -> bool {
     let (a, b) = buf.word_at(head);
     b > a && is_word(buf.rope.char(a))
@@ -543,7 +547,7 @@ pub(super) enum Want {
     Rename(Vec<(u64, u64)>),
     FileRename { old: PathBuf, new: PathBuf },
     Actions { doc: u64, apply: bool },
-    Format { doc: u64, version: u64, save: bool },
+    Format { doc: u64, version: u64, save: Option<u64> },
     SaveAction { doc: u64, step: u64, version: u64, kind: String },
     Symbols { doc: u64, version: u64 },
     Tokens { doc: u64, version: u64 },
@@ -1166,11 +1170,15 @@ impl Editors {
                 }
             }
             Want::Format { doc, version, save } => {
+                let saving = self.intel.saving.iter().position(|s| s.doc == doc && Some(s.step) == save);
+                if save.is_some() && saving.is_none() {
+                    return;
+                }
                 if !failed && self.docs.get(&doc).is_some_and(|d| d.buf.version == version) {
                     self.edit_doc(doc, &lsp::edits(&value));
                 }
-                if let Some(saving) = self.intel.saving.iter_mut().find(|s| save && s.doc == doc) {
-                    saving.until = 0.0;
+                if let Some(at) = saving {
+                    self.intel.saving[at].until = 0.0;
                 }
             }
             Want::SaveAction { doc, step, version, kind } => {
@@ -1382,7 +1390,7 @@ impl Editors {
 
     fn edit_doc(&mut self, id: u64, edits: &[lsp::Edit]) {
         let Some(doc) = self.docs.get_mut(&id) else { return };
-        let list = edits.iter().map(|e| (from_lsp(&doc.buf, e.start), from_lsp(&doc.buf, e.end), e.text.clone())).collect();
+        let list = placed(&doc.buf, edits).collect();
         match self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id) {
             Some(tab) => doc.buf.apply(&mut tab.sels, list, Kind::Other, After::Map),
             None => doc.buf.apply(&mut vec![Sel::caret(0)], list, Kind::Other, After::Map),
@@ -1516,7 +1524,7 @@ impl Editors {
                 (saving.step, saving.until) = (saving.step + 1, ctx.input(|i| i.time) + wait);
                 let (doc, version) = (id, buf.version);
                 let want = match method {
-                    "textDocument/formatting" => Want::Format { doc, version, save: true },
+                    "textDocument/formatting" => Want::Format { doc, version, save: Some(saving.step) },
                     _ => Want::SaveAction { doc, step: saving.step, version, kind: saving.stage.clone() },
                 };
                 self.intel.wants.push((request, want));
@@ -1536,7 +1544,7 @@ impl Editors {
         let span = lsp::range_json(to_lsp(buf, from), to_lsp(buf, to));
         let params = json!({"textDocument": {"uri": lsp::uri(&path)}, "range": span, "options": options});
         if let Some(request) = self.lsp.request(&path, "textDocument/rangeFormatting", params) {
-            self.intel.wants.push((request, Want::Format { doc: id, version: buf.version, save: false }));
+            self.intel.wants.push((request, Want::Format { doc: id, version: buf.version, save: None }));
         }
     }
 
@@ -1548,7 +1556,7 @@ impl Editors {
         params["ch"] = json!(c.to_string());
         params["options"] = json!({"tabSize": settings.tab_size, "insertSpaces": settings.insert_spaces});
         if let Some(request) = self.lsp.request(&path, "textDocument/onTypeFormatting", params) {
-            self.intel.wants.push((request, Want::Format { doc: id, version: buf.version, save: false }));
+            self.intel.wants.push((request, Want::Format { doc: id, version: buf.version, save: None }));
         }
     }
 
@@ -1674,7 +1682,7 @@ impl Editors {
                     params["range"] = lsp::range_json(to_lsp(buf, sel.start()), to_lsp(buf, sel.end()));
                 }
                 let method = if whole { "textDocument/formatting" } else { "textDocument/rangeFormatting" };
-                (method, params, Want::Format { doc: id, version: buf.version, save: false })
+                (method, params, Want::Format { doc: id, version: buf.version, save: None })
             }
         };
         match self.lsp.request(&path, method, params) {
@@ -1855,7 +1863,7 @@ impl Editors {
         let to = to + usize::from(doubles_closer(&text, next(to)));
         let length = text.chars().count();
         let mut edits = vec![(from, to, text)];
-        edits.extend(item.extra.iter().map(|e| (from_lsp(buf, e.start), from_lsp(buf, e.end), e.text.clone())));
+        edits.extend(placed(buf, &item.extra));
         let before = edits.iter().skip(1).filter(|e| e.0 < from).count();
         let mut sels = tab.sels.clone();
         if buf.apply(&mut sels, edits, Kind::Other, After::Carets) {
@@ -3060,9 +3068,13 @@ mod tests {
         run(&ctx, &mut editors, &settings, vec![Event::Paste("a;\n".into())], 1.0);
         let version = editors.docs[&id].buf.version;
         let edits = json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "  "}]);
-        editors.reply(Want::Format { doc: id, version: old, save: false }, Some(edits.clone()), 0.0);
+        editors.reply(Want::Format { doc: id, version: old, save: None }, Some(edits.clone()), 0.0);
         assert_eq!(editors.docs[&id].buf.rope.to_string(), "a;\n");
-        editors.reply(Want::Format { doc: id, version, save: false }, Some(edits), 0.0);
+        let far = json!([{"range": lsp::range_json((9, 0), (9, 4)), "newText": "far"}]);
+        editors.reply(Want::Format { doc: id, version, save: None }, Some(far), 0.0);
+        editors.reply(Want::Format { doc: id, version, save: Some(1) }, Some(edits.clone()), 0.0);
+        assert_eq!(editors.docs[&id].buf.rope.to_string(), "a;\n");
+        editors.reply(Want::Format { doc: id, version, save: None }, Some(edits), 0.0);
         assert_eq!(editors.docs[&id].buf.rope.to_string(), "  a;\n");
         editors.exec(&Command::Undo, &settings, &ctx);
         assert_eq!(editors.docs[&id].buf.rope.to_string(), "a;\n");

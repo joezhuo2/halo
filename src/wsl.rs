@@ -15,13 +15,31 @@ pub fn parse(path: &Path) -> Option<(String, String)> {
 
 pub fn network(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('/', r"\");
+    let text = match text.get(..8) {
+        Some(device) if [r"\\?\UNC\", r"\\.\UNC\"].iter().any(|d| d.eq_ignore_ascii_case(device)) => format!(r"\\{}", &text[8..]),
+        _ => text,
+    };
     cfg!(windows) && text.starts_with(r"\\") && !text.starts_with(r"\\?\") && parse(Path::new(&text)).is_none()
 }
 
 pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    write_over(path, bytes, |file, bytes| file.write_all(bytes))
+}
+
+fn write_over(path: &Path, bytes: &[u8], write: impl Fn(&mut std::fs::File, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let old = std::fs::read(path);
     match std::fs::File::create(path) {
-        Ok(mut file) => file.write_all(bytes),
+        Ok(mut file) => {
+            let Err(error) = write(&mut file, bytes) else { return Ok(()) };
+            drop(file);
+            let restored = match &old {
+                Ok(old) => std::fs::File::create(path).and_then(|mut file| write(&mut file, old)).is_ok(),
+                Err(e) => e.kind() == ErrorKind::NotFound && std::fs::remove_file(path).is_ok(),
+            };
+            Err(if restored { error } else { Error::new(error.kind(), format!("{error}. The file on disk may be incomplete, so keep this tab open and save it somewhere else.")) })
+        }
         #[cfg(windows)]
         Err(error) if error.raw_os_error() == Some(1224) => {
             let Some((distro, linux)) = parse(&crate::app::strip_unc(path.to_owned())) else { return Err(error) };
@@ -302,6 +320,39 @@ impl Wsl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_write_puts_the_old_bytes_back() {
+        use std::io::{Error, Write};
+        let dir = std::env::temp_dir().join(format!("halo-write-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, fresh) = (dir.join("a.txt"), dir.join("b.txt"));
+        write_file(&file, b"old text").unwrap();
+        let full = |file: &mut std::fs::File, bytes: &[u8]| match bytes.starts_with(b"new") {
+            true => file.write_all(&bytes[..3]).and(Err(Error::other("disk full"))),
+            false => file.write_all(bytes),
+        };
+        assert_eq!(write_over(&file, b"new text", full).unwrap_err().to_string(), "disk full");
+        assert_eq!(std::fs::read(&file).unwrap(), b"old text");
+        assert_eq!(write_over(&fresh, b"new text", full).unwrap_err().to_string(), "disk full");
+        assert!(!fresh.exists());
+        let gone = |_: &mut std::fs::File, _: &[u8]| Err(Error::other("share lost"));
+        assert!(write_over(&file, b"new text", gone).unwrap_err().to_string().contains("incomplete"));
+        write_file(&file, b"new").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_path_printed_in_a_terminal_never_reaches_another_computer() {
+        for path in [r"\\10.0.0.1\share\a.txt", "//10.0.0.1/share/a.txt", r"\\?\UNC\10.0.0.1\share\a.txt", r"\\.\UNC\10.0.0.1\share\a.txt"] {
+            assert!(network(Path::new(path)), "{path}");
+        }
+        for path in [r"C:\a.txt", r"\\?\C:\a.txt", r"\\wsl.localhost\Ubuntu\home\a.txt", r"\\?\UNC\wsl.localhost\Ubuntu\a.txt", "a.txt"] {
+            assert!(!network(Path::new(path)), "{path}");
+        }
+    }
 
     #[test]
     #[cfg(windows)]

@@ -63,6 +63,8 @@ pub struct Halo {
     pub(crate) trust: crate::trust::Prompt,
     pub(crate) exiting: bool,
     focused: bool,
+    unsaved: Option<(u64, std::time::Instant)>,
+    backed_up: u64,
     pub chord: Option<egui::KeyboardShortcut>,
     cast: crate::screencast::Screencast,
     pub macros: crate::macros::Macro,
@@ -96,6 +98,7 @@ pub struct Halo {
     pub(crate) share: crate::live_share::LiveShare,
     replay: Option<crate::replay::Replay>,
     releases: Vec<egui::Event>,
+    composing: bool,
 }
 
 pub(crate) struct Startup {
@@ -118,13 +121,15 @@ impl Halo {
             crate::remote::clear_cache();
         }
         std::thread::spawn(crate::crash::report);
+        crate::login_path::start(ctx);
         crate::trust::seed(session.recent.iter().cloned().chain(session.folder.clone()));
         let mut app = Self::build(ctx, settings, session);
+        app.explorer.background = true;
         app.reveal_at = Some(ctx.cumulative_frame_nr() + 3);
         if app.session.layout.zen.is_some() && !app.settings.zen_restore {
             app.toggle_zen();
         }
-        if app.settings.auto_update && !cfg!(debug_assertions) && std::env::var_os("HALO_COMMANDS").is_none() {
+        if app.settings.auto_update && !crate::windows::secondary() && !cfg!(debug_assertions) && std::env::var_os("HALO_COMMANDS").is_none() {
             app.update = Some(crate::update::start(ctx));
         }
 
@@ -205,6 +210,7 @@ impl Halo {
     pub(crate) fn build(ctx: &egui::Context, settings: Settings, session: Session) -> Self {
         crate::a11y::configure(&settings);
         ctx.plugin_or_default::<ui::AtlasLimit>();
+        ctx.plugin_or_default::<crate::script_fonts::ScriptFonts>();
         ctx.set_fonts(crate::theme::fonts(&settings.font_family, &settings.terminal_font_family));
         crate::terminal::configure(&settings);
         crate::editor::configure(&settings);
@@ -246,6 +252,8 @@ impl Halo {
             trust: Default::default(),
             exiting: false,
             focused: true,
+            unsaved: None,
+            backed_up: 0,
             chord: None,
             cast: Default::default(),
             macros: Default::default(),
@@ -279,6 +287,7 @@ impl Halo {
             share: Default::default(),
             replay: crate::replay::Replay::load(),
             releases: vec![],
+            composing: false,
         };
         app.editors.style_marks.clone_from(&app.session.style_marks);
         app.search.recent.clone_from(&app.session.recent_commands);
@@ -443,6 +452,27 @@ impl Halo {
 
     pub fn folder_name(&self) -> Option<String> {
         self.session.workspace.name()
+    }
+
+    fn back_up_edits(&mut self, ctx: &egui::Context) {
+        if !self.settings.hot_exit || self.startup.is_some() || crate::windows::secondary() {
+            return;
+        }
+        let (edits, size) = self.editors.not_backed_up(self.session.backups.len());
+        if edits == 0 || edits == self.backed_up {
+            return;
+        }
+        let since = match self.unsaved {
+            Some((known, at)) if known == edits => at,
+            _ => self.unsaved.insert((edits, std::time::Instant::now())).1,
+        };
+        let left = std::time::Duration::from_secs(if size > 4 << 20 { 10 } else { 2 }).saturating_sub(since.elapsed());
+        if left.is_zero() {
+            self.backed_up = edits;
+            self.save_session();
+        } else {
+            ctx.request_repaint_after(left);
+        }
     }
 
     pub(crate) fn save_session(&mut self) {
@@ -626,7 +656,12 @@ impl Halo {
             }
             Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
             ShowExplorer => self.toggle_view(View::Explorer),
-            ShowSourceControl => self.toggle_view(View::SourceControl),
+            ShowSourceControl => {
+                self.toggle_view(View::SourceControl);
+                if *self.visible(self.session.layout.place(View::SourceControl)) {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("scm_message")));
+                }
+            }
             ShowRunAndDebug => self.toggle_view(View::RunAndDebug),
             FindInFiles => {
                 self.reveal(View::Search);
@@ -655,7 +690,14 @@ impl Halo {
             }
             OpenDisassembly | OpenMemory | AttachProcess(_) => _ = self.debug_exec(&cmd, ctx),
             ToggleSidebar => self.session.sidebar ^= true,
-            TogglePanel => self.session.panel ^= true,
+            TogglePanel => {
+                self.session.panel ^= true;
+                if self.session.panel {
+                    self.bottom.focus();
+                } else if self.bottom.has_focus() {
+                    self.editors.focus();
+                }
+            }
             ToggleAi => self.toggle_view(View::Ai),
             AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline => {
                 self.reveal(View::Ai);
@@ -757,10 +799,10 @@ impl Halo {
                 Some(top) => self.edit_sessions.start(if cmd == StoreEditSession { crate::edit_session::Job::Store } else { crate::edit_session::Job::Resume }, top, ctx),
                 None => ui::notify_warning("Open a Git repository to store or resume working changes."),
             },
-            ManageWorkspaceTrust => match self.session.workspace.first() {
+            ManageWorkspaceTrust => match self.untrusted().or_else(|| self.session.workspace.first()) {
                 Some(folder) if crate::trust::trusted(&folder) => self.search.pick(
                     "This folder is trusted",
-                    vec![("Remove Trust".into(), "restricted mode: no workspace settings, tasks or launch configurations".into(), SetFolderTrust(folder, false))],
+                    vec![("Remove Trust".into(), "restricted mode: no Git, workspace settings, tasks, launch configurations, language servers or AI requests".into(), SetFolderTrust(folder, false))],
                 ),
                 Some(folder) => self.trust.folder = Some(folder),
                 None => ui::notify_info("Open a folder to manage its trust."),
@@ -768,6 +810,10 @@ impl Halo {
             SetFolderTrust(folder, trust) => {
                 crate::trust::set(&folder, trust);
                 self.reload_settings(ctx);
+                self.git.set_roots(self.session.workspace.roots(), ctx);
+                self.editors.refresh_blame();
+                self.timeline.reload();
+                self.explorer.rescan(ctx);
             }
             ReopenInHexEditor => {
                 if !self.editors.hex_active() {
@@ -814,9 +860,17 @@ impl Halo {
             ImportTheme | BrowseThemes | SelectTheme | ImportThemeFile(_) | ImportIconTheme | BrowseIconThemes | SelectIconTheme
             | ImportIconThemeFile(_) | SetIconTheme(_) => self.theme_command(cmd, ctx),
             ZoomIn | ZoomOut | ZoomReset if self.zone == Zone::Editor && self.editors.image_zoom(match cmd { ZoomIn => Some(1.25), ZoomOut => Some(0.8), _ => None }) => {}
-            ZoomIn => ctx.set_zoom_factor((ctx.zoom_factor() + 0.1).min(3.0)),
-            ZoomOut => ctx.set_zoom_factor((ctx.zoom_factor() - 0.1).max(0.5)),
-            ZoomReset => ctx.set_zoom_factor(1.0),
+            ZoomIn | ZoomOut | ZoomReset => {
+                let steps = (ctx.zoom_factor().log(1.2) * 2.0).round();
+                self.settings.zoom_level = match cmd {
+                    ZoomIn => (steps + 1.0).min(12.0) / 2.0,
+                    ZoomOut => (steps - 1.0).max(-7.0) / 2.0,
+                    _ => 0.0,
+                };
+                self.settings.save();
+                self.zoom_level = None;
+                self.apply_settings(ctx);
+            }
             About => self.about = true,
             RestartToUpdate => self.restart_to_update(ctx),
             ShowReleaseNotes => self.editors.open_markdown_text("Release Notes", &crate::update::release_notes()),
@@ -1071,6 +1125,9 @@ impl Halo {
             }
             Save | SaveAs | SaveAll => {
                 self.editors.exec(&cmd, &self.settings, ctx);
+                if cmd == SaveAll {
+                    self.editors.save_untitled();
+                }
                 self.after_save(ctx);
             }
             other if self.exec_compare(&other, ctx) => {}
@@ -1231,7 +1288,13 @@ impl Halo {
         }
         if pointer.is_none_or(|p| area.contains(p)) {
             let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
-            files.extend(dropped.into_iter().map(|f| f.path().to_path_buf()));
+            let dropped: Vec<PathBuf> = dropped.into_iter().map(|f| f.path().to_path_buf()).collect();
+            files.extend(dropped.iter().cloned());
+            if let [folder] = &dropped[..]
+                && folder.is_dir()
+            {
+                self.cmds.push(Command::OpenPath(folder.clone()));
+            }
         }
         for file in files.iter().filter(|f| f.is_file()) {
             self.editors.open_kept(file);
@@ -1289,7 +1352,7 @@ impl Halo {
         if let Some(cmd) = self.profiles.ui(ctx, &self.theme) {
             self.cmds.push(cmd);
         }
-        self.trust.check(self.session.workspace.first().as_deref());
+        self.session.workspace.roots().iter().for_each(|root| self.trust.check(Some(root)));
         if let Some(cmd) = self.trust.ui(ctx, &self.theme) {
             self.cmds.push(cmd);
         }
@@ -1346,6 +1409,7 @@ impl Halo {
                 self.confirm_exit = false;
                 if save {
                     self.editors.exec(&Command::SaveAll, &self.settings, ctx);
+                    self.editors.save_untitled();
                     self.saved_files(ctx);
                 }
                 if !save {
@@ -1385,6 +1449,10 @@ impl eframe::App for Halo {
             self.cmds.extend(command::all().into_iter().filter(|c| run.contains(&c.id())));
         }
         crate::ui::direct_wheel(&mut raw_input.events, line, self.settings.smooth_scrolling && !crate::a11y::reduced());
+        if cfg!(target_os = "macos") {
+            crate::ui::option_text(&mut raw_input.events);
+        }
+        crate::ui::quiet_ime(&mut raw_input.events, &mut self.composing);
         if raw_input.viewport_id == egui::ViewportId::ROOT {
             crate::ui::hold_releases(&mut raw_input.events, &mut self.releases);
         }
@@ -1488,6 +1556,7 @@ impl Halo {
             }
         }
         self.handle_window_events(&ctx);
+        self.back_up_edits(&ctx);
         let dark = ctx.system_theme() == Some(egui::Theme::Dark);
         if self.icon_dark != Some(dark) {
             self.icon_dark = Some(dark);
@@ -1925,6 +1994,36 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_text_is_backed_up_when_typing_stops() {
+        use crate::settings::{Session, Settings};
+        use eframe::egui;
+        let ctx = egui::Context::default();
+        let mut app = super::Halo::build(&ctx, Settings::default(), Session::default());
+        let run = |app: &mut super::Halo| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+            ctx.run_ui(egui::RawInput { screen_rect, focused: true, ..Default::default() }, |ui| app.frame(ui)).textures_delta.clear();
+        };
+        let wait = |app: &mut super::Halo, count: usize| {
+            for _ in 0..100 {
+                run(app);
+                if app.session.backups.len() == count {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            false
+        };
+        app.editors.exec(&crate::command::Command::NewFile, &app.settings.clone(), &ctx);
+        app.editors.exec(&crate::command::Command::PasteText("words".into()), &app.settings.clone(), &ctx);
+        run(&mut app);
+        assert!(app.session.backups.is_empty());
+        assert!(wait(&mut app, 1));
+        assert_eq!(std::fs::read_to_string(&app.session.backups[0].file).unwrap(), "words");
+        app.editors.exec(&crate::command::Command::Undo, &app.settings.clone(), &ctx);
+        assert!(wait(&mut app, 0));
+    }
+
+    #[test]
     fn losing_focus_saves_the_layout_and_an_idle_window_does_not_renew_it() {
         use crate::settings::{Session, Settings};
         use eframe::egui;
@@ -2041,6 +2140,20 @@ mod tests {
         assert!(app.editors.has_focus() && !app.explorer.has_focus());
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zoom_commands_are_kept_in_the_settings() {
+        use crate::command::Command;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::Halo::build(&ctx, crate::settings::Settings::load(), crate::settings::Session::default());
+        for (cmd, level) in [(Command::ZoomIn, 0.5), (Command::ZoomIn, 1.0), (Command::ZoomOut, 0.5), (Command::ZoomReset, 0.0)] {
+            app.dispatch(cmd, &ctx);
+            assert_eq!(app.settings.zoom_level, level);
+            let mut out = ctx.run_ui(Default::default(), |_| {});
+            out.textures_delta.clear();
+            assert!((ctx.zoom_factor() - 1.2f32.powf(level)).abs() < 0.001, "{}", ctx.zoom_factor());
+        }
     }
 
     #[test]

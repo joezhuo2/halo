@@ -1,4 +1,5 @@
 use crate::app::note;
+use crate::blame::filename;
 use crate::command::Command;
 use crate::history;
 use crate::theme::Theme;
@@ -54,8 +55,8 @@ pub struct Timeline {
 fn fetch(dir: &Path, name: &str, lines: Option<(usize, usize)>, skip: usize, count: usize) -> Result<Vec<Entry>, String> {
     let n = (skip + count).to_string();
     match lines {
-        Some((a, b)) => crate::git::exec(dir, &["log", &format!("-L{a},{b}:{name}"), "-n", &n, FORMAT]),
-        None => crate::git::exec(dir, &["log", "--follow", "--name-only", "-n", &n, FORMAT, "--", name]),
+        Some((a, b)) => crate::git::exec(dir, &["--literal-pathspecs", "-c", "core.quotePath=false", "log", &format!("-L{a},{b}:{name}"), "-n", &n, FORMAT]),
+        None => crate::git::exec(dir, &["--literal-pathspecs", "-c", "core.quotePath=false", "log", "--follow", "--name-only", "-n", &n, FORMAT, "--", name]),
     }
     .map(|text| parse(&text).into_iter().skip(skip).collect())
 }
@@ -72,9 +73,9 @@ pub fn parse(text: &str) -> Vec<Entry> {
                 date: field.next()?,
                 time: field.next()?.parse().ok()?,
                 subject: field.next()?,
-                name: match rest.lines().find_map(|line| line.trim_end().strip_prefix("+++ b/")) {
-                    Some(name) => name.to_owned(),
-                    None => rest.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_owned(),
+                name: match rest.lines().find_map(|line| filename(line.trim_end().strip_prefix("+++ ")?).strip_prefix("b/").map(str::to_owned)) {
+                    Some(name) => name,
+                    None => filename(rest.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default()),
                 },
             })
         })
@@ -400,5 +401,28 @@ mod tests {
             }
         }
         assert!(requested);
+    }
+
+    #[test]
+    fn names_with_accents_and_brackets_are_followed() {
+        let dir = std::env::temp_dir().join(format!("halo-timeline-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| crate::git::exec(&dir, args).unwrap();
+        for args in [["init", "-q"].as_slice(), &["config", "user.email", "t@example.com"], &["config", "user.name", "t"]] {
+            git(args);
+        }
+        for name in ["café.txt", "[id].tsx", "i.tsx"] {
+            std::fs::write(dir.join(name), format!("{name}\n")).unwrap();
+            git(&["--literal-pathspecs", "add", "--", name]);
+            git(&["commit", "-qm", name]);
+        }
+        for name in ["café.txt", "[id].tsx"] {
+            for lines in [None, Some((1, 1))] {
+                let found: Vec<String> = fetch(&dir, name, lines, 0, 10).unwrap().into_iter().map(|e| e.name).collect();
+                assert_eq!(found, [name]);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

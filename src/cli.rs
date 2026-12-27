@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 pub const HELP: &str = "Halo - an ultra-lightweight native code editor
@@ -23,9 +24,39 @@ Options:
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Target {
+    #[serde(with = "any_path")]
     pub path: PathBuf,
     pub line: Option<usize>,
     pub column: Option<usize>,
+}
+
+mod any_path {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Form {
+        Text(PathBuf),
+        Bytes(Vec<u8>),
+    }
+
+    pub fn serialize<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        match path.to_str() {
+            Some(_) => Form::Text(path.into()),
+            None => Form::Bytes(path.as_os_str().as_encoded_bytes().to_vec()),
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+        Ok(match Form::deserialize(deserializer)? {
+            Form::Text(path) => path,
+            #[cfg(unix)]
+            Form::Bytes(bytes) => <OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into(),
+            #[cfg(not(unix))]
+            Form::Bytes(bytes) => String::from_utf8_lossy(&bytes).into_owned().into(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -50,14 +81,15 @@ pub fn version() -> String {
     format!("halo {}\n", env!("CARGO_PKG_VERSION"))
 }
 
-pub fn parse(argv: impl IntoIterator<Item = String>, exists: &dyn Fn(&Path) -> bool) -> Result<Parsed, String> {
+pub fn parse(argv: impl IntoIterator<Item = impl Into<OsString>>, exists: &dyn Fn(&Path) -> bool) -> Result<Parsed, String> {
     let mut args = Args::default();
-    let mut argv = argv.into_iter();
+    let mut argv = argv.into_iter().map(Into::<OsString>::into);
     let mut options = true;
-    while let Some(arg) = argv.next() {
+    while let Some(raw) = argv.next() {
+        let arg = raw.to_string_lossy();
         let mut value = |name: &str| argv.next().ok_or_else(|| format!("option '{name}' needs a value"));
-        match arg.as_str() {
-            _ if !options || !arg.starts_with('-') => args.paths.push(target(&arg, exists)),
+        match &*arg {
+            _ if !options || !arg.starts_with('-') => args.paths.push(target(&raw, exists)),
             "--" => options = false,
             "-" => args.stdin = Some(String::new()),
             "-h" | "--help" => return Ok(Parsed::Help),
@@ -81,11 +113,11 @@ pub fn parse(argv: impl IntoIterator<Item = String>, exists: &dyn Fn(&Path) -> b
     Ok(Parsed::Run(args))
 }
 
-fn target(arg: &str, exists: &dyn Fn(&Path) -> bool) -> Target {
+fn target(arg: &OsStr, exists: &dyn Fn(&Path) -> bool) -> Target {
+    let drive = arg.to_str().filter(|_| cfg!(windows)).and_then(|arg| arg.strip_suffix('"')).map(|arg| OsString::from(format!("{arg}\\")));
+    let arg = drive.as_deref().unwrap_or(arg);
     let whole = Target { path: arg.into(), line: None, column: None };
-    if exists(Path::new(arg)) {
-        return whole;
-    }
+    let Some(arg) = arg.to_str().filter(|arg| !exists(Path::new(arg))) else { return whole };
     let mut path = arg;
     let mut numbers = vec![];
     while numbers.len() < 2
@@ -118,7 +150,7 @@ pub fn install(cmd: &crate::command::Command) {
     if cfg!(windows) {
         return crate::ui::notify_info("The Halo installer already puts the 'halo' command in PATH. Open a new terminal to use it.");
     }
-    let (Some(home), Ok(exe)) = (dirs::home_dir(), std::env::current_exe()) else {
+    let (Some(home), Ok(exe)) = (dirs::home_dir(), crate::update::exe()) else {
         return crate::ui::notify_error("Halo could not find your home folder or its own executable.");
     };
     let link = home.join(".local").join("bin").join("halo");
@@ -127,7 +159,7 @@ pub fn install(cmd: &crate::command::Command) {
         return notify_with(Severity::Info, text, vec![("Install".into(), crate::command::Command::ConfirmInstallInPath)]);
     }
     match link_exe(&exe, &link) {
-        Ok(()) if std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| link.parent() == Some(d.as_path()))) => {
+        Ok(()) if crate::login_path::get().is_some_and(|p| std::env::split_paths(&p).any(|d| link.parent() == Some(d.as_path()))) => {
             crate::ui::notify_info(format!("The 'halo' command is installed at {}.", link.display()))
         }
         Ok(()) => crate::ui::notify_warning(format!("The 'halo' command is installed at {}, but that folder is not in PATH yet.", link.display())),
@@ -223,8 +255,19 @@ mod tests {
         assert_eq!(run(&[r"C:\a\b.rs:12"], &[]).paths, [at(r"C:\a\b.rs", Some(12), None)]);
         assert_eq!(run(&[r"C:\a\b.rs"], &[]).paths, [at(r"C:\a\b.rs", None, None)]);
         assert_eq!(run(&[r"C:\"], &[]).paths, [at(r"C:\", None, None)]);
+        #[cfg(windows)]
+        assert_eq!(run(&["C:\""], &[r"C:\"]).paths, [at(r"C:\", None, None)]);
         assert_eq!(run(&[r"C:\My Files\a b.rs:7"], &[]).paths, [at(r"C:\My Files\a b.rs", Some(7), None)]);
         assert_eq!(run(&["/home/me/my notes.txt:2:9"], &[]).paths, [at("/home/me/my notes.txt", Some(2), Some(9))]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_name_that_is_not_utf_8_reaches_the_window() {
+        let name = <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"/tmp/caf\xe9.txt");
+        let Ok(Parsed::Run(args)) = super::parse([name.to_owned()], &|_| false) else { panic!("not parsed") };
+        assert_eq!(args.paths[0].path.as_os_str(), name);
+        assert_eq!(serde_json::from_str::<Args>(&serde_json::to_string(&args).unwrap()).unwrap(), args);
     }
 
     #[test]

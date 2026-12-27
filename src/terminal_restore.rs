@@ -176,7 +176,7 @@ fn sgr((fg, bg, flags): (Color, Color, Flags)) -> String {
 }
 
 fn blank(cell: &Cell) -> bool {
-    cell.c == ' ' && cell.bg == Color::Named(NamedColor::Background) && !cell.flags.intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
+    matches!(cell.c, ' ' | '\t') && cell.bg == Color::Named(NamedColor::Background) && !cell.flags.intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
 }
 
 pub fn serialize<T: EventListener>(term: &mut Term<T>, limit: usize) -> String {
@@ -215,7 +215,7 @@ pub fn lines<T: EventListener>(term: &Term<T>, first: i32, bottom: i32, newline:
                 current = style(cell);
                 out += &sgr(current);
             }
-            out.push(cell.c);
+            out.push(if cell.c == '\t' { ' ' } else { cell.c });
             out.extend(cell.zerowidth().into_iter().flatten());
         }
         if !wrapped && (newline || line < bottom) {
@@ -265,6 +265,12 @@ mod tests {
         let (top, bottom) = (term.topmost_line().0, term.bottommost_line().0);
         let cells = (top..=bottom).flat_map(|l| (0..term.columns()).map(move |col| (l, col)));
         cells.map(|(l, col)| term.grid()[Line(l)][Column(col)].clone()).find(|cell| cell.c == c).unwrap()
+    }
+
+    #[test]
+    fn a_tab_keeps_the_columns_after_it() {
+        let mut original = term("a\tb\r\n\x1b[2;1Hxx\x1b[2;1H\ty\r\nend\t\r\n");
+        assert_eq!(serialize(&mut original, 1000), "a       b\r\nxx      y\r\nend\r\n");
     }
 
     #[test]

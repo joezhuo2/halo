@@ -240,6 +240,24 @@ fn encode_wheel(up: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
     vec![0x1b, b'[', b'M', 32 + button, byte(column), byte(row)]
 }
 
+fn one_for_alt(events: &mut Vec<Event>, mac: bool) {
+    let mut at = 0;
+    while at + 1 < events.len() {
+        if let [Event::Key { key, pressed: true, modifiers, .. }, Event::Text(_)] = &events[at..at + 2]
+            && modifiers.alt
+            && !modifiers.ctrl
+            && !modifiers.command
+        {
+            if mac {
+                events.remove(at);
+            } else if encode_key(*key, *modifiers, false, false).is_some() {
+                events.remove(at + 1);
+            }
+        }
+        at += 1;
+    }
+}
+
 fn encode_key(key: Key, m: Modifiers, app_cursor: bool, windows_word_erase: bool) -> Option<Vec<u8>> {
     let mods = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.ctrl);
     let arrow = |c: char| match (mods > 1, app_cursor) {
@@ -473,6 +491,9 @@ impl Terminal {
             env: env.clone(),
             ..Default::default()
         };
+        if crate::login_path::found() {
+            options.env.entry("PATH".to_owned()).or_insert_with(crate::login_path::text);
+        }
         options.env.insert("TERM".to_owned(), "xterm-256color".to_owned());
         options.env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
         let shared = Arc::new(Shared {
@@ -981,7 +1002,7 @@ impl Terminal {
         drop(term);
         if self.links.0 != from || self.links.1 != text {
             let (cwd, home) = (self.cwd(), dirs::home_dir());
-            let links = crate::terminal_links::find(&text, cwd.as_deref(), home.as_deref(), Path::is_file);
+            let links = crate::terminal_links::find(&text, cwd.as_deref(), home.as_deref(), |p| !crate::wsl::network(p) && p.is_file());
             self.links = (from, text, cells, links);
         }
         let index = self.links.2.iter().position(|&(r, c)| from + r as i32 == at && c == point.column.0)?;
@@ -1008,6 +1029,7 @@ impl Terminal {
         self.hit = Some((resp.clone(), cell));
         if (cols, rows) != self.size {
             self.size = (cols, rows);
+            self.clear_key_selection();
             self.term.lock().resize(Size { cols, rows });
             let window = WindowSize { num_lines: rows as u16, num_cols: cols as u16, cell_width: cell.x as u16, cell_height: cell.y as u16 };
             *self.shared.window.lock().unwrap() = window;
@@ -1026,11 +1048,14 @@ impl Terminal {
         if ui.input(|i| i.pointer.any_pressed()) {
             self.clear_key_selection();
         }
+        let mut composing = String::new();
         if self.focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
             });
-            let events = ui.input(|i| i.events.clone());
+            let mut events = ui.input(|i| i.events.clone());
+            one_for_alt(&mut events, cfg!(target_os = "macos"));
+            composing = ui::compose(&ctx, id, &mut events);
             for event in events {
                 if matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut) && self.interrupt.take().is_some() {
                     self.write([3u8]);
@@ -1348,7 +1373,7 @@ impl Terminal {
             }
             let c = indexed.c;
             let contiguous = !run.is_empty() && run_at.0 == row && run_at.1 + run.len() == column;
-            if c == ' ' || c == '\0' {
+            if matches!(c, ' ' | '\0' | '\t') {
                 if contiguous {
                     run.push(' ');
                 }
@@ -1424,6 +1449,10 @@ impl Terminal {
                     ctx.request_repaint_after(wait);
                 }
             }
+        }
+        if self.focused {
+            let point = content.cursor.point;
+            ui::ime(ui, Rect::from_min_size(cell_pos(point.line.0 + offset, point.column.0), cell), &composing, &font, theme);
         }
         let marks: Vec<(i64, Record)> = {
             let integration = self.integration.lock().unwrap();
@@ -1549,7 +1578,6 @@ struct PortRow {
     process: String,
 }
 
-#[cfg_attr(not(windows), allow(unused_mut))]
 pub fn hidden_command(program: &str) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     #[cfg(windows)]
@@ -1557,6 +1585,7 @@ pub fn hidden_command(program: &str) -> std::process::Command {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
+    crate::login_path::apply(&mut command);
     command
 }
 
@@ -1569,11 +1598,11 @@ fn parse_netstat(text: &str) -> Vec<(String, u16, String)> {
     text.lines()
         .filter_map(|line| {
             let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() < 5 || parts[0] != "TCP" || parts[3] != "LISTENING" {
+            if parts.len() < 4 || parts[0] != "TCP" || !parts[2].ends_with(":0") {
                 return None;
             }
             let (address, port) = parts[1].rsplit_once(':')?;
-            Some((address.to_owned(), port.parse().ok()?, parts[4].to_owned()))
+            Some((address.to_owned(), port.parse().ok()?, parts[parts.len() - 1].to_owned()))
         })
         .collect()
 }
@@ -1597,7 +1626,27 @@ fn list_ports() -> Vec<PortRow> {
     rows
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", test))]
+fn parse_lsof(text: &str) -> Vec<PortRow> {
+    let mut rows: Vec<PortRow> = text
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let (address, port) = parts.get(8)?.rsplit_once(':')?;
+            Some(PortRow { port: port.parse().ok()?, address: address.to_owned(), pid: parts[1].to_owned(), process: parts[0].replace("\\x20", " ") })
+        })
+        .collect();
+    rows.sort_by_key(|r| r.port);
+    rows.dedup_by_key(|r| r.port);
+    rows
+}
+
+#[cfg(target_os = "macos")]
+fn list_ports() -> Vec<PortRow> {
+    parse_lsof(&output_of("lsof", &["+c0", "-nP", "-iTCP", "-sTCP:LISTEN"]))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn list_ports() -> Vec<PortRow> {
     let mut rows: Vec<PortRow> = output_of("ss", &["-ltnpH"])
         .lines()
@@ -1616,7 +1665,7 @@ fn list_ports() -> Vec<PortRow> {
 
 fn default_profile(settings: &Settings, cwd: Option<&Path>) -> Option<ShellProfile> {
     match cwd.and_then(crate::wsl::parse) {
-        Some((distro, dir)) => Some(ShellProfile { name: distro.clone(), program: "wsl.exe".into(), args: vec!["-d".into(), distro, "--cd".into(), dir] }),
+        Some((distro, dir)) => Some(ShellProfile { name: distro.clone(), program: "wsl.exe".into(), args: crate::docker::native(vec!["-d".into(), distro, "--cd".into(), dir]) }),
         None => settings.default_profile().cloned(),
     }
 }
@@ -1711,6 +1760,12 @@ impl BottomPanel {
         }
     }
 
+    pub fn focus(&mut self) {
+        if let Some(pane) = self.active_pane() {
+            pane.focus();
+        }
+    }
+
     pub fn blur(&mut self) {
         self.focused = false;
     }
@@ -1779,7 +1834,7 @@ impl BottomPanel {
             return;
         };
         let here = self.active_pane().and_then(|p| p.cwd());
-        if let Some(terminal) = self.spawn(&profile, here.as_deref().or(cwd), ctx) {
+        if let Some(terminal) = self.spawn(&profile, here.as_deref().filter(|d| d.is_dir()).or(cwd), ctx) {
             let group = &mut self.groups[self.active];
             group.panes.push(terminal);
             group.active = group.panes.len() - 1;
@@ -2074,7 +2129,12 @@ impl BottomPanel {
 
         ui.scope_builder(UiBuilder::new().max_rect(header.shrink2(vec2(10.0, 0.0))), |ui| {
             ui.horizontal_centered(|ui| {
-                dragged = ui::tabs(ui, theme, Id::new("panel_tab"), labels, index);
+                let buttons = match tab {
+                    Some(PanelTab::Terminal) => 130.0,
+                    Some(PanelTab::Ports) => 60.0,
+                    _ => 36.0,
+                };
+                dragged = ui::tabs_within(ui, theme, Id::new("panel_tab"), labels, index, header.width() - 20.0 - buttons);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let behind = ui.painter().add(egui::Shape::Noop);
                     if ui::icon_button(ui, theme, icons::X, 24.0, false, "Close Panel (Ctrl+J)").clicked() {
@@ -2537,6 +2597,28 @@ mod tests {
     }
 
     #[test]
+    fn a_letter_with_alt_or_altgr_is_sent_once() {
+        let pair = |key, modifiers, text: &str| vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }, Event::Text(text.into())];
+        let sent = |mut events: Vec<Event>, mac| {
+            one_for_alt(&mut events, mac);
+            events.into_iter().fold(Vec::<u8>::new(), |mut sent, event| {
+                match event {
+                    Event::Key { key, modifiers, .. } => sent.extend(encode_key(key, modifiers, false, false).unwrap_or_default()),
+                    Event::Text(text) => sent.extend(text.into_bytes()),
+                    _ => {}
+                }
+                sent
+            })
+        };
+        assert_eq!(sent(pair(Key::B, Modifiers::ALT, "b"), false), b"\x1bb");
+        assert_eq!(sent(pair(Key::Num1, Modifiers::ALT, "1"), false), b"1");
+        assert_eq!(sent(pair(Key::L, Modifiers::ALT, "@"), true), b"@");
+        for (key, text) in [(Key::Q, "@"), (Key::Num7, "{"), (Key::OpenBracket, "["), (Key::Backslash, "\\")] {
+            assert_eq!(sent(pair(key, Modifiers::NONE, text), false), text.as_bytes());
+        }
+    }
+
+    #[test]
     fn maps_colours_and_netstat() {
         let theme = Theme::dark();
         assert_eq!(xterm_color(16), Color32::from_rgb(0, 0, 0));
@@ -2547,6 +2629,11 @@ mod tests {
         assert_eq!(resolve(AnsiColor::Named(NamedColor::Foreground), &theme), Some(theme.text));
         let rows = parse_netstat("  TCP    0.0.0.0:135   0.0.0.0:0   LISTENING   1234\n  TCP    [::]:8080   [::]:0   LISTENING   77\n  TCP  1.2.3.4:5  6.7.8.9:1  ESTABLISHED  9\n");
         assert_eq!(rows, vec![("0.0.0.0".into(), 135, "1234".into()), ("[::]".into(), 8080, "77".into())]);
+        let german = parse_netstat("  TCP    0.0.0.0:135   0.0.0.0:0   ABHÖREN   1234\n  TCP  1.2.3.4:5  6.7.8.9:10  HERGESTELLT  9\n  TCP    [::]:80   [::]:0   À l'écoute   5\n");
+        assert_eq!(german, vec![("0.0.0.0".into(), 135, "1234".into()), ("[::]".into(), 80, "5".into())]);
+        let mac = "COMMAND     PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\nnode       4242  joe   23u  IPv6 0x1234567890abcdef      0t0  TCP *:3000 (LISTEN)\nCode\\x20Helper 77 joe 5u IPv4 0x1 0t0 TCP 127.0.0.1:80 (LISTEN)\n";
+        let mac: Vec<_> = parse_lsof(mac).into_iter().map(|r| (r.port, r.address, r.pid, r.process)).collect();
+        assert_eq!(mac, vec![(80, "127.0.0.1".into(), "77".into(), "Code Helper".into()), (3000, "*".into(), "4242".into(), "node".into())]);
     }
 
     #[test]
@@ -2623,6 +2710,48 @@ mod tests {
             frame(&mut terminal, vec![event]);
             assert!(terminal.term.lock().selection.is_none());
         }
+    }
+
+    #[test]
+    fn text_from_an_input_method_is_typed_once() {
+        let ctx = egui::Context::default();
+        let (program, args): (&str, Vec<String>) = if cfg!(windows) { ("cmd.exe", vec![]) } else { ("sh", vec![]) };
+        let mut terminal = Terminal::spawn(1, "test", program, &args, None, ctx.clone()).unwrap();
+        let theme = Theme::dark();
+        let frame = |terminal: &mut Terminal, events: Vec<Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| terminal.ui(ui, &theme, 14.0, &mut vec![]));
+            out.textures_delta.clear();
+            out.platform_output.ime
+        };
+        frame(&mut terminal, vec![]);
+        frame(&mut terminal, vec![]);
+        frame(&mut terminal, vec![Event::Ime(egui::ImeEvent::Commit("halo-ime-word".into()))]);
+        let started = std::time::Instant::now();
+        while !terminal.text().contains("halo-ime-word") && started.elapsed().as_secs() < 15 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(terminal.text().matches("halo-ime-word").count(), 1);
+        let caret = frame(&mut terminal, vec![]).unwrap().rect;
+        assert!(caret.left() > 13.0 * 6.0 && caret.height() > 10.0);
+    }
+
+    #[test]
+    fn a_keyboard_selection_ends_when_the_terminal_shrinks() {
+        let ctx = egui::Context::default();
+        let (program, args): (&str, Vec<String>) = if cfg!(windows) { ("cmd.exe", vec![]) } else { ("sh", vec![]) };
+        let mut terminal = Terminal::spawn(1, "test", program, &args, None, ctx.clone()).unwrap();
+        let theme = Theme::dark();
+        let left = Event::Key { key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT };
+        for (height, events) in [(600.0, vec![]), (600.0, vec![]), (600.0, vec![left.clone()]), (60.0, vec![left.clone()]), (60.0, vec![left])] {
+            crate::terminal_restore::print(&mut terminal.term.lock(), &"\r\n".repeat(60));
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, height))), events, focused: true, ..Default::default() };
+            ctx.run_ui(input, |ui| terminal.ui(ui, &theme, 14.0, &mut vec![])).textures_delta.clear();
+            let rows = terminal.term.lock().screen_lines() as i32;
+            assert!(terminal.key_sel.is_none_or(|p| p.line.0 < rows));
+        }
+        assert!(terminal.key_sel.is_some());
     }
 
     #[test]
@@ -3046,5 +3175,7 @@ mod tests {
         assert!(mirrored(&panel));
         let wsl = default_profile(&settings, Some(Path::new(r"\\wsl.localhost\Ubuntu\home\joe"))).unwrap();
         assert_eq!((wsl.program.as_str(), wsl.args.join(" ")), ("wsl.exe", "-d Ubuntu --cd /home/joe".to_owned()));
+        let spaced = default_profile(&settings, Some(Path::new(r"\\wsl.localhost\Ubuntu\home\my app"))).unwrap();
+        assert_eq!(spaced.args[3], if cfg!(windows) { "\"/home/my app\"" } else { "/home/my app" });
     }
 }

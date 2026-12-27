@@ -38,6 +38,7 @@ mod layers;
 mod line_count;
 mod live_server;
 mod live_share;
+mod login_path;
 mod icon_theme;
 mod lsp;
 mod notifications;
@@ -49,6 +50,7 @@ mod run_form;
 mod scm;
 mod scratch;
 mod screencast;
+mod script_fonts;
 mod search;
 mod secrets;
 mod settings;
@@ -93,6 +95,7 @@ fn main() -> eframe::Result {
         std::process::exit(termhost::main());
     }
     crash::install();
+    let _ = update::exe();
     let child = std::env::var("HALO_ARGS").ok();
     let restart = std::env::var_os("HALO_RESTART").is_some();
     if child.is_some() {
@@ -102,7 +105,7 @@ fn main() -> eframe::Result {
     let console = child.is_none() && cli::attach_console();
     let mut args = match &child {
         Some(json) => serde_json::from_str(json).unwrap_or_default(),
-        None => match cli::parse(std::env::args().skip(1), &|p| p.exists()) {
+        None => match cli::parse(std::env::args_os().skip(1), &|p| p.exists()) {
             Ok(cli::Parsed::Run(args)) => args,
             Ok(cli::Parsed::Help) => exit(cli::HELP, 0),
             Ok(cli::Parsed::Version) => exit(&cli::version(), 0),
@@ -159,11 +162,25 @@ fn main() -> eframe::Result {
         windows::conceal(false);
         windows::uncover();
     });
-    eframe::run_native(
+    let ended = eframe::run_native(
         "Halo",
         options,
         Box::new(|cc| Ok(Box::new(app::Halo::new(cc, args, server, settings)))),
-    )
+    );
+    if let Err(error) = &ended {
+        windows::conceal(false);
+        windows::uncover();
+        let text = failure(&error.to_string());
+        eprintln!("halo: {text}");
+        if !test {
+            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Halo").set_description(text).show();
+        }
+    }
+    ended
+}
+
+fn failure(error: &str) -> String {
+    format!("Halo could not open its window. It needs OpenGL 2.1 or newer: update the graphics driver of this computer, then start Halo again.\n\n{error}")
 }
 
 fn exit(text: &str, code: i32) -> ! {
@@ -178,7 +195,7 @@ fn exit(text: &str, code: i32) -> ! {
 fn launch(args: &cli::Args, dir: &std::path::Path) -> i32 {
     use std::process::{Command, Stdio};
     let first = cli::Args { wait: false, stdin: args.stdin.as_ref().map(|_| String::new()), ..args.clone() };
-    let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| "halo".into()));
+    let mut command = Command::new(update::exe().unwrap_or_else(|_| "halo".into()));
     command.env("HALO_ARGS", serde_json::to_string(&first).unwrap_or_default());
     command.stdin(if args.stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]

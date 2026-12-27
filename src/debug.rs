@@ -392,14 +392,14 @@ fn template(folder: &Path, file: Option<&Path>) -> Value {
 pub fn add_configuration(folder: &Path, file: Option<&Path>) -> Result<PathBuf, String> {
     let path = launch_path(folder);
     let entry = serde_json::to_string_pretty(&template(folder, file)).unwrap_or_default().replace('\n', "\n    ");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => {
+    let text = match crate::jsonc::load(&path)? {
+        Some(text) => {
             let list = text.find("\"configurations\"").and_then(|at| text[at..].find('[').map(|open| at + open + 1));
             let at = list.ok_or("launch.json has no \"configurations\" list to add to.")?;
             let tail = if text[at..].trim_start().starts_with(']') { "\n  " } else { "," };
             format!("{}\n    {entry}{tail}{}", &text[..at], &text[at..])
         }
-        Err(_) => format!("{{\n  \"version\": \"0.2.0\",\n  \"configurations\": [\n    {entry}\n  ]\n}}\n"),
+        None => format!("{{\n  \"version\": \"0.2.0\",\n  \"configurations\": [\n    {entry}\n  ]\n}}\n"),
     };
     std::fs::create_dir_all(folder.join(".vscode")).and_then(|_| std::fs::write(&path, text)).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     Ok(path)
@@ -820,8 +820,12 @@ impl Default for Debug {
     }
 }
 
+fn terminal_command(args: &Value) -> Vec<String> {
+    crate::docker::native(args["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect())
+}
+
 fn run_in_terminal(args: &Value, env: &mut Env) -> Result<Value, String> {
-    let list: Vec<String> = args["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let list = terminal_command(args);
     let (program, rest) = list.split_first().ok_or("runInTerminal was sent without a command.")?;
     let vars: Vec<(String, String)> = args["env"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
     let cwd = args["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from).or_else(|| env.folder.map(Path::to_path_buf));
@@ -2135,6 +2139,14 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_debugged_program_in_the_terminal_gets_its_arguments_whole() {
+        let list = terminal_command(&json!({"args": ["C:\\My Tools\\python.exe", "a b", "q\"r", "", "plain"]}));
+        let quoted = ["\"C:\\My Tools\\python.exe\"", "\"a b\"", "\"q\\\"r\"", "\"\"", "plain"];
+        let plain = ["C:\\My Tools\\python.exe", "a b", "q\"r", "", "plain"];
+        assert_eq!(list, if cfg!(windows) { quoted } else { plain });
+    }
 
     #[test]
     fn reads_launch_json_with_comments_and_trailing_commas() {

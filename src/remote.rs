@@ -196,6 +196,13 @@ fn read_local(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))
 }
 
+fn read_upload(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    match std::fs::metadata(path).map(|m| m.len()) {
+        Ok(len) if len > limit => Err(format!("{} is larger than {} MB, the most Halo uploads. Copy it with scp instead.", path.display(), limit >> 20)),
+        _ => read_local(path),
+    }
+}
+
 fn download(s: &mut Session, path: &str, dir: bool, to: &Path, count: &mut (usize, usize), depth: usize) -> Result<(), String> {
     let name = proto::name(path);
     if let Some(why) = proto::name_problem(name) {
@@ -268,7 +275,7 @@ fn run(s: &mut Session, job: Job) -> Event {
         }
         Job::Upload { from, to, replace } => {
             let exists = if replace { Ok(false) } else { s.stat(&to).map(|sig| sig.is_some()) };
-            match exists.and_then(|exists| if exists { Ok(None) } else { read_local(&from).and_then(|bytes| s.write(&to, &bytes)).map(Some) }) {
+            match exists.and_then(|exists| if exists { Ok(None) } else { read_upload(&from, proto::LIMIT).and_then(|bytes| s.write(&to, &bytes)).map(Some) }) {
                 Ok(None) => Event::Exists(Job::Upload { from, to, replace: true }),
                 Ok(Some(_)) => Event::Changed { dir: proto::parent(&to), open: None },
                 Err(error) => Event::Failed(error),
@@ -370,6 +377,7 @@ pub struct Remote {
     query: String,
     selected: Option<Node>,
     dialog: Option<Dialog>,
+    asks: std::collections::VecDeque<Dialog>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     next: u64,
@@ -391,6 +399,7 @@ impl Default for Remote {
             query: String::new(),
             selected: None,
             dialog: None,
+            asks: Default::default(),
             tx,
             rx,
             next: 0,
@@ -402,8 +411,15 @@ fn host_node(host: &str) -> Node {
     Node { host: host.to_owned(), ..Default::default() }
 }
 
-fn input(ask: Ask, title: &str, text: String) -> Option<Dialog> {
-    Some(Dialog::Input { ask, title: title.to_owned(), text, local: String::new() })
+fn input(ask: Ask, title: &str, text: String) -> Dialog {
+    Dialog::Input { ask, title: title.to_owned(), text, local: String::new() }
+}
+
+fn saves(dialog: &Dialog) -> Option<&Path> {
+    match dialog {
+        Dialog::Confirm { job: Job::Save { local, .. }, .. } => Some(local),
+        _ => None,
+    }
 }
 
 fn check(ask: &Ask, text: &str, local: &str) -> Result<(), String> {
@@ -427,6 +443,17 @@ fn check(ask: &Ask, text: &str, local: &str) -> Result<(), String> {
 }
 
 impl Remote {
+    fn ask(&mut self, dialog: Dialog) {
+        let same = self.dialog.iter_mut().chain(&mut self.asks).find(|d| saves(d).is_some() && saves(d) == saves(&dialog));
+        if let Some(same) = same {
+            *same = dialog;
+        } else if self.dialog.is_none() {
+            self.dialog = Some(dialog);
+        } else {
+            self.asks.push_back(dialog);
+        }
+    }
+
     fn link(&self, host: &str) -> Option<&Link> {
         self.links.iter().find(|l| l.host == host)
     }
@@ -972,7 +999,7 @@ impl Halo {
                 continue;
             }
             let text = format!("Halo is not connected to {host}, so {path} was saved only in Halo's cache and the tab stays unsaved. Reconnect and upload it?");
-            self.remote.dialog = Some(Dialog::Confirm { title: "Not connected".into(), text, button: "Reconnect".into(), host, job, reconnect: true });
+            self.remote.ask(Dialog::Confirm { title: "Not connected".into(), text, button: "Reconnect".into(), host, job, reconnect: true });
             ctx.request_repaint();
         }
     }
@@ -987,10 +1014,19 @@ impl Halo {
                 crate::tunnel::Note::Down(text) => ui::notify_error(text),
             }
         }
+        if let Some(live) = &self.live {
+            live.share(self.remote.tunnels.items.iter().filter(|t| t.port == live.port).filter_map(|t| t.url.as_deref()));
+        }
         if self.remote.dialog.is_some()
             && let Some(answer) = self.remote.dialog_ui(ctx, &self.theme)
         {
             self.remote_answer(answer, ctx);
+        }
+        if self.remote.dialog.is_none()
+            && let Some(next) = self.remote.asks.pop_front()
+        {
+            self.remote.dialog = Some(next);
+            ctx.request_repaint();
         }
         let editors = &self.editors;
         let closed: Vec<PathBuf> = self.remote.files.iter().filter(|f| !editors.held.contains(&f.local) && !editors.has_open(|p| p == f.local)).map(|f| f.local.clone()).collect();
@@ -1095,12 +1131,12 @@ impl Halo {
             Event::Conflict(job) => {
                 let Job::Save { path, .. } = &job else { return };
                 let text = format!("{host}:{path} changed on the host after Halo opened it. Overwrite it with your version? Cancel keeps your text in the unsaved tab.");
-                self.remote.dialog = Some(Dialog::Confirm { title: "Changed on the host".into(), text, button: "Overwrite".into(), host, job, reconnect: false });
+                self.remote.ask(Dialog::Confirm { title: "Changed on the host".into(), text, button: "Overwrite".into(), host, job, reconnect: false });
             }
             Event::Exists(job) => {
                 let Job::Upload { to, .. } = &job else { return };
                 let text = format!("{to} already exists on {host}. Replace it?");
-                self.remote.dialog = Some(Dialog::Confirm { title: "Replace file".into(), text, button: "Replace".into(), host, job, reconnect: false });
+                self.remote.ask(Dialog::Confirm { title: "Replace file".into(), text, button: "Replace".into(), host, job, reconnect: false });
             }
             Event::Changed { dir, open } => {
                 if link.dirs.contains_key(&dir) {
@@ -1153,7 +1189,7 @@ impl Halo {
     fn remote_answer(&mut self, answer: Answer, ctx: &egui::Context) {
         match answer {
             Answer::Confirm(host, job, reconnect) => {
-                if reconnect {
+                if reconnect && self.remote.link(&host).is_none_or(|l| l.jobs.is_none()) {
                     self.remote_connect(&host, false, ctx);
                 }
                 if !self.remote.send(&host, job) {
@@ -1246,7 +1282,7 @@ impl Halo {
             Err(error) => return ui::notify_error(error),
         };
         let text = share_text(port, &node, client);
-        self.remote.dialog = Some(Dialog::Share { title: format!("Share port {port} publicly?"), text, button: "Share Publicly".into(), port, client });
+        self.remote.ask(Dialog::Share { title: format!("Share port {port} publicly?"), text, button: "Share Publicly".into(), port, client });
     }
 
     fn tunnel_stop(&mut self, given: Option<Node>) {
@@ -1280,7 +1316,7 @@ impl Halo {
         match op {
             Op::Connect => match given {
                 Some(node) if !node.host.is_empty() => self.remote_connect(&node.host, false, ctx),
-                Some(_) => self.remote.dialog = input(Ask::Connect, "Connect to Host", String::new()),
+                Some(_) => self.remote.ask(input(Ask::Connect, "Connect to Host", String::new())),
                 None => {
                     let hosts = self.remote.hosts(&self.settings).into_iter().map(|(h, origin)| (h.clone(), origin.to_owned(), Command::RemoteAt(Op::Connect, host_node(&h))));
                     let other = ("Connect to Another Host...".to_owned(), "user@host or user@host:port".to_owned(), Command::RemoteAt(Op::Connect, Node::default()));
@@ -1354,7 +1390,7 @@ impl Halo {
                     Err(error) => ui::notify_error(error),
                 }
             }
-            Op::Forward => self.remote.dialog = Some(Dialog::Input { ask: Ask::Forward(node.unwrap_or_default().host), title: "Forward a Port".into(), text: String::new(), local: String::new() }),
+            Op::Forward => self.remote.ask(Dialog::Input { ask: Ask::Forward(node.unwrap_or_default().host), title: "Forward a Port".into(), text: String::new(), local: String::new() }),
             Op::Search if self.remote.query.trim().is_empty() => {
                 self.reveal(View::Remote);
                 ui::notify_info("Type the text to find in the search box of the Remote view, then press Enter.");
@@ -1378,15 +1414,15 @@ impl Halo {
         let dir = if node.path.is_empty() || node.dir { path.clone() } else { proto::parent(&path) };
         let is_dir = node.path.is_empty() || node.dir;
         match op {
-            Op::OpenFolder => self.remote.dialog = input(Ask::Folder(host), "Open Remote Folder", root),
-            Op::NewFile => self.remote.dialog = input(Ask::NewFile(host, dir), "New File", String::new()),
-            Op::NewFolder => self.remote.dialog = input(Ask::NewFolder(host, dir), "New Folder", String::new()),
+            Op::OpenFolder => self.remote.ask(input(Ask::Folder(host), "Open Remote Folder", root)),
+            Op::NewFile => self.remote.ask(input(Ask::NewFile(host, dir), "New File", String::new())),
+            Op::NewFolder => self.remote.ask(input(Ask::NewFolder(host, dir), "New Folder", String::new())),
             Op::Rename if node.path.is_empty() || path == root => ui::notify_info("Select a file or folder inside the remote folder to rename it."),
-            Op::Rename => self.remote.dialog = input(Ask::Rename(host, path.clone()), "Rename", proto::name(&path).to_owned()),
+            Op::Rename => self.remote.ask(input(Ask::Rename(host, path.clone()), "Rename", proto::name(&path).to_owned())),
             Op::Delete if node.path.is_empty() || path == root || path == "/" => ui::notify_info("Select a file or folder inside the remote folder to delete it."),
             Op::Delete => {
                 let text = format!("Delete {path} on {host}? {}This cannot be undone.", if is_dir { "Everything in the folder is deleted. " } else { "" });
-                self.remote.dialog = Some(Dialog::Confirm { title: "Delete".into(), text, button: "Delete".into(), host, job: Job::Delete(path), reconnect: false });
+                self.remote.ask(Dialog::Confirm { title: "Delete".into(), text, button: "Delete".into(), host, job: Job::Delete(path), reconnect: false });
             }
             Op::Download => {
                 if let Some(to) = rfd::FileDialog::new().set_title("Download to folder").pick_folder() {
@@ -1457,6 +1493,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         false
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_not_uploaded() {
+        let dir = temp("upload");
+        std::fs::write(dir.join("big.iso"), "12345").unwrap();
+        assert_eq!(read_upload(&dir.join("big.iso"), 5).unwrap(), b"12345");
+        assert!(read_upload(&dir.join("big.iso"), 4).unwrap_err().contains("the most Halo uploads"));
+        assert!(read_upload(&dir.join("none"), 4).unwrap_err().starts_with("Could not read"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1594,6 +1640,35 @@ mod tests {
         remote.disconnect("local");
         assert!(remote.links.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_all_offline_asks_about_every_file() {
+        let Some(sh) = local_sh() else { return };
+        let ctx = egui::Context::default();
+        let mut app = Halo::build(&ctx, Settings::default(), crate::settings::Session::default());
+        app.remote.config = Some(vec![]);
+        let locals: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| cache_dir().join(format!("halo-asks-{n}"))).collect();
+        for local in &locals {
+            app.remote.files.push(File { host: "local".into(), path: "/x".into(), local: local.clone(), sig: String::new() });
+        }
+        app.remote_saved(&locals, &ctx);
+        app.remote_saved(&locals[..1], &ctx);
+        app.remote.ask(input(Ask::Connect, "Connect to Host", String::new()));
+        assert_eq!((app.remote.dialog.as_ref().and_then(saves), app.remote.asks.len()), (Some(locals[0].as_path()), 3));
+        for local in &locals[1..] {
+            app.remote.dialog = None;
+            settle(&mut app, &ctx, &|_| true);
+            assert_eq!(app.remote.dialog.as_ref().and_then(saves), Some(local.as_path()));
+        }
+        assert!(locals.iter().all(|l| app.editors.held.contains(l)));
+        app.remote.connect("local", Arc::new(Local(sh, None)), false, &ctx);
+        let seq = app.remote.links[0].seq;
+        app.remote_answer(Answer::Confirm("local".into(), Job::List("/".into()), true), &ctx);
+        assert_eq!(app.remote.links[0].seq, seq, "a second answer keeps the new connection and its uploads");
+        app.remote.disconnect("local");
+        app.editors.held.clear();
+        app.remote.files.clear();
     }
 
     #[test]

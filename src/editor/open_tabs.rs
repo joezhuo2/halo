@@ -73,7 +73,7 @@ impl Editors {
         for g in (0..self.groups.len()).rev() {
             for t in (0..self.groups[g].tabs.len()).rev() {
                 let doc = self.groups[g].tabs[t].doc;
-                if !self.docs.get(&doc).is_some_and(|d| d.buf.is_dirty()) || self.references(doc) > 1 {
+                if !self.docs.get(&doc).is_some_and(super::Doc::dirty) || self.references(doc) > 1 {
                     self.close_tab(g, t);
                 }
             }

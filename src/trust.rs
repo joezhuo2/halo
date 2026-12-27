@@ -19,6 +19,8 @@ fn key(path: &Path) -> String {
     if cfg!(windows) { text.to_lowercase() } else { text.to_owned() }
 }
 
+pub const NO_PLANTED: (&str, &str) = ("NoDefaultCurrentDirectoryInExePath", "1");
+
 pub fn covers(trusted: &[PathBuf], folder: &Path) -> bool {
     let folder = key(folder);
     trusted.iter().map(|t| key(t)).any(|t| folder == t || folder.strip_prefix(&t).is_some_and(|rest| rest.starts_with('/')))
@@ -41,6 +43,15 @@ pub fn seed(folders: impl IntoIterator<Item = PathBuf>) {
 
 pub fn trusted(folder: &Path) -> bool {
     cfg!(test) || with(|list| covers(list, folder))
+}
+
+fn blocks(roots: &[PathBuf], trusted: impl Fn(&Path) -> bool, dir: &Path) -> bool {
+    let near = |root: &PathBuf| covers(std::slice::from_ref(root), dir) || covers(&[dir.to_path_buf()], root);
+    !trusted(dir) && roots.iter().any(|root| near(root) && !trusted(root))
+}
+
+pub fn locked(dir: &Path) -> bool {
+    blocks(&crate::workspace::current().roots(), trusted, dir)
 }
 
 pub fn generation() -> u64 {
@@ -70,7 +81,7 @@ pub struct Prompt {
 
 impl Prompt {
     pub fn check(&mut self, folder: Option<&Path>) {
-        if let Some(folder) = folder.filter(|f| !trusted(f) && !self.asked.iter().any(|a| a == f)) {
+        if let Some(folder) = folder.filter(|f| self.folder.is_none() && !trusted(f) && !self.asked.iter().any(|a| a == f)) {
             self.asked.push(folder.to_path_buf());
             self.folder = Some(folder.to_path_buf());
         }
@@ -85,7 +96,7 @@ impl Prompt {
             ui.heading("Do you trust the authors of this folder?");
             ui.label(egui::RichText::new(folder.display().to_string()).color(theme.text_dim));
             ui.add_space(6.0);
-            ui.label("In Restricted Mode, Halo does not apply the folder's .vscode/settings.json, run its tasks (including detected build tasks) or start its launch.json configurations, since they can run code from the folder. Editing and browsing work as usual.");
+            ui.label("In Restricted Mode, Halo does not run Git in the folder, apply its .vscode/settings.json, run its tasks (including detected build tasks), start its launch.json configurations, use its Python environment, or run language servers and AI requests in it, since they can run code from the folder. Editing and browsing work as usual.");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if keys.primary(ui, "Trust Folder", true) {
@@ -110,6 +121,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_open_untrusted_folders_block() {
+        let roots = [PathBuf::from("/w/safe"), PathBuf::from("/w/repo/sub")];
+        let blocked = |path: &str| blocks(&roots, |root| root == roots[0], Path::new(path));
+        assert!(blocked("/w/repo/sub/x") && blocked("/w/repo"));
+        assert!(!blocked("/w/safe/x") && !blocked("/elsewhere"));
+    }
+
+    #[test]
     fn trust_covers_subfolders_but_not_siblings() {
         let list = vec![PathBuf::from("/home/a/code")];
         assert!(covers(&list, Path::new("/home/a/code")));
@@ -117,5 +136,15 @@ mod tests {
         assert!(!covers(&list, Path::new("/home/a/codex")));
         assert!(!covers(&list, Path::new("/home/a")));
         assert_eq!(covers(&[PathBuf::from("C:\\Work")], Path::new("c:/work/app")), cfg!(windows));
+    }
+
+    #[test]
+    fn an_untrusted_workspace_folder_blocks_git_until_it_is_trusted() {
+        let roots = [PathBuf::from("/work/new"), PathBuf::from("/work/mine")];
+        let blocked = |list: &[PathBuf], dir: &str| blocks(&roots, |d| covers(list, d), Path::new(dir));
+        let list = [PathBuf::from("/work/mine")];
+        assert!(blocked(&list, "/work/new") && blocked(&list, "/work/new/src"));
+        assert!(!blocked(&list, "/work/mine/src") && !blocked(&list, "/elsewhere"));
+        assert!(!blocked(&[PathBuf::from("/work")], "/work/new/src"));
     }
 }

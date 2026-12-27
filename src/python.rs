@@ -20,9 +20,11 @@ impl Interpreter {
     }
 }
 
+type Key = (Option<PathBuf>, Option<PathBuf>, String, [bool; 3]);
+
 #[derive(Default)]
 pub struct Python {
-    key: Option<(Option<PathBuf>, Option<PathBuf>, String, bool)>,
+    key: Option<Key>,
     pub current: Option<PathBuf>,
     pub label: Option<String>,
     label_rx: Option<Receiver<String>>,
@@ -63,10 +65,11 @@ pub fn auto(root: &Path) -> Option<PathBuf> {
     (found.len() == 1).then(|| found[0].clone())
 }
 
-pub fn resolve(chosen: Option<&Path>, default: &str, root: Option<&Path>) -> Option<PathBuf> {
+pub fn resolve(chosen: Option<&Path>, default: &str, root: Option<&Path>, trusted: bool) -> Option<PathBuf> {
     let folder = root.map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
     let default = default.trim().replace("${workspaceFolder}", &folder);
-    chosen.map(Path::to_path_buf).or_else(|| (!default.is_empty()).then(|| PathBuf::from(default))).or_else(|| root.and_then(auto))
+    let found = chosen.map(Path::to_path_buf).or_else(|| (!default.is_empty()).then(|| PathBuf::from(default))).or_else(|| root.and_then(auto));
+    found.filter(|python| trusted || root.is_none_or(|root| !python.starts_with(root)))
 }
 
 fn output(program: &str, args: &[&str]) -> String {
@@ -149,12 +152,13 @@ impl Halo {
     pub(crate) fn python_frame(&mut self, ctx: &eframe::egui::Context) {
         let folder = self.python_folder();
         let chosen = folder.as_ref().and_then(|f| self.session.python.get(f)).cloned();
-        let key = (folder.clone(), chosen.clone(), self.settings.python_default_interpreter.clone(), self.settings.python_activate_environment);
+        let trusted = folder.as_deref().is_none_or(crate::trust::trusted);
+        let key = (folder.clone(), chosen.clone(), self.settings.python_default_interpreter.clone(), [self.settings.python_activate_environment, trusted, crate::login_path::found()]);
         if self.python.key.as_ref() != Some(&key) {
             self.python.key = Some(key);
-            let current = resolve(chosen.as_deref(), &self.settings.python_default_interpreter, folder.as_deref());
+            let current = resolve(chosen.as_deref(), &self.settings.python_default_interpreter, folder.as_deref(), trusted);
             let wsl = folder.as_deref().and_then(crate::wsl::parse).is_some();
-            let inherited = std::env::var("PATH").unwrap_or_default();
+            let inherited = crate::login_path::text();
             self.bottom.env = match current.as_deref() {
                 Some(python) if self.settings.python_activate_environment && !wsl => activation(python, &inherited, cfg!(windows)),
                 _ => vec![],
@@ -200,7 +204,8 @@ impl Halo {
         match cmd {
             Command::SelectPythonInterpreter => {
                 let roots = self.session.workspace.roots();
-                let roots = if roots.is_empty() { self.session.folder.clone().into_iter().collect() } else { roots };
+                let mut roots = if roots.is_empty() { self.session.folder.clone().into_iter().collect() } else { roots };
+                roots.retain(|root| crate::trust::trusted(root));
                 let (tx, rx) = channel();
                 let wake = ctx.clone();
                 std::thread::spawn(move || {
@@ -257,9 +262,12 @@ mod tests {
         assert_eq!(version_of(&win), "3.12.4");
         assert_eq!(Interpreter { path: win.clone(), version: "3.12.4".into(), source: "" }.label(), "3.12.4 ('.venv')");
         assert_eq!(auto(&root), Some(win.clone()));
-        assert_eq!(resolve(None, "", Some(&root)), Some(win.clone()));
-        assert_eq!(resolve(Some(&posix), "", Some(&root)), Some(posix.clone()));
-        assert_eq!(resolve(None, "${workspaceFolder}/x/python", Some(&root)), Some(PathBuf::from(format!("{}/x/python", root.display()))));
+        assert_eq!(resolve(None, "", Some(&root), true), Some(win.clone()));
+        assert_eq!(resolve(None, "", Some(&root), false), None);
+        assert_eq!(resolve(Some(&posix), "${workspaceFolder}/x/python", Some(&root), false), None);
+        assert_eq!(resolve(Some(Path::new("/usr/bin/python3")), "", Some(&root), false), Some(PathBuf::from("/usr/bin/python3")));
+        assert_eq!(resolve(Some(&posix), "", Some(&root), true), Some(posix.clone()));
+        assert_eq!(resolve(None, "${workspaceFolder}/x/python", Some(&root), true), Some(PathBuf::from(format!("{}/x/python", root.display()))));
 
         let base = root.join(".venv").to_string_lossy().into_owned();
         let env = activation(&win, r"C:\Windows", true);

@@ -42,7 +42,7 @@ impl Client {
 }
 
 pub fn on_path(program: &str) -> bool {
-    let Some(paths) = std::env::var_os("PATH") else { return false };
+    let Some(paths) = crate::login_path::get() else { return false };
     let names: Vec<String> = match cfg!(windows) {
         true => [".exe", ".cmd", ".bat", ".com"].iter().map(|e| format!("{program}{e}")).collect(),
         false => vec![program.to_owned()],

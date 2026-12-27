@@ -502,6 +502,9 @@ impl Editors {
             }
             if !active {
                 self.open(&path);
+                if let Some((g, t)) = self.active_tab() {
+                    self.load_now(self.groups[g].tabs[t].doc);
+                }
             }
         }
         let Some((doc, tab)) = self.active_doc().filter(|(d, _)| d.content.is_text()) else { return Err("Open a file to apply the code block to.".into()) };
@@ -611,6 +614,17 @@ mod tests {
         assert_eq!(insertion("<insert>a, b)</insert>", "call(", ")\nnext"), "a, b");
         assert_eq!(insertion("}\n", "    }", ""), "}\n");
         assert_eq!(insertion("<insert></insert>", before, ""), "");
+    }
+
+    #[test]
+    fn a_chat_diff_opens_its_file_and_applies() {
+        let dir = std::env::temp_dir().join(format!("halo-chat-apply-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        let mut editors = super::super::Editors::new();
+        editors.root = Some(dir.clone());
+        assert_eq!(editors.chat_apply("--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-one\n+1\n two\n"), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

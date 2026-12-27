@@ -14,7 +14,9 @@ pub fn update(_folders: Vec<PathBuf>, _files: Vec<PathBuf>) {}
 
 #[cfg(windows)]
 fn quote(path: &std::path::Path) -> String {
-    format!("\"{}\"", path.display())
+    let text = path.display().to_string();
+    let tail = &text[text.trim_end_matches('\\').len()..];
+    format!("\"{text}{tail}\"")
 }
 
 #[cfg(windows)]
@@ -86,6 +88,12 @@ unsafe fn build(folders: &[PathBuf], files: &[PathBuf]) -> windows::core::Result
 
 #[cfg(all(test, windows))]
 mod tests {
+    #[test]
+    fn quotes_a_drive_root_so_its_backslash_does_not_eat_the_quote() {
+        assert_eq!(super::quote(std::path::Path::new(r"D:\")), r#""D:\\""#);
+        assert_eq!(super::quote(std::path::Path::new(r"D:\a b")), r#""D:\a b""#);
+    }
+
     #[test]
     fn commits_recent_folders_files_and_the_new_window_task() {
         let dir = std::env::temp_dir();

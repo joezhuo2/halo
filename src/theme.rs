@@ -90,6 +90,7 @@ pub fn fonts(file: &str, terminal: &str) -> egui::FontDefinitions {
         mono.insert(0, "terminal".into());
     }
     fonts.families.insert(egui::FontFamily::Name("terminal".into()), mono);
+    crate::script_fonts::add_to(&mut fonts);
     fonts
 }
 

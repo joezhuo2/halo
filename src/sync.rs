@@ -8,6 +8,52 @@ const DESCRIPTION: &str = "Halo Settings Sync";
 const ACTIVE: &str = "active-profile";
 pub const SESSION_PREFIX: &str = "edit-session-";
 
+const SERVERS: &str = "ai_mcp_servers";
+
+fn servers(text: &str) -> Result<Option<Value>, String> {
+    if !text.contains(SERVERS) {
+        return Ok(None);
+    }
+    crate::jsonc::parse(text.trim_start_matches('\u{feff}')).map(Some)
+}
+
+fn secrets(doc: &mut Value, mut change: impl FnMut(&str, &str, &str, &mut Value)) {
+    for (server, spec) in doc.get_mut(SERVERS).and_then(Value::as_object_mut).into_iter().flatten() {
+        for group in ["env", "headers"] {
+            for (name, value) in spec.get_mut(group).and_then(Value::as_object_mut).into_iter().flatten() {
+                change(server, group, name, value);
+            }
+        }
+    }
+}
+
+fn blank(files: &mut BTreeMap<String, String>) -> Result<(), String> {
+    for (name, text) in files.iter_mut().filter(|(name, _)| name.ends_with("settings.json")) {
+        let Some(mut doc) = servers(text).map_err(|e| format!("{name} could not be read, so nothing was uploaded: {e}"))? else { continue };
+        let mut found = false;
+        secrets(&mut doc, |_, _, _, value| {
+            found = true;
+            *value = json!("");
+        });
+        if found {
+            *text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn keep(text: &str, local: &[Value]) -> Option<String> {
+    let mut doc = servers(text).ok()??;
+    let mut found = false;
+    secrets(&mut doc, |server, group, name, value| {
+        if let Some(mine) = local.iter().find_map(|l| l.get(SERVERS)?.get(server)?.get(group)?.get(name)).filter(|mine| *mine != value) {
+            found = true;
+            *value = mine.clone();
+        }
+    });
+    found.then(|| serde_json::to_string_pretty(&doc).ok())?
+}
+
 pub fn gather(base: &Path) -> BTreeMap<String, String> {
     let read = |path: &Path| std::fs::read_to_string(path).ok().filter(|t| !t.trim().is_empty());
     let mut files = BTreeMap::new();
@@ -36,6 +82,8 @@ pub fn scatter(base: &Path, files: &BTreeMap<String, String>) -> Result<usize, S
         }
     }
     let mut written = 0;
+    let active = profiles::active(base);
+    let incoming = files.get(ACTIVE).map_or(active.clone(), |name| name.trim().to_owned());
     for (name, text) in files {
         let target = match name.strip_prefix("profiles__").and_then(|rest| rest.rsplit_once("__")) {
             Some((profile, file)) if profiles::valid(profile).is_ok() && FILES.contains(&file) => profiles::root(base).join(profile).join(file),
@@ -47,7 +95,13 @@ pub fn scatter(base: &Path, files: &BTreeMap<String, String>) -> Result<usize, S
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&target, text).map_err(|e| format!("{}: {e}", target.display()))?;
+        let profile = name.strip_prefix("profiles__").and_then(|rest| rest.rsplit_once("__")).map_or(incoming.as_str(), |(profile, _)| profile);
+        let sources = [(profile == active).then(|| base.join("settings.json")), Some(profiles::root(base).join(profile).join("settings.json"))];
+        let kept = name.ends_with("settings.json").then(|| {
+            let local: Vec<Value> = sources.into_iter().flatten().filter_map(|path| servers(&std::fs::read_to_string(path).ok()?).ok()?).collect();
+            keep(text, &local)
+        });
+        std::fs::write(&target, kept.flatten().as_ref().unwrap_or(text)).map_err(|e| format!("{}: {e}", target.display()))?;
         written += 1;
     }
     Ok(written)
@@ -83,7 +137,8 @@ fn remember(base: &Path, id: &str) {
 }
 
 pub fn upload(base: &Path) -> Result<String, String> {
-    let local = gather(base);
+    let mut local = gather(base);
+    blank(&mut local)?;
     let mut files: Map<String, Value> = local.iter().map(|(name, text)| (name.clone(), json!({ "content": text }))).collect();
     match gist_id(base)? {
         Some(id) => {
@@ -179,6 +234,31 @@ impl Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_secrets_stay_on_their_computer() {
+        let dir = std::env::temp_dir().join(format!("halo-sync-secrets-{}", std::process::id()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = |key: &str| format!(r#"{{ "ai_mcp_servers": {{ "gh": {{ "command": "x", "env": {{ "TOKEN": "{key}" }} }}, "web": {{ "url": "u", "headers": {{ "Auth": "{key}" }} }} }} }}"#);
+        for (base, key) in [(&a, "secret-a"), (&b, "secret-b")] {
+            std::fs::create_dir_all(base).unwrap();
+            std::fs::write(base.join("settings.json"), text(key)).unwrap();
+        }
+        profiles::create(&a, "Work", true).unwrap();
+        let mut files = gather(&a);
+        files.insert("settings.json".into(), format!("// mine\n{}", text("secret-a")));
+        blank(&mut files).unwrap();
+        assert!(files.values().all(|t| !t.contains("secret")) && files["settings.json"].contains("TOKEN"));
+        scatter(&b, &files).unwrap();
+        let read = |path: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(b.join(path)).unwrap()).unwrap()[SERVERS].clone();
+        let default = read("profiles/Default/settings.json");
+        assert_eq!((&default["gh"]["env"]["TOKEN"], &default["web"]["headers"]["Auth"]), (&json!("secret-b"), &json!("secret-b")));
+        assert_eq!(read("settings.json")["gh"]["env"]["TOKEN"], "");
+        files.insert("settings.json".into(), format!("{{ {}", text("secret-a")));
+        assert!(blank(&mut files).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn gathers_and_scatters_profiles_with_a_backup() {

@@ -316,7 +316,14 @@ pub fn apply(dir: &Path, session: &Session) -> Result<String, String> {
         let patch = Patch::new(dir, &session.patch)?;
         let file = patch.arg();
         let args: &[&str] = if three_way { &["apply", "--3way", &file] } else { &["apply", &file] };
+        let unmerged = || crate::git::exec(dir, &["-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+        let before = unmerged();
         if let Err(e) = crate::git::exec(dir, args) {
+            let after = unmerged();
+            let conflicts: Vec<&str> = after.lines().filter(|f| !before.lines().any(|b| b == *f)).collect();
+            if !conflicts.is_empty() {
+                return Err(format!("resumed {} files from {}, but these have conflicts to resolve: {}", session.files(), session.machine, conflicts.join(", ")));
+            }
             done.undo();
             return Err(e);
         }
@@ -528,6 +535,22 @@ mod tests {
         apply(&b, &session).unwrap();
         assert_eq!(std::fs::read_to_string(b.join("f.txt")).unwrap(), "one\nTWO\nthree\n");
         assert_eq!(std::fs::read_to_string(b.join("u.txt")).unwrap(), "untracked\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_merge_conflict_keeps_what_was_resumed() {
+        let (root, a, b) = pair("markers");
+        change(&a);
+        let gist = Memory::default();
+        store(&a, &gist).unwrap();
+        std::fs::write(b.join("f.txt"), "one\nTHEIRS\nthree\n").unwrap();
+        git(&b, &["commit", "-q", "-am", "theirs"]);
+        let (session, _) = prepare(&b, &gist).unwrap().unwrap();
+        let error = apply(&b, &session).unwrap_err();
+        assert!(error.ends_with("conflicts to resolve: f.txt"), "{error}");
+        assert_eq!(std::fs::read_to_string(b.join("u.txt")).unwrap(), "untracked\n");
+        assert!(std::fs::read_to_string(b.join("f.txt")).unwrap().contains("<<<<<<<"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
