@@ -325,11 +325,13 @@ impl Parser {
         }
     }
 
-    fn list(&mut self, stop: &dyn Fn(&Tok) -> bool) -> Res<Vec<Node>> {
+    fn deeper(&mut self) -> Res<()> {
         self.depth += 1;
-        if self.depth > 60 {
-            return Err("Formula is nested too deeply".into());
-        }
+        if self.depth > 100 { Err("Formula is nested too deeply".into()) } else { Ok(()) }
+    }
+
+    fn list(&mut self, stop: &dyn Fn(&Tok) -> bool) -> Res<Vec<Node>> {
+        self.deeper()?;
         let mut out: Vec<Node> = vec![];
         while let Some(tok) = self.peek() {
             if stop(&tok) {
@@ -338,8 +340,17 @@ impl Parser {
             match tok {
                 Tok::Ch(c @ ('^' | '_' | '\'')) => {
                     self.at += 1;
-                    let script = if c == '\'' { Node::Sym(Class::Ord, "′".into(), false, None) } else { self.arg()? };
+                    let script = if c == '\'' {
+                        let more = self.toks[self.at..].iter().take_while(|t| **t == Tok::Ch('\'')).count();
+                        self.at += more;
+                        Node::Sym(Class::Ord, "′".repeat(more + 1), false, None)
+                    } else {
+                        self.arg()?
+                    };
                     let base = out.pop().unwrap_or(Node::Group(vec![]));
+                    if scripts(&base) >= 4 {
+                        return Err("Too many scripts on one symbol".into());
+                    }
                     let (base, mut sup, mut sub) = match base {
                         Node::Scripts(b, sup, sub) if (c == '_' && sub.is_none()) || (c != '_' && sup.is_none()) => (b, sup, sub),
                         other => (Box::new(other), None, None),
@@ -526,14 +537,17 @@ impl Parser {
 
     fn atom(&mut self) -> Res<Node> {
         let Some(tok) = self.next() else { return Err("Missing argument".into()) };
-        match tok {
+        self.deeper()?;
+        let node = match tok {
             Tok::Ch('{') => self.group(),
             Tok::Ch('}') => Err("Unbalanced }".into()),
             Tok::Ch('&') => Err("& outside an environment".into()),
             Tok::Ch('~') => Ok(Node::Space(0.33)),
             Tok::Ch(c) => Ok(self.sym(c)),
             Tok::Cmd(name) => self.command(&name),
-        }
+        }?;
+        self.depth -= 1;
+        Ok(node)
     }
 
     fn command(&mut self, name: &str) -> Res<Node> {
@@ -658,6 +672,10 @@ impl Parser {
             other => return Err(format!("Unknown command \\{other}")),
         })
     }
+}
+
+fn scripts(node: &Node) -> usize {
+    if let Node::Scripts(base, ..) = node { 1 + scripts(base) } else { 0 }
 }
 
 fn trim(mut rows: Vec<Vec<Node>>) -> Vec<Vec<Node>> {
@@ -1076,6 +1094,7 @@ pub fn layout(tex: &str, size: f32, display: bool, fonts: &mut dyn Fonts) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ops::Add;
 
     struct Fake;
 
@@ -1158,6 +1177,26 @@ mod tests {
         lay(r"\begin{array}{lcr} a & b & c \\ d & e & f \end{array}", true);
         lay(r"a \\ b", true);
         lay(r"\begin{bmatrix} a \end{bmatrix} \begin{vmatrix} a \end{vmatrix} \begin{matrix} a \end{matrix} \begin{equation} E = mc^2 \end{equation}", true);
+    }
+
+    #[test]
+    fn ten_thousand_levels_give_an_error_and_not_a_crash() {
+        let n = 10_000;
+        let bad = ["\\hat", "\\sqrt", "\\not", "\\mathbf", "x^", "_a", "{", "\\left(", "\\frac1", "\\color{red}", "\\sqrt[", "\\begin{matrix}"].map(|part| part.repeat(n) + "x");
+        let run = move || {
+            let start = std::time::Instant::now();
+            for tex in &bad {
+                assert!(layout(tex, 14.0, true, &mut Fake).is_err(), "{}", &tex[..8]);
+            }
+            for (part, end) in [("{", "}"), ("\\left(", "\\right)"), ("\\sqrt{", "}"), ("x^{", "}"), ("\\frac{a}{", "}")] {
+                assert!(layout(&format!("{}x{}", part.repeat(45), end.repeat(45)), 14.0, true, &mut Fake).is_ok(), "{part}");
+            }
+            assert!(layout(&"\\hat".repeat(90).add("x"), 14.0, true, &mut Fake).is_ok());
+            assert!(layout(&format!("x{}", "'".repeat(n)), 14.0, true, &mut Fake).is_ok());
+            assert!(layout("x''^2_i + f'''", 14.0, true, &mut Fake).is_ok());
+            assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+        };
+        std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
     }
 
     #[test]
