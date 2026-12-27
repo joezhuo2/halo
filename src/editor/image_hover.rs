@@ -47,7 +47,8 @@ pub(super) fn target(text: &str, column: usize, dir: Option<&Path>, root: Option
         }
         from = end.max(at + 1);
     }
-    let image = |p: &Path| image_view::is_image(p) && p.is_file();
+    let near = |p: &Path| !crate::wsl::network(p) || [dir, root].into_iter().flatten().any(|base| base.components().next() == p.components().next());
+    let image = |p: &Path| image_view::is_image(p) && near(p) && p.is_file();
     let home = dirs::home_dir();
     for base in [dir, root] {
         let found = terminal_links::find(text, base, home.as_deref(), image).into_iter().find(|l| l.start <= column && column < l.end);
