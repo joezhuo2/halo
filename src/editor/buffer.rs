@@ -296,7 +296,7 @@ impl Pattern {
             && let Ok(Some(groups)) = self.re.captures(found)
         {
             text.clear();
-            groups.expand(with, &mut text);
+            groups.expand(&braced(with), &mut text);
         }
         let letters = || found.chars().filter(|c| c.is_alphabetic());
         match letters().next() {
@@ -310,6 +310,22 @@ impl Pattern {
             _ => text,
         }
     }
+}
+
+fn braced(with: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(with.len()), with);
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let digits = tail[1..].bytes().take_while(u8::is_ascii_digit).count();
+        let used = if tail.starts_with("$$") { 2 } else { 1 + digits };
+        match digits {
+            0 => out.push_str(&tail[..used]),
+            _ => out.push_str(&format!("${{{}}}", &tail[1..used])),
+        }
+        rest = &tail[used..];
+    }
+    out + rest
 }
 
 const PAIRS: [(char, char); 6] = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\''), ('`', '`')];
@@ -2322,6 +2338,7 @@ ab
         assert!(Pattern::new("(", true, false, true).is_err());
         let swap = Pattern::new(r"(\w+)=(\w+)", true, false, true).unwrap();
         assert_eq!(swap.replacement("a=b", "$2=$1", false), "b=a");
+        assert_eq!(swap.replacement("a=b", "$2Id $1_x ${1}é $$1", false), "bId a_x aé $1");
         let plain = Pattern::new("foo", false, false, false).unwrap();
         assert_eq!(["foo", "Foo", "FOO"].map(|found| plain.replacement(found, "bar", true)), ["bar", "Bar", "BAR"]);
         assert_eq!(plain.replacement("Foo", "$1", false), "$1");
