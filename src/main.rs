@@ -103,7 +103,7 @@ fn main() -> eframe::Result {
     let console = child.is_none() && cli::attach_console();
     let mut args = match &child {
         Some(json) => serde_json::from_str(json).unwrap_or_default(),
-        None => match cli::parse(std::env::args().skip(1), &|p| p.exists()) {
+        None => match cli::parse(std::env::args_os().skip(1), &|p| p.exists()) {
             Ok(cli::Parsed::Run(args)) => args,
             Ok(cli::Parsed::Help) => exit(cli::HELP, 0),
             Ok(cli::Parsed::Version) => exit(&cli::version(), 0),
