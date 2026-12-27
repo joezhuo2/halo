@@ -101,6 +101,7 @@ pub(super) struct Stages {
     texts: [String; 3],
     names: [String; 2],
     bom: bool,
+    gone: [bool; 2],
 }
 
 fn stages(path: &Path) -> Result<Stages, String> {
@@ -115,6 +116,7 @@ fn stages(path: &Path) -> Result<Stages, String> {
     if current.is_err() && incoming.is_err() {
         return Err(format!("{name} has no merge conflict in Git."));
     }
+    let gone = [base.is_ok() && incoming.is_err(), base.is_ok() && current.is_err()];
     let texts = [base, current, incoming].map(Result::unwrap_or_default);
     if texts.iter().any(|t| t.as_bytes().iter().take(8000).any(|b| *b == 0)) {
         return Err(format!("{name} is a binary file, so the merge editor cannot show it."));
@@ -130,7 +132,7 @@ fn stages(path: &Path) -> Result<Stages, String> {
     let incoming = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].into_iter().find_map(label).unwrap_or_default();
     let branch = crate::git::exec(&top, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default().trim().to_owned();
     let current = if branch.is_empty() || branch == "HEAD" { label("HEAD").unwrap_or_default() } else { branch };
-    Ok(Stages { top, rel, texts, names: [incoming, current], bom })
+    Ok(Stages { top, rel, texts, names: [incoming, current], bom, gone })
 }
 
 fn untouched(buf: &Document, texts: &[String; 3]) -> bool {
@@ -180,6 +182,7 @@ pub(super) struct MergeTab {
     top: PathBuf,
     rel: String,
     names: [String; 2],
+    gone: [bool; 2],
     model: Merge,
     panes: [Pane; 3],
     marks: HashMap<(usize, usize), Vec<Range<usize>>>,
@@ -226,6 +229,7 @@ impl MergeTab {
             top: stages.top,
             rel: stages.rel,
             names: stages.names,
+            gone: stages.gone,
             model,
             panes,
             marks,
@@ -246,6 +250,14 @@ impl MergeTab {
             (self.rows, self.pads) = self.model.align(&self.ranges, self.base);
             self.synced = buf.version;
         }
+    }
+
+    fn deletes(&self) -> bool {
+        self.model.conflicts().any(|k| match self.model.chunks[k].state {
+            State::Incoming => self.gone[0],
+            State::Current => self.gone[1],
+            _ => false,
+        })
     }
 
     fn conflict_at(&self, line: usize) -> Option<usize> {
@@ -299,12 +311,12 @@ impl Editors {
                     }
                     self.place_merge(&path, stages, false);
                 }
-                Msg::Staged(path, Ok(rel)) => {
+                Msg::Staged(path, Ok(done)) => {
                     while let Some((g, t)) = self.merge_tab_of(&path) {
                         self.close_tab(g, t);
                     }
                     self.merges.refresh = true;
-                    self.banner = notice(format!("Merge completed, {rel} is staged."));
+                    self.banner = notice(done);
                 }
                 Msg::Loaded(_, Err(error)) | Msg::Staged(_, Err(error)) => self.banner = Some((error, None)),
             }
@@ -578,17 +590,20 @@ impl Editors {
 
     fn complete_merge(&mut self, doc_id: u64, ctx: &egui::Context) {
         let tabs = self.groups.iter().flat_map(|g| &g.tabs).filter(|t| t.doc == doc_id);
-        let Some((top, rel, path)) = tabs.filter_map(|t| t.merge.as_ref()).map(|m| (m.top.clone(), m.rel.clone(), m.path.clone())).next() else { return };
+        let Some((top, rel, path, deletes)) = tabs.filter_map(|t| t.merge.as_ref()).map(|m| (m.top.clone(), m.rel.clone(), m.path.clone(), m.deletes())).next() else { return };
         if self.docs.get(&doc_id).is_some_and(|d| !d.buf.conflicts().is_empty()) {
             self.banner = notice(format!("{rel} still has conflict markers. Resolve them first."));
             return;
         }
-        if !self.save_doc(doc_id, false) {
+        let deletes = deletes && self.docs.get(&doc_id).is_some_and(|d| d.buf.len() == 0);
+        if !deletes && !self.save_doc(doc_id, false) {
             return;
         }
         let (tx, ctx) = (self.merges.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let staged = crate::git::exec(&top, &["add", "--", &rel]).map(|_| rel.clone()).map_err(|e| format!("Git could not stage {rel}: {e}"));
+            let (args, done) = if deletes { (&["rm", "-q", "-f", "--"][..], "deleted") } else { (&["add", "--"][..], "staged") };
+            let args: Vec<&str> = ["--literal-pathspecs"].iter().chain(args).copied().chain([rel.as_str()]).collect();
+            let staged = crate::git::exec(&top, &args).map(|_| format!("Merge completed, {rel} is {done}.")).map_err(|e| format!("Git could not stage {rel}: {e}"));
             let _ = tx.send(Msg::Staged(path, staged));
             ctx.request_repaint();
         });
@@ -868,5 +883,20 @@ mod tests {
             assert_eq!(crate::git::exec(&dir, &["show", ":a.txt"]).unwrap(), text("theirs"));
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn accepting_the_side_that_deleted_the_file_deletes_it() {
+        let dir = conflict_of("deletes", "one\ntwo\n", None, "one\nTWO\n");
+        let (ctx, settings) = (egui::Context::default(), Settings::default());
+        let mut editors = Editors::new();
+        editors.open_merge(&dir.join("a.txt"), &ctx);
+        settle(&ctx, &mut editors, "the merge tab", |e| e.groups[0].tabs.first().is_some_and(|t| t.merge.is_some()));
+        editors.exec(&Command::MergeAcceptIncoming, &settings, &ctx);
+        editors.exec(&Command::MergeComplete, &settings, &ctx);
+        settle(&ctx, &mut editors, "the deleted file", |e| e.groups[0].tabs.is_empty());
+        assert!(!dir.join("a.txt").exists());
+        assert_eq!(crate::git::exec(&dir, &["ls-files"]).unwrap(), "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
