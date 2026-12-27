@@ -820,8 +820,12 @@ impl Default for Debug {
     }
 }
 
+fn terminal_command(args: &Value) -> Vec<String> {
+    crate::docker::native(args["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect())
+}
+
 fn run_in_terminal(args: &Value, env: &mut Env) -> Result<Value, String> {
-    let list: Vec<String> = args["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let list = terminal_command(args);
     let (program, rest) = list.split_first().ok_or("runInTerminal was sent without a command.")?;
     let vars: Vec<(String, String)> = args["env"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
     let cwd = args["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from).or_else(|| env.folder.map(Path::to_path_buf));
@@ -2135,6 +2139,14 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_debugged_program_in_the_terminal_gets_its_arguments_whole() {
+        let list = terminal_command(&json!({"args": ["C:\\My Tools\\python.exe", "a b", "q\"r", "", "plain"]}));
+        let quoted = ["\"C:\\My Tools\\python.exe\"", "\"a b\"", "\"q\\\"r\"", "\"\"", "plain"];
+        let plain = ["C:\\My Tools\\python.exe", "a b", "q\"r", "", "plain"];
+        assert_eq!(list, if cfg!(windows) { quoted } else { plain });
+    }
 
     #[test]
     fn reads_launch_json_with_comments_and_trailing_commas() {
