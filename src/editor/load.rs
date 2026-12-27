@@ -417,6 +417,22 @@ mod tests {
     }
 
     #[test]
+    fn closing_all_editors_asks_about_unsaved_hex_edits() {
+        let dir = dir("hex-close");
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "abc").unwrap();
+        let mut editors = Editors::new();
+        editors.open(&path);
+        editors.finish_loads();
+        assert!(editors.hex_active());
+        let Content::Hex(hex) = &mut editors.docs.values_mut().next().unwrap().content else { panic!() };
+        hex.dirty = true;
+        editors.close_all_tabs();
+        assert!(editors.closing.is_some() && editors.docs.len() == 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn files_load_in_the_background_and_keep_a_pending_jump() {
         let dir = dir("pending");
         let path = dir.join("a.txt");
