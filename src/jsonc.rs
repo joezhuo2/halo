@@ -144,7 +144,7 @@ fn line_tail(text: &str, mut at: usize) -> usize {
         if rest.starts_with("//") {
             return at + rest.split('\n').next().unwrap_or(rest).trim_end().len();
         }
-        let Some(close) = rest.strip_prefix("/*").and_then(|r| r.find("*/")).filter(|n| !rest[..*n].contains('\n')) else {
+        let Some(close) = rest.strip_prefix("/*").and_then(|r| r.find("*/")).filter(|n| !rest[..*n + 2].contains('\n')) else {
             return end;
         };
         at += close + 4;
@@ -299,6 +299,7 @@ mod tests {
         assert_eq!(merged("{}", json!({"a": 1})), "{\n  \"a\": 1\n}");
         assert_eq!(merged("{\n  // \"a\": 2\n}\n", json!({"a": 1})), "{\n  \"a\": 1\n  // \"a\": 2\n}\n");
         assert_eq!(merged("{\n  \"o\": {}\n}", json!({"o": {"x": 1}})), "{\n  \"o\": {\n    \"x\": 1\n  }\n}");
+        assert_eq!(merged("{\"a\": 1 /* \u{2026}*/}", json!({"a": 1, "b": 2})), "{\"a\": 1, /* \u{2026}*/ \"b\": 2}");
         assert_eq!(super::merge("", json!({"a": 1}).as_object().unwrap()), None);
         assert_eq!(super::merge("[1]", json!({"a": 1}).as_object().unwrap()), None);
     }
