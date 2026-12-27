@@ -309,7 +309,7 @@ impl Book {
         if outputs.last().is_some_and(|o| o["text"][0] == NOTE) {
             return;
         }
-        let last = outputs.last().filter(|o| o["output_type"] == "stream" && o["name"] == name).map(|o| o["text"].as_array().map_or(&[][..], Vec::as_slice));
+        let last = outputs.last().filter(|o| o["output_type"] == "stream" && o["name"] == name).map(|o| o["text"].as_array().map_or(&[] as &[Value], Vec::as_slice));
         let (rows, bytes) = last.map_or((0, 0), |l| (l.len(), l.iter().filter_map(Value::as_str).map(str::len).sum()));
         let room = if last.is_some() || outputs.len() < OUTPUTS { LONGEST.saturating_sub(bytes) } else { 0 };
         let mut cut = text.split_inclusive('\n').take(LINES.saturating_sub(rows)).map(str::len).sum::<usize>().min(room);
@@ -436,11 +436,11 @@ mod tests {
             assert_eq!(outputs.iter().filter(|o| o["text"][0] == NOTE).count(), 1);
             outputs
         };
-        let rows = book(&|b| (0..LINES + 50).for_each(|_| b.stream(0, "stdout", "y\n")));
+        let rows = book(&|b: &mut Book| (0..=LINES / 100).for_each(|_| b.stream(0, "stdout", &"y\n".repeat(100))));
         assert_eq!((rows.len(), rows[0]["text"].as_array().unwrap().len()), (2, LINES));
-        let long = book(&|b| (0..3).for_each(|_| b.stream(0, "stdout", &"é".repeat(LONGEST / 3))));
+        let long = book(&|b: &mut Book| (0..3).for_each(|_| b.stream(0, "stdout", &"é".repeat(LONGEST / 3))));
         assert!((LONGEST - 1..=LONGEST).contains(&long[0]["text"][0].as_str().unwrap().len()));
-        let mixed = book(&|b| (0..OUTPUTS + 50).for_each(|i| b.stream(0, if i % 2 == 0 { "stdout" } else { "stderr" }, "z\n")));
+        let mixed = book(&|b: &mut Book| (0..OUTPUTS + 50).for_each(|i| b.stream(0, if i % 2 == 0 { "stdout" } else { "stderr" }, "z\n")));
         assert_eq!(mixed.len(), OUTPUTS + 1);
     }
 
