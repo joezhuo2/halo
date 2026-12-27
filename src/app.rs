@@ -121,6 +121,7 @@ impl Halo {
         crate::login_path::start(ctx);
         crate::trust::seed(session.recent.iter().cloned().chain(session.folder.clone()));
         let mut app = Self::build(ctx, settings, session);
+        app.explorer.background = true;
         app.reveal_at = Some(ctx.cumulative_frame_nr() + 3);
         if app.session.layout.zen.is_some() && !app.settings.zen_restore {
             app.toggle_zen();
