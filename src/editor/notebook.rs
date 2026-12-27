@@ -49,6 +49,11 @@ pub fn joined(value: &Value) -> String {
     }
 }
 
+const LINES: usize = 10_000;
+const LONGEST: usize = 1 << 20;
+const OUTPUTS: usize = 1_000;
+const NOTE: &str = "The rest of this output was not kept.\n";
+
 pub fn lines(text: &str) -> Value {
     Value::Array(text.split_inclusive('\n').map(|l| Value::String(l.to_owned())).collect())
 }
@@ -301,9 +306,24 @@ impl Book {
     pub fn stream(&mut self, at: usize, name: &str, text: &str) {
         let Some(cell) = self.cells.get_mut(at) else { return };
         let outputs = cell.outputs_mut();
-        match outputs.last_mut().filter(|o| o["output_type"] == "stream" && o["name"] == name) {
-            Some(last) => append(&mut last["text"], text),
-            None => outputs.push(json!({"name": name, "output_type": "stream", "text": lines(text)})),
+        if outputs.last().is_some_and(|o| o["text"][0] == NOTE) {
+            return;
+        }
+        let last = outputs.last().filter(|o| o["output_type"] == "stream" && o["name"] == name).map(|o| o["text"].as_array().map_or(&[][..], Vec::as_slice));
+        let (rows, bytes) = last.map_or((0, 0), |l| (l.len(), l.iter().filter_map(Value::as_str).map(str::len).sum()));
+        let room = if last.is_some() || outputs.len() < OUTPUTS { LONGEST.saturating_sub(bytes) } else { 0 };
+        let mut cut = text.split_inclusive('\n').take(LINES.saturating_sub(rows)).map(str::len).sum::<usize>().min(room);
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let (kept, open) = (&text[..cut], last.is_some());
+        match outputs.last_mut().filter(|_| open) {
+            _ if kept.is_empty() => {}
+            Some(last) => append(&mut last["text"], kept),
+            None => outputs.push(json!({"name": name, "output_type": "stream", "text": lines(kept)})),
+        }
+        if cut < text.len() {
+            outputs.push(json!({"name": "stderr", "output_type": "stream", "text": [NOTE]}));
         }
     }
 
@@ -404,6 +424,25 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cell_that_never_stops_printing_keeps_a_limited_output() {
+        let book = |send: &dyn Fn(&mut Book)| {
+            let mut book = Book::parse(r#"{"nbformat": 4, "cells": []}"#).unwrap();
+            book.insert(0, Kind::Code, "x");
+            send(&mut book);
+            let outputs = book.cells[0].outputs().to_vec();
+            assert_eq!(outputs.last().unwrap()["text"], json!([NOTE]));
+            assert_eq!(outputs.iter().filter(|o| o["text"][0] == NOTE).count(), 1);
+            outputs
+        };
+        let rows = book(&|b| (0..LINES + 50).for_each(|_| b.stream(0, "stdout", "y\n")));
+        assert_eq!((rows.len(), rows[0]["text"].as_array().unwrap().len()), (2, LINES));
+        let long = book(&|b| (0..3).for_each(|_| b.stream(0, "stdout", &"é".repeat(LONGEST / 3))));
+        assert!((LONGEST - 1..=LONGEST).contains(&long[0]["text"][0].as_str().unwrap().len()));
+        let mixed = book(&|b| (0..OUTPUTS + 50).for_each(|i| b.stream(0, if i % 2 == 0 { "stdout" } else { "stderr" }, "z\n")));
+        assert_eq!(mixed.len(), OUTPUTS + 1);
+    }
 
     const JUPYTER: &str = r##"{
  "cells": [
