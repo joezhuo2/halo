@@ -1352,7 +1352,7 @@ impl Terminal {
             }
             let c = indexed.c;
             let contiguous = !run.is_empty() && run_at.0 == row && run_at.1 + run.len() == column;
-            if c == ' ' || c == '\0' {
+            if matches!(c, ' ' | '\0' | '\t') {
                 if contiguous {
                     run.push(' ');
                 }
