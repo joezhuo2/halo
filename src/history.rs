@@ -172,7 +172,7 @@ impl Drop for Temp {
 }
 
 pub fn no_index(args: &[String]) -> Result<String, String> {
-    let out = crate::terminal::hidden_command("git").args(args).output().map_err(|e| format!("Could not run git: {e}"))?;
+    let out = crate::terminal::hidden_command("git").args(args).current_dir(std::env::temp_dir()).output().map_err(|e| format!("Could not run git: {e}"))?;
     if matches!(out.status.code(), Some(0 | 1)) {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {

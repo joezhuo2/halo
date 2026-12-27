@@ -45,12 +45,13 @@ pub fn trusted(folder: &Path) -> bool {
     cfg!(test) || with(|list| covers(list, folder))
 }
 
-fn blocks(roots: &[PathBuf], path: &Path, trusted: impl Fn(&Path) -> bool) -> bool {
-    roots.iter().any(|root| (path.starts_with(root) || root.starts_with(path)) && !trusted(root))
+fn blocks(roots: &[PathBuf], trusted: impl Fn(&Path) -> bool, dir: &Path) -> bool {
+    let near = |root: &PathBuf| covers(std::slice::from_ref(root), dir) || covers(&[dir.to_path_buf()], root);
+    !trusted(dir) && roots.iter().any(|root| near(root) && !trusted(root))
 }
 
-pub fn blocked(path: &Path) -> bool {
-    blocks(&crate::workspace::current().roots(), path, trusted)
+pub fn locked(dir: &Path) -> bool {
+    blocks(&crate::workspace::current().roots(), trusted, dir)
 }
 
 pub fn generation() -> u64 {
@@ -80,7 +81,7 @@ pub struct Prompt {
 
 impl Prompt {
     pub fn check(&mut self, folder: Option<&Path>) {
-        if let Some(folder) = folder.filter(|f| !trusted(f) && !self.asked.iter().any(|a| a == f)) {
+        if let Some(folder) = folder.filter(|f| self.folder.is_none() && !trusted(f) && !self.asked.iter().any(|a| a == f)) {
             self.asked.push(folder.to_path_buf());
             self.folder = Some(folder.to_path_buf());
         }
@@ -95,7 +96,7 @@ impl Prompt {
             ui.heading("Do you trust the authors of this folder?");
             ui.label(egui::RichText::new(folder.display().to_string()).color(theme.text_dim));
             ui.add_space(6.0);
-            ui.label("In Restricted Mode, Halo does not apply the folder's .vscode/settings.json, run its tasks (including detected build tasks), start its launch.json configurations, use its Python environment, or run language servers and AI requests in it, since they can run code from the folder. Editing and browsing work as usual.");
+            ui.label("In Restricted Mode, Halo does not run Git in the folder, apply its .vscode/settings.json, run its tasks (including detected build tasks), start its launch.json configurations, use its Python environment, or run language servers and AI requests in it, since they can run code from the folder. Editing and browsing work as usual.");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if keys.primary(ui, "Trust Folder", true) {
@@ -122,7 +123,7 @@ mod tests {
     #[test]
     fn only_open_untrusted_folders_block() {
         let roots = [PathBuf::from("/w/safe"), PathBuf::from("/w/repo/sub")];
-        let blocked = |path: &str| blocks(&roots, Path::new(path), |root| root == roots[0]);
+        let blocked = |path: &str| blocks(&roots, |root| root == roots[0], Path::new(path));
         assert!(blocked("/w/repo/sub/x") && blocked("/w/repo"));
         assert!(!blocked("/w/safe/x") && !blocked("/elsewhere"));
     }
@@ -135,5 +136,15 @@ mod tests {
         assert!(!covers(&list, Path::new("/home/a/codex")));
         assert!(!covers(&list, Path::new("/home/a")));
         assert_eq!(covers(&[PathBuf::from("C:\\Work")], Path::new("c:/work/app")), cfg!(windows));
+    }
+
+    #[test]
+    fn an_untrusted_workspace_folder_blocks_git_until_it_is_trusted() {
+        let roots = [PathBuf::from("/work/new"), PathBuf::from("/work/mine")];
+        let blocked = |list: &[PathBuf], dir: &str| blocks(&roots, |d| covers(list, d), Path::new(dir));
+        let list = [PathBuf::from("/work/mine")];
+        assert!(blocked(&list, "/work/new") && blocked(&list, "/work/new/src"));
+        assert!(!blocked(&list, "/work/mine/src") && !blocked(&list, "/elsewhere"));
+        assert!(!blocked(&[PathBuf::from("/work")], "/work/new/src"));
     }
 }

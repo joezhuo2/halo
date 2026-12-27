@@ -181,7 +181,7 @@ impl Blame {
                 }
                 Err(error) => {
                     (self.failed, self.lines) = (true, None);
-                    if error.starts_with("Could not run") { crate::ui::notify(error) }
+                    if error.starts_with("Could not run") && !crate::trust::locked(path) { crate::ui::notify(error) }
                 }
             }
         }

@@ -758,10 +758,10 @@ impl Halo {
                 Some(top) => self.edit_sessions.start(if cmd == StoreEditSession { crate::edit_session::Job::Store } else { crate::edit_session::Job::Resume }, top, ctx),
                 None => ui::notify_warning("Open a Git repository to store or resume working changes."),
             },
-            ManageWorkspaceTrust => match self.session.workspace.first() {
+            ManageWorkspaceTrust => match self.untrusted().or_else(|| self.session.workspace.first()) {
                 Some(folder) if crate::trust::trusted(&folder) => self.search.pick(
                     "This folder is trusted",
-                    vec![("Remove Trust".into(), "restricted mode: no workspace settings, tasks, launch configurations, language servers or AI requests".into(), SetFolderTrust(folder, false))],
+                    vec![("Remove Trust".into(), "restricted mode: no Git, workspace settings, tasks, launch configurations, language servers or AI requests".into(), SetFolderTrust(folder, false))],
                 ),
                 Some(folder) => self.trust.folder = Some(folder),
                 None => ui::notify_info("Open a folder to manage its trust."),
@@ -769,6 +769,10 @@ impl Halo {
             SetFolderTrust(folder, trust) => {
                 crate::trust::set(&folder, trust);
                 self.reload_settings(ctx);
+                self.git.set_roots(self.session.workspace.roots(), ctx);
+                self.editors.refresh_blame();
+                self.timeline.reload();
+                self.explorer.rescan(ctx);
             }
             ReopenInHexEditor => {
                 if !self.editors.hex_active() {
@@ -1307,7 +1311,7 @@ impl Halo {
         if let Some(cmd) = self.profiles.ui(ctx, &self.theme) {
             self.cmds.push(cmd);
         }
-        self.trust.check(self.session.workspace.first().as_deref());
+        self.session.workspace.roots().iter().for_each(|root| self.trust.check(Some(root)));
         if let Some(cmd) = self.trust.ui(ctx, &self.theme) {
             self.cmds.push(cmd);
         }

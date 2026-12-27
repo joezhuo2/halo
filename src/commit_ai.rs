@@ -89,7 +89,7 @@ pub(crate) fn invocation(top: &Path) -> Result<(String, Vec<String>), String> {
 }
 
 pub(crate) fn run(top: &Path, (program, args): (String, Vec<String>), input: &str, cancel: &AtomicBool) -> Result<String, String> {
-    if crate::trust::blocked(top) {
+    if crate::trust::locked(top) {
         return Err("AI requests are off because this folder is not trusted. Trust it first with Workspaces: Manage Workspace Trust.".into());
     }
     let mut child = crate::terminal::hidden_command(&program)

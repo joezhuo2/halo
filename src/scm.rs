@@ -121,10 +121,17 @@ impl Scm {
         let mut action = None;
         repositories(ui, theme, git, &mut action);
         let Some(top) = git.top().map(Path::to_path_buf) else {
+            let locked = git.root().is_some_and(crate::trust::locked);
             ui.vertical_centered(|ui| {
                 ui.add_space(16.0);
                 if git.loading() || git.busy() {
                     ui::skeleton(ui, theme, 2);
+                } else if locked {
+                    ui.label(RichText::new("Git is off because this folder is not trusted.").color(theme.text_dim));
+                    ui.add_space(6.0);
+                    if ui.button("Manage Workspace Trust").clicked() {
+                        cmds.push(Command::ManageWorkspaceTrust);
+                    }
                 } else {
                     ui.label(RichText::new("Open or initialize a Git repository.").color(theme.text_dim));
                     if let Some(parent) = git.parent_repo().map(Path::to_path_buf) {
@@ -141,7 +148,7 @@ impl Scm {
                         cmds.push(Command::Git(GitCommand::Clone));
                     }
                 }
-                if let Some(error) = git.error() {
+                if let Some(error) = git.error().filter(|_| !locked) {
                     ui.colored_label(theme.error, error);
                 }
             });

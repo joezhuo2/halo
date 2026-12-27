@@ -248,6 +248,9 @@ fn output(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let (wrapped, wrapped_args) = crate::wsl::wrap(Some(dir), program, &args);
     let shown = format!("{wrapped} {}", wrapped_args.join(" ").replace('\n', " "));
+    if crate::trust::locked(dir) {
+        return (shown, Err(std::io::Error::other("this folder is not trusted")));
+    }
     #[cfg(windows)]
     if let Some(output) = env.is_empty().then(|| crate::wsl::pool::run(dir, program, &args, limit)).flatten() {
         return (shown, output);

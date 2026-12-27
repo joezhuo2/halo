@@ -16,6 +16,10 @@ enum Pick {
 const HEIGHT: f32 = 24.0;
 
 impl Halo {
+    pub(crate) fn untrusted(&self) -> Option<std::path::PathBuf> {
+        self.session.workspace.roots().into_iter().find(|f| !crate::trust::trusted(f))
+    }
+
     pub(crate) fn statusbar(&mut self, ui: &mut Ui) {
         let theme = self.theme.clone();
         Panel::bottom("statusbar")
@@ -37,8 +41,8 @@ impl Halo {
                         self.cmds.push(Command::ToggleMacroRecording);
                     }
 
-                    if let Some(folder) = self.session.workspace.first().filter(|f| !crate::trust::trusted(f))
-                        && item(ui, &theme, &format!("{} Restricted Mode", icons::SHIELD_WARNING), true, &format!("{} is not trusted: workspace settings, tasks, launch configurations, language servers and AI requests are off. Click to manage trust.", folder.display())).clicked()
+                    if let Some(folder) = self.untrusted()
+                        && item(ui, &theme, &format!("{} Restricted Mode", icons::SHIELD_WARNING), true, &format!("{} is not trusted: Git, workspace settings, tasks, launch configurations, language servers and AI requests are off. Click to manage trust.", folder.display())).clicked()
                     {
                         self.cmds.push(Command::ManageWorkspaceTrust);
                     }
