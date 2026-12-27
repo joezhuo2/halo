@@ -387,6 +387,9 @@ fn read_file(path: &Path, errors: &mut Vec<String>) -> Option<Map<String, Value>
             return None;
         }
     };
+    if text.trim_start_matches('\u{feff}').trim().is_empty() {
+        return Some(Map::new());
+    }
     match crate::jsonc::parse(&text) {
         Ok(Value::Object(map)) => Some(map),
         Ok(_) => {
@@ -541,7 +544,10 @@ fn change(path: &Path, nested: bool, layer: Layer, lang: Option<&str>, edits: &[
     } else {
         apply(&mut whole, layer, lang, edits);
     }
-    crate::settings::write(path, &whole);
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    if let Err(error) = crate::settings::update(path, &text, &whole) {
+        crate::ui::notify(format!("{} could not be written: {error}", path.display()));
+    }
     true
 }
 
@@ -630,6 +636,24 @@ mod tests {
         std::fs::write(&file, r#"{"folders": [], "settings": {"editor.fontSize": 15}}"#).unwrap();
         assert!(change(&file, true, Layer::Workspace, None, &edits));
         assert_eq!(read(), json!({"folders": [], "settings": {"editor.fontSize": 15, "editor.tabSize": 3}}));
+        let text = "{\r\n    // \"tab_size\": 9\r\n    \"theme\": \"light\", // mine\r\n    \"[rust]\": { \"tab_size\": 8 }, /* rust */\r\n}";
+        std::fs::write(&file, text).unwrap();
+        assert!(change(&file, false, Layer::User, None, &edits));
+        let added = text.replace("/* rust */", "/* rust */\r\n    \"tab_size\": 3,");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), added);
+        assert!(change(&file, false, Layer::User, Some("rust"), &edits));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), added.replace("\"tab_size\": 8", "\"tab_size\": 3"));
+        assert!(change(&file, false, Layer::User, None, &[("tab_size".to_owned(), None)]));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text.replace("\"tab_size\": 8", "\"tab_size\": 3"));
+        assert!(!dir.join("settings.json.bak").exists());
+        for blank in ["", "\r\n", "\u{feff}"] {
+            std::fs::write(&file, blank).unwrap();
+            assert!(change(&file, false, Layer::User, None, &edits));
+            assert_eq!(read(), json!({"tab_size": 3}));
+        }
+        crate::settings::update(&file, "not json", &obj(json!({"a": 1}))).unwrap();
+        assert_eq!(read(), json!({"a": 1}));
+        assert!(std::fs::read_to_string(dir.join("settings.json.bak")).unwrap().contains("tab_size"));
         let latin = b"{\"theme\": \"light\"} // caf\xe9";
         std::fs::write(&file, latin).unwrap();
         let mut errors = vec![];

@@ -521,14 +521,30 @@ fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
 }
 
 pub(crate) fn write<T: Serialize>(path: &Path, value: &T) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Ok(text) = serde_json::to_string_pretty(value)
-        && let Err(error) = replace(path, &text).or_else(|_| std::fs::write(path, text))
+        && let Err(error) = store(path, &text)
     {
         crate::ui::notify(format!("{} could not be written: {error}", path.display()));
     }
+}
+
+fn store(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    replace(path, text).or_else(|_| std::fs::write(path, text))
+}
+
+pub(crate) fn update(path: &Path, text: &str, value: &serde_json::Map<String, serde_json::Value>) -> std::io::Result<()> {
+    if let Some(text) = crate::jsonc::merge(text, value) {
+        return store(path, &text);
+    }
+    if !text.trim_start_matches('\u{feff}').trim().is_empty() && path.exists() {
+        let mut kept = path.as_os_str().to_owned();
+        kept.push(".bak");
+        std::fs::copy(path, kept)?;
+    }
+    store(path, &serde_json::to_string_pretty(value)?)
 }
 
 pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {

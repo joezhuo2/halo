@@ -170,7 +170,7 @@ impl Workspace {
         Ok(Self { folders, file: Some(file.to_path_buf()), raw })
     }
 
-    pub fn to_text(&self, file: &Path) -> String {
+    fn to_map(&self, file: &Path) -> Map<String, Value> {
         let dir = file.parent().unwrap_or(Path::new(""));
         let folders: Vec<Value> = self
             .folders
@@ -189,7 +189,7 @@ impl Workspace {
         if !raw.contains_key("settings") {
             raw.insert("settings".into(), json!({}));
         }
-        serde_json::to_string_pretty(&Value::Object(raw)).unwrap_or_default()
+        raw
     }
 
     pub fn open(file: &Path) -> Result<Self, String> {
@@ -201,7 +201,8 @@ impl Workspace {
         if let Some(now) = self.file.as_deref().and_then(|now| Self::open(now).ok()) {
             self.raw = now.raw;
         }
-        crate::settings::replace(file, &self.to_text(file)).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
+        let text = self.file.as_deref().and_then(|now| std::fs::read_to_string(now).ok()).unwrap_or_default();
+        crate::settings::update(file, &text, &self.to_map(file)).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
         self.file = Some(file.to_path_buf());
         Ok(())
     }
@@ -293,6 +294,12 @@ mod tests {
         w.save().unwrap();
         let back = Workspace::open(&file).unwrap();
         assert_eq!((back.settings()["editor.tabSize"].clone(), back.roots()), (json!(8), w.roots()), "settings changed since the workspace was opened stay");
+        std::fs::write(&file, text).unwrap();
+        let mut w = Workspace::open(&file).unwrap();
+        w.add(dir.join("proj").join("new"));
+        w.save().unwrap();
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(after.contains("// the folders\n") && after.ends_with(&text[text.find("\"settings\"").unwrap()..]), "{after}");
         std::fs::write(&file, "{ half").unwrap();
         assert!(w.save().is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ half");
