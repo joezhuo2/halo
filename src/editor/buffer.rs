@@ -727,7 +727,7 @@ impl Document {
     }
 
     pub fn apply(&mut self, sels: &mut Vec<Sel>, mut edits: EditList, kind: Kind, after: After) -> bool {
-        edits.retain(|(s, e, t)| s != e || !t.is_empty());
+        let still: Vec<usize> = edits.extract_if(.., |(s, e, t)| s == e && t.is_empty()).map(|e| e.0).collect();
         if edits.is_empty() || self.read_only {
             return false;
         }
@@ -779,7 +779,7 @@ impl Document {
             changes.push(Change { pos: at, removed, inserted: text.clone() });
         }
         *sels = match after {
-            After::Carets => ends.into_iter().map(Sel::caret).collect(),
+            After::Carets => ends.into_iter().chain(still.iter().map(|at| map_pos(&merged, *at))).map(Sel::caret).collect(),
             After::Map => before.iter().map(|s| Sel::new(map_pos(&merged, s.anchor), map_pos(&merged, s.head))).collect(),
         };
         merge_sels(sels);
@@ -2420,6 +2420,17 @@ ab
         assert_eq!(d.nodes[d.cur].t.changes.len(), 1);
         d.undo(&mut sels);
         assert_eq!((d.rope.to_string(), sels[0].head), ("é a\n".repeat(30_000), 4 * 25_000 + 1));
+    }
+
+    #[test]
+    fn keeps_carets_whose_edit_changes_nothing() {
+        let mut d = doc("ab\ncd\nef");
+        let mut sels = vec![Sel::caret(0), Sel::caret(4)];
+        d.backspace(&mut sels, false, false);
+        assert_eq!((d.rope.to_string().as_str(), sels.iter().map(|s| s.head).collect::<Vec<_>>()), ("ab\nd\nef", vec![0, 3]));
+        let mut sels = vec![Sel::caret(0), Sel::caret(3), Sel::caret(5)];
+        d.insert_text(&mut sels, "x\n\ny");
+        assert_eq!((d.rope.to_string().as_str(), sels.iter().map(|s| s.head).collect::<Vec<_>>()), ("xab\nd\nyef", vec![1, 4, 7]));
     }
 
     #[test]
