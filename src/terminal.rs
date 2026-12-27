@@ -1011,6 +1011,7 @@ impl Terminal {
         self.hit = Some((resp.clone(), cell));
         if (cols, rows) != self.size {
             self.size = (cols, rows);
+            self.clear_key_selection();
             self.term.lock().resize(Size { cols, rows });
             let window = WindowSize { num_lines: rows as u16, num_cols: cols as u16, cell_width: cell.x as u16, cell_height: cell.y as u16 };
             *self.shared.window.lock().unwrap() = window;
@@ -2626,6 +2627,23 @@ mod tests {
             frame(&mut terminal, vec![event]);
             assert!(terminal.term.lock().selection.is_none());
         }
+    }
+
+    #[test]
+    fn a_keyboard_selection_ends_when_the_terminal_shrinks() {
+        let ctx = egui::Context::default();
+        let (program, args): (&str, Vec<String>) = if cfg!(windows) { ("cmd.exe", vec![]) } else { ("sh", vec![]) };
+        let mut terminal = Terminal::spawn(1, "test", program, &args, None, ctx.clone()).unwrap();
+        let theme = Theme::dark();
+        let left = Event::Key { key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT };
+        for (height, events) in [(600.0, vec![]), (600.0, vec![]), (600.0, vec![left.clone()]), (60.0, vec![left.clone()]), (60.0, vec![left])] {
+            crate::terminal_restore::print(&mut terminal.term.lock(), &"\r\n".repeat(60));
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, height))), events, focused: true, ..Default::default() };
+            ctx.run_ui(input, |ui| terminal.ui(ui, &theme, 14.0, &mut vec![])).textures_delta.clear();
+            let rows = terminal.term.lock().screen_lines() as i32;
+            assert!(terminal.key_sel.is_none_or(|p| p.line.0 < rows));
+        }
+        assert!(terminal.key_sel.is_some());
     }
 
     #[test]
