@@ -75,7 +75,7 @@ pub fn parse(text: &str, delim: char) -> Vec<Vec<String>> {
 
 fn compare(a: &str, b: &str) -> Ordering {
     match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
-        (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+        (Ok(x), Ok(y)) => x.total_cmp(&y),
         (Ok(_), Err(_)) => Ordering::Less,
         (Err(_), Ok(_)) => Ordering::Greater,
         _ => a.to_lowercase().cmp(&b.to_lowercase()),
@@ -230,5 +230,14 @@ mod tests {
         let (head, row) = (vec!["a".to_owned(), "b".to_owned()], vec![NULL.to_owned(), "x,\"y\"".to_owned()]);
         assert_eq!(copy_text(&[&head, &row], false), "a,b\n,\"x,\"\"y\"\"\"");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&copy_text(&[&head, &row], true)).unwrap(), serde_json::json!([{"a": null, "b": "x,\"y\""}]));
+    }
+
+    #[test]
+    fn sorts_a_column_with_nan_cells() {
+        let cells: Vec<String> = (0..60).map(|i| if i % 3 == 0 { "NaN".to_owned() } else { (i * 37 % 60).to_string() }).collect();
+        let mut table = TableView { rows: std::iter::once(vec!["n".to_owned()]).chain(cells.into_iter().map(|c| vec![c])).collect(), sort: Some((0, false)), ..Default::default() };
+        table.resort();
+        let sorted: Vec<f64> = table.order.iter().map(|&row| table.rows[row][0].parse().unwrap()).collect();
+        assert!(sorted[..40].is_sorted() && sorted[40..].iter().all(|n| n.is_nan()));
     }
 }
