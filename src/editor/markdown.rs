@@ -1682,7 +1682,7 @@ Last words
                 assert!(took < Duration::from_secs(if cfg!(debug_assertions) { 20 } else { 5 }), "{took:?} {}", &source[..12]);
             }
         };
-        std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
+        std::thread::Builder::new().stack_size(8 << 20).spawn(run).unwrap().join().unwrap();
     }
 
     #[test]

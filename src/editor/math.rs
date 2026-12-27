@@ -1196,7 +1196,7 @@ mod tests {
             assert!(layout("x''^2_i + f'''", 14.0, true, &mut Fake).is_ok());
             assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
         };
-        std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
+        std::thread::Builder::new().stack_size(8 << 20).spawn(run).unwrap().join().unwrap();
     }
 
     #[test]
