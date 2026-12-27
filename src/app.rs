@@ -760,7 +760,7 @@ impl Halo {
             ManageWorkspaceTrust => match self.session.workspace.first() {
                 Some(folder) if crate::trust::trusted(&folder) => self.search.pick(
                     "This folder is trusted",
-                    vec![("Remove Trust".into(), "restricted mode: no workspace settings, tasks or launch configurations".into(), SetFolderTrust(folder, false))],
+                    vec![("Remove Trust".into(), "restricted mode: no workspace settings, tasks, launch configurations, language servers or AI requests".into(), SetFolderTrust(folder, false))],
                 ),
                 Some(folder) => self.trust.folder = Some(folder),
                 None => ui::notify_info("Open a folder to manage its trust."),

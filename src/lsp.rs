@@ -661,6 +661,10 @@ fn workspace_folders(folders: &[(PathBuf, String)]) -> Value {
     Value::Array(folders.iter().map(|(path, name)| json!({"uri": uri(path), "name": name})).collect())
 }
 
+fn trusted_folders(folders: &[(PathBuf, String)]) -> Vec<(PathBuf, String)> {
+    folders.iter().filter(|(folder, _)| crate::trust::trusted(folder)).cloned().collect()
+}
+
 fn folders_changed(old: &[(PathBuf, String)], new: &[(PathBuf, String)]) -> Option<Value> {
     let added: Vec<(PathBuf, String)> = new.iter().filter(|f| !old.iter().any(|o| o.0 == f.0)).cloned().collect();
     let removed: Vec<(PathBuf, String)> = old.iter().filter(|f| !new.iter().any(|n| n.0 == f.0)).cloned().collect();
@@ -916,6 +920,7 @@ fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, Stri
         }
     };
     let mut child = process
+        .env(crate::trust::NO_PLANTED.0, crate::trust::NO_PLANTED.1)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -957,6 +962,7 @@ pub struct Lsp {
     root: Option<PathBuf>,
     folders: Vec<(PathBuf, String)>,
     config: (bool, BTreeMap<String, String>),
+    trust: u64,
     servers: Vec<Server>,
     failed: HashSet<String>,
     next_id: u64,
@@ -973,16 +979,18 @@ pub struct Lsp {
 
 impl Lsp {
     pub fn configure(&mut self, settings: &Settings, root: Option<&Path>) {
-        if self.config.0 == settings.lsp && self.config.1 == settings.servers && self.root.as_deref() == root {
+        let trust = crate::trust::generation();
+        if self.config.0 == settings.lsp && self.config.1 == settings.servers && self.root.as_deref() == root && self.trust == trust {
             return;
         }
+        self.trust = trust;
         self.config = (settings.lsp, settings.servers.clone());
         self.root = root.map(Path::to_path_buf);
         self.restart();
     }
 
     pub fn set_folders(&mut self, folders: Vec<(PathBuf, String)>) {
-        if let Some(change) = folders_changed(&self.folders, &folders) {
+        if let Some(change) = folders_changed(&trusted_folders(&self.folders), &trusted_folders(&folders)) {
             self.servers.iter_mut().for_each(|s| s.notify("workspace/didChangeWorkspaceFolders", change.clone()));
         }
         self.folders = folders;
@@ -1013,11 +1021,25 @@ impl Lsp {
         self.servers.iter().position(|s| s.open.contains_key(&key))
     }
 
+    fn owner(&self, path: &Path) -> Option<PathBuf> {
+        let side = |f: &Path| crate::wsl::parse(f).map(|(d, _)| d);
+        let owner = self.folders.iter().map(|(f, _)| f).filter(|f| path.starts_with(f)).max_by_key(|f| f.components().count());
+        owner.cloned().or_else(|| self.root.clone().filter(|root| side(root) == side(path)))
+    }
+
+    fn allowed(&self, path: &Path, trusted: impl Fn(&Path) -> bool) -> bool {
+        self.owner(path).is_none_or(|folder| trusted(&folder))
+    }
+
     pub fn open(&mut self, path: &Path, text: impl FnOnce() -> String, ctx: &egui::Context) -> bool {
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let Some(program) = self.config.1.get(&ext).filter(|c| self.config.0 && !c.trim().is_empty()).cloned() else { return false };
         let distro = crate::wsl::parse(path).map(|(distro, _)| distro);
         if distro.is_none() && path.to_string_lossy().starts_with(r"\\") {
+            return false;
+        }
+        if !self.allowed(path, crate::trust::trusted) {
+            self.note(format!("{program} was not started for {}: its folder is not trusted", path.display()));
             return false;
         }
         if self.index_of(path).is_some() {
@@ -1032,15 +1054,13 @@ impl Lsp {
             Some(index) => index,
             None if self.failed.contains(&command) => return false,
             None => {
-                let same_side = |f: &PathBuf| crate::wsl::parse(f).map(|(d, _)| d) == distro;
-                let owner = self.folders.iter().map(|(f, _)| f).filter(|f| path.starts_with(f)).max_by_key(|f| f.components().count());
-                let root = owner.cloned().or_else(|| self.root.clone().filter(same_side)).or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_default();
+                let root = self.owner(path).or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_default();
                 match spawn(&program, &root, ctx) {
                     Ok(mut server) => {
                         self.next_id += 1;
                         server.init = self.next_id;
                         server.command = command.clone();
-                        server.write(&initialize(server.init, &root, &self.folders));
+                        server.write(&initialize(server.init, &root, &trusted_folders(&self.folders)));
                         self.note(format!("Started {command} in {}", root.display()));
                         self.servers.push(server);
                         self.servers.len() - 1
@@ -1355,7 +1375,7 @@ impl Lsp {
             (_, Some(id)) => {
                 let result = match method.as_str() {
                     "workspace/configuration" => params["items"].as_array().into_iter().flatten().map(|item| python_section(item["section"].as_str().unwrap_or_default(), self.python.as_deref())).collect(),
-                    "workspace/workspaceFolders" => workspace_folders(&self.folders),
+                    "workspace/workspaceFolders" => workspace_folders(&trusted_folders(&self.folders)),
                     "workspace/applyEdit" => {
                         self.edits.push(params["edit"].clone());
                         json!({"applied": true})
@@ -1427,6 +1447,18 @@ mod tests {
         assert_eq!(split_command(&format!("{exe} --stdio")), [exe, "--stdio"]);
         assert_eq!(split_command(exe), [exe]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn servers_need_a_trusted_folder_only_when_one_is_open() {
+        let (safe, other) = (PathBuf::from("/w/safe"), PathBuf::from("/w/other"));
+        let trusted = |folder: &Path| folder == safe;
+        let mut lsp = Lsp::default();
+        assert!(lsp.allowed(Path::new("/x/a.rs"), trusted));
+        lsp.root = Some(other.clone());
+        assert!(!lsp.allowed(Path::new("/x/a.rs"), trusted));
+        lsp.folders = vec![(safe.clone(), "safe".into()), (other, "other".into())];
+        assert!(lsp.allowed(Path::new("/w/safe/a.rs"), trusted) && !lsp.allowed(Path::new("/w/other/a.rs"), trusted));
     }
 
     #[test]

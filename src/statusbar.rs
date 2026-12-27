@@ -38,7 +38,7 @@ impl Halo {
                     }
 
                     if let Some(folder) = self.session.workspace.first().filter(|f| !crate::trust::trusted(f))
-                        && item(ui, &theme, &format!("{} Restricted Mode", icons::SHIELD_WARNING), true, &format!("{} is not trusted: workspace settings, tasks and launch configurations are off. Click to manage trust.", folder.display())).clicked()
+                        && item(ui, &theme, &format!("{} Restricted Mode", icons::SHIELD_WARNING), true, &format!("{} is not trusted: workspace settings, tasks, launch configurations, language servers and AI requests are off. Click to manage trust.", folder.display())).clicked()
                     {
                         self.cmds.push(Command::ManageWorkspaceTrust);
                     }

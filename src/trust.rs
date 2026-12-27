@@ -19,6 +19,8 @@ fn key(path: &Path) -> String {
     if cfg!(windows) { text.to_lowercase() } else { text.to_owned() }
 }
 
+pub const NO_PLANTED: (&str, &str) = ("NoDefaultCurrentDirectoryInExePath", "1");
+
 pub fn covers(trusted: &[PathBuf], folder: &Path) -> bool {
     let folder = key(folder);
     trusted.iter().map(|t| key(t)).any(|t| folder == t || folder.strip_prefix(&t).is_some_and(|rest| rest.starts_with('/')))
@@ -85,7 +87,7 @@ impl Prompt {
             ui.heading("Do you trust the authors of this folder?");
             ui.label(egui::RichText::new(folder.display().to_string()).color(theme.text_dim));
             ui.add_space(6.0);
-            ui.label("In Restricted Mode, Halo does not apply the folder's .vscode/settings.json, run its tasks (including detected build tasks) or start its launch.json configurations, since they can run code from the folder. Editing and browsing work as usual.");
+            ui.label("In Restricted Mode, Halo does not apply the folder's .vscode/settings.json, run its tasks (including detected build tasks), start its launch.json configurations, use its Python environment, or run language servers and AI requests in it, since they can run code from the folder. Editing and browsing work as usual.");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if keys.primary(ui, "Trust Folder", true) {
