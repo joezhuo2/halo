@@ -114,6 +114,8 @@ pub fn parse(argv: impl IntoIterator<Item = impl Into<OsString>>, exists: &dyn F
 }
 
 fn target(arg: &OsStr, exists: &dyn Fn(&Path) -> bool) -> Target {
+    let drive = arg.to_str().filter(|_| cfg!(windows)).and_then(|arg| arg.strip_suffix('"')).map(|arg| OsString::from(format!("{arg}\\")));
+    let arg = drive.as_deref().unwrap_or(arg);
     let whole = Target { path: arg.into(), line: None, column: None };
     let Some(arg) = arg.to_str().filter(|arg| !exists(Path::new(arg))) else { return whole };
     let mut path = arg;
@@ -253,6 +255,8 @@ mod tests {
         assert_eq!(run(&[r"C:\a\b.rs:12"], &[]).paths, [at(r"C:\a\b.rs", Some(12), None)]);
         assert_eq!(run(&[r"C:\a\b.rs"], &[]).paths, [at(r"C:\a\b.rs", None, None)]);
         assert_eq!(run(&[r"C:\"], &[]).paths, [at(r"C:\", None, None)]);
+        #[cfg(windows)]
+        assert_eq!(run(&["C:\""], &[r"C:\"]).paths, [at(r"C:\", None, None)]);
         assert_eq!(run(&[r"C:\My Files\a b.rs:7"], &[]).paths, [at(r"C:\My Files\a b.rs", Some(7), None)]);
         assert_eq!(run(&["/home/me/my notes.txt:2:9"], &[]).paths, [at("/home/me/my notes.txt", Some(2), Some(9))]);
     }
