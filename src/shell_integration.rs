@@ -256,9 +256,7 @@ impl Pump {
         self.advance(term, "\r\n".repeat(rows).as_bytes());
         let mut integration = integration.lock().unwrap();
         integration.pictures.push(Picture { line, column, size, image: Some(image), texture: None });
-        if integration.pictures.len() > 64 {
-            integration.pictures.remove(0);
-        }
+        crate::terminal_images::trim(&mut integration.pictures, crate::terminal_images::KEPT);
     }
 
     pub fn feed<T: EventListener>(&mut self, term: &mut Term<T>, integration: &Mutex<Integration>, raw: &[u8]) -> Vec<u8> {

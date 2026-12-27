@@ -2,6 +2,8 @@ use eframe::egui::{Color32, ColorImage, TextureHandle};
 
 const MAX_BODY: usize = 48 << 20;
 const MAX_SIDE: usize = 8192;
+const MAX_AREA: usize = 1 << 25;
+pub const KEPT: usize = 1 << 26;
 
 #[derive(Debug, PartialEq)]
 pub enum Found {
@@ -120,6 +122,23 @@ pub struct Picture {
     pub texture: Option<TextureHandle>,
 }
 
+impl Picture {
+    fn area(&self) -> usize {
+        let size = self.image.as_ref().map(|i| i.size).or(self.texture.as_ref().map(|t| t.size()));
+        size.map_or(0, |[w, h]| w * h)
+    }
+}
+
+pub fn trim(pictures: &mut Vec<Picture>, limit: usize) {
+    let mut total = 0;
+    let kept = pictures.iter().rev().take(64).take_while(|p| {
+        total += p.area();
+        total <= limit
+    });
+    let kept = kept.count().max(1);
+    pictures.drain(..pictures.len().saturating_sub(kept));
+}
+
 fn numbers(data: &[u8], i: &mut usize) -> Vec<usize> {
     let mut out = vec![0usize];
     while let Some(&b) = data.get(*i) {
@@ -200,7 +219,7 @@ pub fn sixel(data: &[u8]) -> Option<ColorImage> {
         }
         let bits = bits - 0x3f;
         let end = (x + count).min(MAX_SIDE);
-        if bits != 0 && y + 6 <= MAX_SIDE {
+        if bits != 0 && y + 6 <= MAX_SIDE && (y + 6) * end <= MAX_AREA {
             for k in (0..6).filter(|k| bits & (1 << k) != 0) {
                 if rows.len() <= y + k {
                     rows.resize(y + k + 1, vec![]);
@@ -215,7 +234,7 @@ pub fn sixel(data: &[u8]) -> Option<ColorImage> {
         x = end;
     }
     let width = width.max(rows.iter().map(Vec::len).max().unwrap_or(0));
-    let height = height.max(rows.len());
+    let height = height.max(rows.len()).min(MAX_AREA / width.max(1));
     if width == 0 || height == 0 {
         return None;
     }
@@ -252,7 +271,7 @@ fn decode_file(bytes: &[u8]) -> Option<ColorImage> {
     let mut limits = image::Limits::default();
     (limits.max_image_width, limits.max_image_height) = (Some(MAX_SIDE as u32), Some(MAX_SIDE as u32));
     reader.limits(limits);
-    let rgba = reader.decode().ok()?.to_rgba8();
+    let rgba = reader.decode().ok().filter(|i| i.width() as usize * i.height() as usize <= MAX_AREA)?.to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
@@ -323,6 +342,21 @@ mod tests {
         assert_eq!(found, vec![(7, Found::Sixel(b"#0;2;100;0;0~~".to_vec())), (8, Found::Iterm(b"inline=1:QUJD".to_vec())), (out.len(), Found::Attributes)]);
         let (out, found) = scan(&[b"\x1b\x1b[0c\x1b[1c\x1b]1338;x\x07"]);
         assert_eq!((out.as_slice(), found.len()), (&b"\x1b\x1b[1c\x1b]1338;x\x07"[..], 1));
+    }
+
+    #[test]
+    fn a_few_bytes_cannot_take_all_memory() {
+        let image = sixel(b"\"1;1;8192;8192~").unwrap();
+        assert!(image.size[0] * image.size[1] <= MAX_AREA);
+        let picture = |side: usize| Picture { line: side as i64, column: 0, size: (1.0, 1.0), image: Some(ColorImage::filled([side, side], Color32::RED)), texture: None };
+        let trimmed = |sides: &[usize], limit| {
+            let mut pictures = sides.iter().map(|s| picture(*s)).collect();
+            trim(&mut pictures, limit);
+            pictures.iter().map(|p| p.line).collect::<Vec<_>>()
+        };
+        assert_eq!(trimmed(&[9, 3, 4], 25), [3, 4]);
+        assert_eq!(trimmed(&[1, 9], 25), [9]);
+        assert_eq!(trimmed(&[1; 70], 100).len(), 64);
     }
 
     #[test]
