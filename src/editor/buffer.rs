@@ -1907,10 +1907,9 @@ impl Document {
         if sels.iter().all(|s| s.virt == 0) {
             return false;
         }
-        let mut targets = vec![];
         let mut edits: EditList = vec![];
         for s in sels.iter().filter(|s| s.virt > 0 && s.is_empty()) {
-            let (line, column) = (self.line_of(s.head), s.head - self.line_start(self.line_of(s.head)));
+            let column = s.head - self.line_start(self.line_of(s.head));
             let goal = column + s.virt;
             let mut pad = String::new();
             let mut at = column;
@@ -1919,18 +1918,10 @@ impl Document {
                 at = (at / size + 1) * size;
             }
             pad.push_str(&" ".repeat(goal - at));
-            targets.push((line, column + pad.chars().count()));
             edits.push((s.head, s.head, pad));
         }
         sels.iter_mut().for_each(|s| s.virt = 0);
-        if !self.apply(sels, edits, Kind::Type, After::Map) {
-            return false;
-        }
-        for (s, (line, column)) in sels.iter_mut().zip(targets) {
-            *s = Sel::caret(self.line_start(line) + column);
-        }
-        self.fix_after(sels);
-        true
+        self.apply(sels, edits, Kind::Type, After::Map)
     }
 
     pub fn column_select(&self, sels: &mut Vec<Sel>, held: &mut Option<[usize; 4]>, motion: Motion) {
@@ -2233,6 +2224,11 @@ ab	   x
         assert_eq!(d.rope.to_string(), "abcdef
 ab
 ");
+        let mut both = d.box_sels((5, 0), (9, 3));
+        assert!(d.fill_virtual(&mut both, None));
+        d.insert_text(&mut both, "x");
+        assert_eq!(d.rope.to_string(), "abcdexf\r\nab   x\r\n".replace('\r', ""));
+        d.undo(&mut both);
         let col = d.box_sels((3, 0), (9, 3));
         assert_eq!(col.iter().map(|s| (s.anchor, s.head, s.virt)).collect::<Vec<_>>(), [(3, 5, 0), (9, 9, 3)]);
         d.virtual_space = false;
