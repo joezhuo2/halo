@@ -224,7 +224,7 @@ impl AiPanel {
             return ui::notify_info("There are no enabled MCP servers to write.");
         }
         let path = crate::mcp::gemini_file(root);
-        match crate::mcp::gemini_merge(std::fs::read_to_string(&path).ok().as_deref(), &list) {
+        match crate::mcp::load(&path).and_then(|text| crate::mcp::gemini_merge(text.as_deref(), &list)) {
             Ok(text) => self.gemini = Some((path, text, list.len())),
             Err(error) => ui::notify(error),
         }

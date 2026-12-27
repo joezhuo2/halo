@@ -98,8 +98,16 @@ fn parse(text: &str) -> Result<Value, String> {
     Ok(doc)
 }
 
+pub fn load(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{} could not be read: {e}.", path.display())),
+    }
+}
+
 pub fn read(root: &Path) -> Result<Vec<Server>, String> {
-    let Ok(text) = std::fs::read_to_string(file(root)) else { return Ok(vec![]) };
+    let Some(text) = load(&file(root))? else { return Ok(vec![]) };
     let doc = parse(&text)?;
     Ok(doc.get("mcpServers").and_then(Value::as_object).map(|m| servers(m, false)).unwrap_or_default())
 }
@@ -110,10 +118,8 @@ pub fn to_map<'a>(list: impl IntoIterator<Item = &'a Server>) -> Map<String, Val
 
 pub fn write(root: &Path, list: &[Server]) -> Result<(), String> {
     let path = file(root);
-    let mut doc = match std::fs::read_to_string(&path) {
-        Ok(text) => parse(&text).map_err(|e| format!("{e} It was not changed."))?,
-        Err(_) => json!({}),
-    };
+    let doc = load(&path).and_then(|text| text.map_or(Ok(json!({})), |text| parse(&text)));
+    let mut doc = doc.map_err(|e| format!("{e} It was not changed."))?;
     let object = doc.as_object_mut().ok_or(".mcp.json must contain an object.")?;
     object.insert("mcpServers".into(), Value::Object(to_map(list.iter().filter(|s| !s.user))));
     let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n";
@@ -551,6 +557,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_replaced() {
+        let root = dir("utf16");
+        let bytes: Vec<u8> = "\u{feff}{\"mcpServers\": {}}".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(file(&root), &bytes).unwrap();
+        assert!(read(&root).is_err() && write(&root, &[]).unwrap_err().ends_with("It was not changed."));
+        assert_eq!(std::fs::read(file(&root)).unwrap(), bytes);
+        assert_eq!(load(&root.join("none.json")), Ok(None));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
