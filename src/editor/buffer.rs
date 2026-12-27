@@ -665,16 +665,23 @@ impl Document {
     }
 
     pub fn detect_indent(&self) -> Option<(bool, usize)> {
-        let (mut tabs, mut widths) = (0, [0usize; 9]);
+        let (mut tabs, mut spaced, mut last, mut steps) = (0, 0, 0, [0usize; 9]);
         for line in self.rope.lines().take(2000) {
-            match line.get_char(0) {
-                Some('\t') => tabs += 1,
-                Some(' ') => widths[line.chars().take(8).take_while(|c| *c == ' ').count()] += 1,
-                _ => {}
+            let lead = line.chars().take_while(|c| *c == ' ').count();
+            match line.get_char(lead) {
+                None | Some('\n' | '\r') => continue,
+                Some('\t') => {
+                    tabs += usize::from(lead == 0);
+                    continue;
+                }
+                _ => spaced += usize::from(lead > 1),
             }
+            if let Some(count) = steps.get_mut(lead.abs_diff(last)) {
+                *count += 1;
+            }
+            last = lead;
         }
-        let spaced: usize = widths[2..].iter().sum();
-        match (2..9).find(|width| widths[*width] > 0) {
+        match (2..9).max_by_key(|width| steps[*width]).filter(|width| steps[*width] > 0) {
             _ if tabs > spaced => Some((false, 0)),
             Some(width) => Some((true, width)),
             None => None,
@@ -2664,6 +2671,9 @@ ab
         assert_eq!(doc("a\n  b\n    c\n").detect_indent(), Some((true, 2)));
         assert_eq!(doc("a\n\tb\n\t\tc\n    d").detect_indent(), Some((false, 0)));
         assert_eq!(doc("a\nb").detect_indent(), None);
+        assert_eq!(doc("a\n    b(\n      c)\n    d\ne\n").detect_indent(), Some((true, 4)));
+        assert_eq!(doc("a\n  b\n    c\n  \ne\n  f\n").detect_indent(), Some((true, 2)));
+        assert_eq!(doc("/*\n * a\n */\n").detect_indent(), None);
         let mut d = doc("a\n\tb\n\t  c\n");
         let mut sels = vec![Sel::caret(3)];
         d.convert_indent(&mut sels, true, 4);
