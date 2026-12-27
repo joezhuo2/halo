@@ -114,15 +114,51 @@ pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     if to.starts_with(from) {
         return Err(std::io::Error::other("a folder cannot be copied into itself"));
     }
-    if !from.symlink_metadata()?.is_dir() {
-        return std::fs::copy(from, to).map(drop);
+    let mut failed = vec![];
+    copy_into(from, to, &mut failed);
+    match failed.as_slice() {
+        [] => Ok(()),
+        [(path, error)] if path == from => Err(std::io::Error::new(error.kind(), error.to_string())),
+        [(path, error), ..] => {
+            let count = if failed.len() == 1 { "1 item was".to_owned() } else { format!("{} items were", failed.len()) };
+            Err(std::io::Error::other(format!("{count} left out, the first is {}: {error}", path.display())))
+        }
     }
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+}
+
+fn copy_into(from: &Path, to: &Path, failed: &mut Vec<(PathBuf, std::io::Error)>) {
+    let done = (|| {
+        let kind = from.symlink_metadata()?.file_type();
+        if kind.is_symlink() {
+            return copy_link(from, to);
+        }
+        if !kind.is_dir() {
+            return std::fs::copy(from, to).map(drop);
+        }
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_into(&entry.path(), &to.join(entry.file_name()), failed);
+        }
+        Ok(())
+    })();
+    if let Err(error) = done {
+        failed.push((from.to_path_buf(), error));
     }
-    Ok(())
+}
+
+#[cfg(unix)]
+fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+}
+
+#[cfg(windows)]
+fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    let target = std::fs::read_link(from)?;
+    match from.is_dir() {
+        true => std::os::windows::fs::symlink_dir(target, to),
+        false => std::os::windows::fs::symlink_file(target, to).or_else(|_| std::fs::copy(from, to).map(drop)),
+    }
 }
 
 fn remove(path: &Path) -> std::io::Result<()> {
@@ -322,6 +358,30 @@ mod tests {
         assert!(done.errors.is_empty());
         assert_eq!(done.removed, std::slice::from_ref(&link));
         assert!(link.symlink_metadata().is_err() && target.join("child").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_link_never_stops_the_rest_of_a_copy() {
+        let dir = temp("copy-link");
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::create_dir_all(from.join("target")).unwrap();
+        for file in ["a.txt", "z.txt", "target/child"] {
+            std::fs::write(from.join(file), file).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("target", from.join("link")).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(from.join("link")).arg(from.join("target")).output().unwrap().status.success());
+        let copied = copy_tree(&from, &to);
+        for file in ["a.txt", "z.txt", "target/child"] {
+            assert_eq!(std::fs::read_to_string(to.join(file)).unwrap(), file);
+        }
+        match copied {
+            Ok(()) => assert!(to.join("link").symlink_metadata().unwrap().file_type().is_symlink() && to.join("link").join("child").is_file()),
+            Err(error) => assert!(cfg!(windows) && error.to_string().starts_with("1 item was left out, the first is "), "{error}"),
+        }
+        assert!(copy_tree(&dir.join("missing"), &dir.join("x")).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
