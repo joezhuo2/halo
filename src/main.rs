@@ -160,11 +160,25 @@ fn main() -> eframe::Result {
         windows::conceal(false);
         windows::uncover();
     });
-    eframe::run_native(
+    let ended = eframe::run_native(
         "Halo",
         options,
         Box::new(|cc| Ok(Box::new(app::Halo::new(cc, args, server, settings)))),
-    )
+    );
+    if let Err(error) = &ended {
+        windows::conceal(false);
+        windows::uncover();
+        let text = failure(&error.to_string());
+        eprintln!("halo: {text}");
+        if !test {
+            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Halo").set_description(text).show();
+        }
+    }
+    ended
+}
+
+fn failure(error: &str) -> String {
+    format!("Halo could not open its window. It needs OpenGL 2.1 or newer: update the graphics driver of this computer, then start Halo again.\n\n{error}")
 }
 
 fn exit(text: &str, code: i32) -> ! {
