@@ -784,7 +784,11 @@ impl Editors {
             .groups
             .iter()
             .enumerate()
-            .find_map(|(g, group)| Some((g, group.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.title == load.title))?)));
+            .find_map(|(g, group)| Some((g, group.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.title == load.title && d.top == load.top && d.spec.rel == load.spec.rel))?)))
+            .filter(|(g, t)| {
+                let old = self.groups[*g].tabs[*t].doc;
+                self.find_doc(&path) == Some(old) || !self.docs.get(&old).is_some_and(Doc::dirty)
+            });
         let doc = match &right {
             None => match self.find_doc(&path) {
                 Some(id) => {
@@ -919,7 +923,7 @@ impl Editors {
         let area = body.with_min_y(body.top() + BAR).with_max_y(body.bottom() - dock(d, body));
         let starts = &tab.rows.1;
         let Some(rows) = starts.last().map(|r| *r as usize) else { return };
-        let id = Id::new(("diff_view", &d.title));
+        let id = Id::new(("diff_view", &d.spec.rel, &d.title));
         if !d.inline {
             let left = area.with_max_x(area.center().x - GAP / 2.0);
             paint_left(ui, theme, d, left, starts, settings);
@@ -1893,6 +1897,30 @@ mod tests {
         editors.exec(&Command::GoTo(2, 1), &settings, &ctx);
         editors.exec(&Command::RevertHunk, &settings, &ctx);
         assert_eq!(active(&editors).1.rope.to_string(), "one\ntwo\nthree\nfour\nfive\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_diff_of_another_file_with_the_same_name_keeps_unsaved_edits() {
+        let ctx = egui::Context::default();
+        let dir = repo("same-name", "one\n");
+        for folder in ["a", "b"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            std::fs::write(dir.join(folder).join("x.txt"), "one\n").unwrap();
+        }
+        crate::git::exec(&dir, &["add", "."]).unwrap();
+        std::fs::write(dir.join("a/x.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("b/x.txt"), "three\n").unwrap();
+        let mut editors = Editors::new();
+        assert!(editors.compare("x.txt (changes)", &strings(&["diff", "--", "a/x.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the first diff", |e| !e.groups[0].tabs.is_empty());
+        let first = editors.groups[0].tabs[0].doc;
+        frame(&ctx, &mut editors, vec![Event::Text("X".into())]);
+        assert_eq!(editors.docs[&first].buf.rope.to_string(), "Xtwo\n");
+        assert!(editors.compare("x.txt (changes)", &strings(&["diff", "--", "b/x.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the second diff", |e| e.groups[0].tabs.len() == 2);
+        assert_eq!(editors.docs[&first].buf.rope.to_string(), "Xtwo\n");
+        assert_eq!(active(&editors).1.rope.to_string(), "three\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
