@@ -343,6 +343,27 @@ impl Manager {
         (self.open, self.form, self.remove, self.error, self.changed) = (true, None, None, error, false);
     }
 
+    fn put(&mut self, root: Option<&Path>, acts: &mut Vec<Act>, index: Option<usize>, server: Server) -> bool {
+        let (before, error, user) = (self.list.clone(), self.error.take(), server.user);
+        let old = index.map(|i| self.list[i].user).filter(|old| *old != user);
+        match index {
+            Some(i) => self.list[i] = server,
+            None => self.list.push(server),
+        }
+        self.save(root, acts, user);
+        if self.error.is_some() {
+            self.list = before;
+            return false;
+        }
+        if user {
+            self.error = error;
+        }
+        if let Some(old) = old {
+            self.save(root, acts, old);
+        }
+        true
+    }
+
     fn save(&mut self, root: Option<&Path>, acts: &mut Vec<Act>, user: bool) {
         self.changed = true;
         if user {
@@ -416,23 +437,13 @@ impl Manager {
                 if let Some(problem) = problem {
                     ui.colored_label(theme.text_dim, problem);
                 }
+                if let Some(error) = &self.error {
+                    ui.colored_label(theme.warning, error);
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(problem.is_none(), egui::Button::new("Save")).clicked() {
-                        let server = form.server();
-                        let mut scopes = vec![server.user];
-                        match form.index {
-                            Some(i) => {
-                                scopes.push(self.list[i].user);
-                                self.list[i] = server;
-                            }
-                            None => self.list.push(server),
-                        }
-                        scopes.dedup();
-                        for user in scopes {
-                            self.save(root, &mut acts, user);
-                        }
-                        keep = false;
+                        keep = !self.put(root, &mut acts, form.index, form.server());
                     }
                     if ui.button("Cancel").clicked() {
                         keep = false;
@@ -557,6 +568,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_failed_move_to_the_workspace_keeps_the_user_server() {
+        let root = dir("move");
+        std::fs::write(file(&root), "{ broken").unwrap();
+        let mine = Server { name: "mine".into(), spec: json!({"command": "x"}).as_object().unwrap().clone(), user: true };
+        let mut manager = Manager { list: vec![mine.clone()], ..Default::default() };
+        let mut acts = vec![];
+        let moved = Server { user: false, ..mine };
+        assert!(!manager.put(Some(&root), &mut acts, Some(0), moved.clone()));
+        assert!(acts.is_empty() && manager.list[0].user && manager.error.is_some());
+        std::fs::remove_file(file(&root)).unwrap();
+        assert!(manager.put(Some(&root), &mut acts, Some(0), moved));
+        assert!(matches!(&acts[..], [Act::SaveUser(left)] if left.is_empty()) && manager.error.is_none());
+        assert_eq!(read(&root).unwrap()[0].name, "mine");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
