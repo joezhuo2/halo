@@ -457,6 +457,45 @@ pub fn tabs(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut us
     tab_row(ui, theme, id, labels, active, false).0
 }
 
+pub fn tabs_within(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize, room: f32) -> Option<usize> {
+    const MORE: f32 = 26.0;
+    let widths: Vec<f32> = labels.iter().map(|l| ui.painter().layout_no_wrap((*l).to_owned(), FontId::proportional(NOTE), Color32::PLACEHOLDER).size().x + 20.0).collect();
+    let order = tabs_that_fit(&widths, *active, room, MORE);
+    let shown: Vec<&str> = order.iter().map(|i| labels[*i]).collect();
+    let mut at = order.iter().position(|i| i == active).unwrap_or(0);
+    let before = at;
+    let dragged = tabs(ui, theme, id, &shown, &mut at);
+    if at != before {
+        *active = order[at];
+    }
+    if order.len() < labels.len() {
+        ui.menu_button(egui::RichText::new(icons::DOTS_THREE).size(BODY).color(theme.text_dim), |ui| {
+            menu_pad(ui);
+            for index in (0..labels.len()).filter(|i| !order.contains(i)) {
+                if menu_item(ui, labels[index]).clicked() {
+                    *active = index;
+                    ui.close();
+                }
+            }
+        });
+    }
+    dragged.map(|i| order[i])
+}
+
+fn tabs_that_fit(widths: &[f32], active: usize, room: f32, more: f32) -> Vec<usize> {
+    for count in (1..=widths.len()).rev() {
+        let mut order: Vec<usize> = (0..count).collect();
+        if active >= count && active < widths.len() {
+            order[count - 1] = active;
+        }
+        let rest = if count < widths.len() { more } else { 0.0 };
+        if count == 1 || order.iter().map(|i| widths[*i]).sum::<f32>() + rest <= room {
+            return order;
+        }
+    }
+    vec![]
+}
+
 pub fn tab_row(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize, closable: bool) -> (Option<usize>, Option<usize>) {
     let (mut underline, mut dragged, mut closed) = (None, None, None);
     let extra = if closable { 16.0 } else { 0.0 };
@@ -1226,6 +1265,16 @@ pub(crate) mod tests {
         let input = egui::RawInput { max_texture_side: Some(16384), ..Default::default() };
         ctx.run_ui(input, |ui| { ui.label("text"); }).textures_delta.clear();
         assert_eq!(ctx.fonts(|f| f.font_image_size()[0]), 4096);
+    }
+
+    #[test]
+    fn tabs_without_room_move_into_a_menu_and_the_active_one_stays() {
+        let widths = [80.0, 70.0, 120.0, 80.0, 60.0];
+        assert_eq!(tabs_that_fit(&widths, 4, 410.0, 26.0), [0, 1, 2, 3, 4]);
+        assert_eq!(tabs_that_fit(&widths, 0, 400.0, 26.0), [0, 1, 2, 3]);
+        assert_eq!(tabs_that_fit(&widths, 4, 300.0, 26.0), [0, 1, 4]);
+        assert_eq!(tabs_that_fit(&widths, 3, 40.0, 26.0), [3]);
+        assert!(tabs_that_fit(&[], 0, 40.0, 26.0).is_empty());
     }
 
     #[test]

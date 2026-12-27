@@ -310,6 +310,9 @@ impl Halo {
 
 pub(crate) fn item(ui: &mut Ui, theme: &Theme, text: &str, active: bool, tip: &str) -> Response {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(ui::NOTE), Color32::PLACEHOLDER);
+    if galley.size().x + 14.0 > ui.available_width() {
+        return ui.allocate_exact_size(egui::Vec2::ZERO, Sense::hover()).1;
+    }
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 14.0, HEIGHT), Sense::click());
     let h = ui::anim(ui, resp.id.with("hover"), resp.hovered());
     let a = ui::anim(ui, resp.id.with("active"), active);

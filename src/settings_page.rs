@@ -462,7 +462,7 @@ impl Halo {
                     let search = TextEdit::singleline(&mut self.page.query)
                         .id(Id::new("settings_search"))
                         .margin(ui::FIELD)
-                        .desired_width(300.0)
+                        .desired_width((size.x - 340.0).min(300.0))
                         .hint_text("Search settings (@modified, @lang:rust)");
                     let resp = ui.add(search);
                     if std::mem::take(&mut self.page.focus) {
@@ -504,7 +504,7 @@ impl Halo {
             let body = ui.available_rect_before_wrap();
             ui.allocate_rect(body, Sense::hover());
             ui.painter().hline(body.x_range(), body.top(), Stroke::new(1.0, theme.border));
-            let nav = Rect::from_min_max(body.min + vec2(0.0, 12.0), pos2(body.left() + 196.0, body.bottom()));
+            let nav = Rect::from_min_max(body.min + vec2(0.0, 12.0), pos2(body.left() + if size.x < 640.0 { 150.0 } else { 196.0 }, body.bottom()));
             ui.painter().vline(nav.right() + 12.0, body.y_range(), Stroke::new(1.0, theme.border));
             ui.scope_builder(UiBuilder::new().max_rect(nav), |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;

@@ -2123,7 +2123,12 @@ impl BottomPanel {
 
         ui.scope_builder(UiBuilder::new().max_rect(header.shrink2(vec2(10.0, 0.0))), |ui| {
             ui.horizontal_centered(|ui| {
-                dragged = ui::tabs(ui, theme, Id::new("panel_tab"), labels, index);
+                let buttons = match tab {
+                    Some(PanelTab::Terminal) => 130.0,
+                    Some(PanelTab::Ports) => 60.0,
+                    _ => 36.0,
+                };
+                dragged = ui::tabs_within(ui, theme, Id::new("panel_tab"), labels, index, header.width() - 20.0 - buttons);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let behind = ui.painter().add(egui::Shape::Noop);
                     if ui::icon_button(ui, theme, icons::X, 24.0, false, "Close Panel (Ctrl+J)").clicked() {
