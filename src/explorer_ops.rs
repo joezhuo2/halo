@@ -183,8 +183,9 @@ fn remove(path: &Path) -> std::io::Result<()> {
 }
 
 fn move_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
+    match std::fs::rename(from, to) {
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {}
+        result => return result,
     }
     copy_tree(from, to)?;
     remove(from)
@@ -358,6 +359,28 @@ mod tests {
         assert!(done.errors.is_empty());
         assert_eq!(done.removed, std::slice::from_ref(&link));
         assert!(link.symlink_metadata().is_err() && target.join("child").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_move_that_is_refused_changes_nothing() {
+        let dir = temp("refused-move");
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::create_dir(&from).unwrap();
+        for file in ["a.txt", "b.txt"] {
+            std::fs::write(from.join(file), file).unwrap();
+        }
+        assert!(move_tree(&from, &dir.join("missing").join("to")).is_err());
+        assert!(!dir.join("missing").exists());
+        #[cfg(windows)]
+        {
+            let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(from.join("b.txt")).unwrap();
+            assert!(move_tree(&from, &to).is_err());
+            assert!(!to.exists() && from.join("a.txt").is_file());
+            drop(held);
+        }
+        move_tree(&from, &to).unwrap();
+        assert!(!from.exists() && to.join("a.txt").is_file() && to.join("b.txt").is_file());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
