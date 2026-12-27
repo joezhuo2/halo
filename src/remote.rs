@@ -994,6 +994,9 @@ impl Halo {
                 crate::tunnel::Note::Down(text) => ui::notify_error(text),
             }
         }
+        if let Some(live) = &self.live {
+            live.share(self.remote.tunnels.items.iter().filter(|t| t.port == live.port).filter_map(|t| t.url.as_deref()));
+        }
         if self.remote.dialog.is_some()
             && let Some(answer) = self.remote.dialog_ui(ctx, &self.theme)
         {

@@ -2,7 +2,7 @@ use crate::command::Command;
 use crate::ui;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -20,6 +20,7 @@ pub struct Server {
     pub port: u16,
     pub root: PathBuf,
     host: String,
+    shared: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     poke: Arc<AtomicBool>,
     clients: Clients,
@@ -36,19 +37,24 @@ impl Server {
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
         let (stop, poke, clients) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Clients::default());
+        let shared = Arc::new(Mutex::new(vec![]));
         let accept = {
-            let (root, stop, clients) = (canonical.clone(), stop.clone(), clients.clone());
-            std::thread::spawn(move || accept_loop(listener, root, stop, clients))
+            let (root, stop, clients, names) = (canonical.clone(), stop.clone(), clients.clone(), (host.to_owned(), shared.clone()));
+            std::thread::spawn(move || accept_loop(listener, root, names, stop, clients))
         };
         {
             let (stop, poke, clients) = (stop.clone(), poke.clone(), clients.clone());
             std::thread::spawn(move || watch_loop(canonical, ignore, full_reload, stop, poke, clients));
         }
-        Ok(Self { port, root: root.to_path_buf(), host: host.to_owned(), stop, poke, clients, threads: vec![accept] })
+        Ok(Self { port, root: root.to_path_buf(), host: host.to_owned(), shared, stop, poke, clients, threads: vec![accept] })
     }
 
     pub fn poke(&self) {
         self.poke.store(true, Relaxed);
+    }
+
+    pub fn share<'a>(&self, urls: impl Iterator<Item = &'a str>) {
+        *self.shared.lock().unwrap() = urls.filter_map(|u| Some(host_name(u.split("://").nth(1)?.split('/').next()?).to_owned())).collect();
     }
 
     pub fn url(&self, path: &Path) -> String {
@@ -81,14 +87,32 @@ impl Drop for Server {
     }
 }
 
-fn accept_loop(listener: TcpListener, root: PathBuf, stop: Arc<AtomicBool>, clients: Clients) {
+type Names = (String, Arc<Mutex<Vec<String>>>);
+
+fn host_name(host: &str) -> &str {
+    match host.trim().strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.trim().split(':').next().unwrap_or_default(),
+    }
+}
+
+fn allowed(header: &str, names: &Names, listening: Option<IpAddr>) -> bool {
+    let name = host_name(header);
+    let known = |other: &str| name.eq_ignore_ascii_case(other);
+    match name.parse::<IpAddr>() {
+        Ok(ip) => ip == Ipv4Addr::LOCALHOST || ip == Ipv6Addr::LOCALHOST || Some(ip) == listening,
+        Err(_) => known("localhost") || known(&names.0) || names.1.lock().unwrap().iter().any(|n| known(n)),
+    }
+}
+
+fn accept_loop(listener: TcpListener, root: PathBuf, names: Names, stop: Arc<AtomicBool>, clients: Clients) {
     while !stop.load(Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let (root, stop, clients) = (root.clone(), stop.clone(), clients.clone());
+                let (root, names, stop, clients) = (root.clone(), names.clone(), stop.clone(), clients.clone());
                 std::thread::spawn(move || {
                     let peer = stream.try_clone();
-                    let kept = handle(stream, &root, &stop, &clients).unwrap_or(false);
+                    let kept = handle(stream, &root, &names, &stop, &clients).unwrap_or(false);
                     if let (false, Ok(mut peer)) = (kept, peer) {
                         // closing with unread input resets the connection before the client has read the reply
                         let _ = peer.shutdown(Shutdown::Write);
@@ -102,7 +126,7 @@ fn accept_loop(listener: TcpListener, root: PathBuf, stop: Arc<AtomicBool>, clie
     }
 }
 
-fn handle(mut stream: TcpStream, root: &Path, stop: &AtomicBool, clients: &Mutex<Vec<TcpStream>>) -> io::Result<bool> {
+fn handle(mut stream: TcpStream, root: &Path, names: &Names, stop: &AtomicBool, clients: &Mutex<Vec<TcpStream>>) -> io::Result<bool> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -111,7 +135,8 @@ fn handle(mut stream: TcpStream, root: &Path, stop: &AtomicBool, clients: &Mutex
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or_default(), parts.next().unwrap_or("/"));
-    let mut range = None;
+    let (mut range, mut known) = (None, true);
+    let listening = stream.local_addr().ok().map(|a| a.ip().to_canonical());
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
@@ -120,8 +145,14 @@ fn handle(mut stream: TcpStream, root: &Path, stop: &AtomicBool, clients: &Mutex
         if let Some((name, value)) = header.split_once(':') && name.trim().eq_ignore_ascii_case("range") {
             range = Some(value.trim().to_owned());
         }
+        if let Some((name, value)) = header.split_once(':') && name.trim().eq_ignore_ascii_case("host") {
+            known &= allowed(value, names, listening);
+        }
     }
     let head = method == "HEAD";
+    if !known {
+        return respond(&mut stream, "403 Forbidden", "text/plain; charset=utf-8", b"Halo's Live Server answers only to localhost and to the address it listens on.", head, "").map(|_| false);
+    }
     if method != "GET" && !head {
         return respond(&mut stream, "405 Method Not Allowed", "text/plain; charset=utf-8", b"Method Not Allowed", head, "").map(|_| false);
     }
@@ -201,7 +232,12 @@ fn resolve(root: &Path, path: &str) -> Option<PathBuf> {
         }
     }
     let real = out.canonicalize().ok()?;
-    real.starts_with(root).then_some(real)
+    let inside = real.strip_prefix(root).ok()?;
+    (!inside.components().any(|c| hidden(&c.as_os_str().to_string_lossy()))).then_some(real)
+}
+
+fn hidden(name: &str) -> bool {
+    name.starts_with('.') && name != ".well-known"
 }
 
 fn decode(text: &str) -> Option<String> {
@@ -231,6 +267,7 @@ fn escape(text: &str) -> String {
 
 fn listing(dir: &Path, path: &str) -> String {
     let mut entries: Vec<(String, bool)> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir())).collect();
+    entries.retain(|(name, _)| !hidden(name));
     entries.sort_by_key(|(name, is_dir)| (!is_dir, name.to_lowercase()));
     let title = escape(&decode(path).unwrap_or_default());
     let mut body = format!("<!doctype html><meta charset=\"utf-8\"><title>Index of {title}</title><h1>Index of {title}</h1><ul>");
@@ -435,6 +472,17 @@ mod tests {
         }
         assert_eq!(route(&root, "//evil.example"), Reply::NotFound);
         assert_eq!(route(&root, "/\\sub"), Reply::Redirect("/sub/".into()));
+        for dir in [".git", ".well-known"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("config"), "x").unwrap();
+        }
+        std::fs::write(root.join(".env"), "x").unwrap();
+        for hidden in ["/.env", "/%2Eenv", "/.git/config", "/.git/", "/.git"] {
+            assert_eq!(route(&root, hidden), Reply::NotFound, "{hidden}");
+        }
+        assert!(matches!(route(&root, "/.well-known/config"), Reply::File(_)));
+        let Reply::Html(list) = route(&root, "/") else { panic!() };
+        assert!(!list.contains(".git") && !list.contains(".env") && list.contains(".well-known"), "{list}");
     }
 
     #[test]
@@ -486,11 +534,25 @@ mod tests {
         assert_eq!(server.url(&root.join("index.html")), format!("http://127.0.0.1:{port}/index.html"));
 
         let mut page = String::new();
-        get(port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").read_to_string(&mut page).unwrap();
+        get(port, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").read_to_string(&mut page).unwrap();
         assert!(page.starts_with("HTTP/1.1 200 OK") && page.contains("Cache-Control: no-store") && page.contains(&format!("hello{SCRIPT}</body>")), "{page}");
         let mut part = String::new();
         get(port, "GET /style.css HTTP/1.1\r\nRange: bytes=1-\r\n\r\n").read_to_string(&mut part).unwrap();
         assert!(part.starts_with("HTTP/1.1 206") && part.contains("Content-Range: bytes 1-2/3") && part.ends_with("\r\n\r\n{}"), "{part}");
+        let status = |host: &str| {
+            let mut reply = String::new();
+            get(port, &format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n")).read_to_string(&mut reply).unwrap();
+            reply[9..12].to_owned()
+        };
+        for host in [format!("127.0.0.1:{port}"), format!("LOCALHOST:{port}"), format!("[::1]:{port}")] {
+            assert_eq!(status(&host), "200", "{host}");
+        }
+        for host in ["evil.example", "192.168.1.9", "localhost.evil.example", "", "mine.trycloudflare.com"] {
+            assert_eq!(status(host), "403", "{host}");
+        }
+        server.share(["https://mine.trycloudflare.com/"].into_iter());
+        assert_eq!(status("mine.trycloudflare.com"), "200");
+
         let mut missing = String::new();
         get(port, "GET /../secret HTTP/1.1\r\n\r\n").read_to_string(&mut missing).unwrap();
         assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
