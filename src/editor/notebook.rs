@@ -205,7 +205,7 @@ impl Book {
     }
 
     pub fn language(&self) -> String {
-        let meta = &self.root["metadata"];
+        let meta = self.root.get("metadata").unwrap_or(&Value::Null);
         let found = meta["kernelspec"]["language"].as_str().or(meta["language_info"]["name"].as_str());
         found.unwrap_or("python").to_owned()
     }
@@ -228,7 +228,7 @@ impl Book {
             cell["execution_count"] = Value::Null;
             cell["outputs"] = json!([]);
         }
-        if self.root["nbformat_minor"].as_u64().unwrap_or(0) >= 5 {
+        if self.root.get("nbformat_minor").and_then(Value::as_u64).unwrap_or(0) >= 5 {
             cell["id"] = Value::String(self.new_id());
         }
         let at = at.min(self.cells.len());
@@ -582,6 +582,10 @@ mod tests {
         assert!(book.cells[1].json["outputs"].is_array() && book.cells[1].json["execution_count"].is_null());
         book.set_kind(2, Kind::Markdown);
         assert!(book.cells[2].json.get("outputs").is_none() && book.cells[2].json["cell_type"] == "markdown");
+        let mut bare = Book::parse(r#"{"nbformat": 4, "cells": []}"#).unwrap();
+        assert_eq!(bare.language(), "python");
+        bare.insert(0, Kind::Code, "x");
+        assert_eq!(Book::parse(&bare.text()).unwrap().cells.len(), 1);
         book.stream(0, "stdout", "par");
         book.stream(0, "stdout", "tial\nnext\n");
         book.stream(0, "stderr", "oops\n");
