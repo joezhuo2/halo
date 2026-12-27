@@ -528,7 +528,7 @@ pub(crate) fn write<T: Serialize>(path: &Path, value: &T) {
     }
 }
 
-fn store(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn store(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

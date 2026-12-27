@@ -958,7 +958,7 @@ pub fn consume(i: &mut egui::InputState, shortcut: &KeyboardShortcut) -> bool {
                 if *key == shortcut.logical_key && modifiers.alt && modifiers.matches_logically(shortcut.modifiers))
         });
         let used = i.consume_shortcut(shortcut);
-        if used && let Some(at) = typed {
+        if used && let Some(at) = typed.filter(|at| matches!(i.events.get(*at), Some(egui::Event::Text(_)))) {
             i.events.remove(at);
         }
         return used;
@@ -1144,8 +1144,10 @@ pub fn entries() -> Result<Vec<Entry>, String> {
 
 pub fn write_entries(entries: &[Entry]) {
     if let Ok(text) = serde_json::to_string_pretty(entries) {
-        let _ = std::fs::create_dir_all(crate::settings::dir());
-        if let Err(error) = std::fs::write(path(), text) {
+        let old = std::fs::read_to_string(path()).unwrap_or_default();
+        let commented = !old.trim().is_empty() && serde_json::from_str::<Value>(&old).is_err();
+        let kept = if commented { std::fs::copy(path(), path().with_extension("json.bak")).map(drop) } else { Ok(()) };
+        if let Err(error) = kept.and_then(|_| crate::settings::store(&path(), &text)) {
             crate::ui::notify(format!("keybindings.json could not be written: {error}"));
         }
     }
@@ -1886,6 +1888,7 @@ mod tests {
         assert_eq!(left(vec![key(Key::A, Modifiers::NONE), text("a"), key(Key::L, Modifiers::ALT), text("l")]), (true, vec![key(Key::A, Modifiers::NONE), text("a")]));
         let german = vec![key(Key::L, Modifiers::NONE), text("@")];
         assert_eq!(left(german.clone()), (false, german));
+        assert_eq!(left(vec![key(Key::L, Modifiers::ALT), key(Key::L, Modifiers::ALT), text("l")]), (true, vec![text("l")]));
     }
 
     #[test]
