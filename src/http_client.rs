@@ -127,7 +127,7 @@ pub fn parse(text: &str, line: usize, dir: Option<&Path>) -> Result<Request, Str
 }
 
 fn args(req: &Request, has_body: bool) -> Vec<String> {
-    let mut out: Vec<String> = ["-sS", "-i", "--max-time", "60", "-w", "\n%{time_total}", "-H", "Expect:"].map(String::from).to_vec();
+    let mut out: Vec<String> = ["-g", "-sS", "-i", "--max-time", "60", "-w", "\n%{time_total}", "-H", "Expect:"].map(String::from).to_vec();
     match req.method.as_str() {
         "HEAD" => out.push("--head".into()),
         m => out.extend(["-X".into(), m.into()]),
@@ -287,6 +287,7 @@ mod tests {
         let req = Request { method: "HEAD".into(), url: "-o/etc/x".into(), headers: vec![("A".into(), "b".into())], body: String::new(), body_file: None };
         let args = args(&req, false);
         assert_eq!(&args[args.len() - 2..], ["--url", "-o/etc/x"]);
+        assert!(args.contains(&"-g".to_owned()));
         assert!(args.contains(&"--head".to_owned()) && args.contains(&"A: b".to_owned()) && !args.contains(&"@-".to_owned()));
     }
 
