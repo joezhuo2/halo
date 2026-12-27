@@ -20,6 +20,19 @@ env:
 
 jobs:
   windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: git
+            tests: 'git:: scm:: timeline:: github:: edit_session::'
+          - name: editor
+            tests: 'editor:: agent_changes:: remote::'
+          - name: rest
+            tests: >-
+              --skip git:: --skip scm:: --skip timeline:: --skip github:: --skip edit_session::
+              --skip editor:: --skip agent_changes:: --skip remote::
+    name: windows (${{ matrix.name }})
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -30,8 +43,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked --bins
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/debug/incremental
+          key: incremental-${{ github.job }}-${{ github.sha }}
+          restore-keys: incremental-${{ github.job }}-
+      - run: cargo test --locked --bins --no-run
         env:
+          CARGO_INCREMENTAL: 1
+      - uses: actions/cache/save@v6
+        if: matrix.name == 'rest'
+        continue-on-error: true
+        with:
+          path: target/debug/incremental
+          key: incremental-${{ github.job }}-${{ github.sha }}
+      - run: cargo test --locked --bins -- ${{ matrix.tests }}
+        env:
+          CARGO_INCREMENTAL: 1
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
 
@@ -46,8 +74,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/debug/incremental
+          key: incremental-${{ github.job }}-${{ github.sha }}
+          restore-keys: incremental-${{ github.job }}-
       - run: cargo clippy --all-targets --locked -- -D warnings
+        env:
+          CARGO_INCREMENTAL: 1
       - run: cargo test --locked --test '*'
+        env:
+          CARGO_INCREMENTAL: 1
+      - uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: target/debug/incremental
+          key: incremental-${{ github.job }}-${{ github.sha }}
 
   check:
     strategy:
