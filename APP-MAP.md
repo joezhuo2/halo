@@ -223,7 +223,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
-| Panel tab header + buttons (new terminal, close `X`) | Tab labels, right-aligned icons | `terminal.rs` | `BottomPanel::header` |
+| Panel tab header + buttons (new terminal, close `X`) | Tab labels, a `…` menu for tabs that do not fit, right-aligned icons | `terminal.rs` | `BottomPanel::header` |
 | Panel body dispatch | Chooses the tab body | `terminal.rs` | `BottomPanel::body`, `enum PanelTab` |
 | Terminal groups / split panes | Tabs of terminals, side list | `terminal.rs` | `BottomPanel::terminals`, `struct Group`, `BottomPanel::split` |
 | Terminal grid (cells, cursor, selection, scrollback) | Shell output | `terminal.rs` | `Terminal::ui`, `struct Terminal` |

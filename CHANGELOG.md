@@ -100,7 +100,8 @@ Closing or freezing:
   keeps the first 10,000 lines it prints.
 - Pointing at a network path printed in the terminal no longer holds up the
   window.
-- When Halo cannot open its window, it says why.
+- When Halo cannot open its window, it says why. So does a file that cannot be
+  opened while no other file is open.
 
 Editing:
 
@@ -132,8 +133,15 @@ Terminal, tasks and tests:
 - The Ports list works on macOS and on a Windows that is not in English.
 - Tabs in terminal output keep their columns.
 
+Small windows:
+
+- In a small window the icons of the activity bar and the texts of the status
+  bar no longer overlap, the panel keeps its buttons (tabs without room move
+  into a menu) and the settings header fits.
+
 Git, remote and the rest:
 
+- Enter in the Search panel starts the search again.
 - Comparing two files that differ shows the changes and not an error, the
   timeline works for names with accents or brackets, Source Control works with
   Git older than 2.36, and a branch whose remote branch is gone can be
