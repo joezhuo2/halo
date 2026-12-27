@@ -4341,6 +4341,8 @@ impl Editors {
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         let shift = ui.input(|i| i.modifiers.shift);
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        let tab_key = ui.input(|i| i.key_pressed(Key::Tab));
+        let (query_id, with_id, mut to_replace) = (Id::new("editor_find_query"), Id::new("editor_find_with"), false);
         let (mut step, mut close, mut replace_one, mut replace_all) = (0, false, false, false);
         let current = tab.sels.first().and_then(|s| self.find.matches.iter().position(|m| m.0 == s.start() && m.1 == s.end()));
         ui.scope_builder(UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 5.0))), |ui| {
@@ -4352,7 +4354,6 @@ impl Editors {
                 if ui::icon_button(ui, theme, caret, 22.0, false, "Toggle Replace").clicked() {
                     self.find.replace ^= true;
                 }
-                let query_id = Id::new("editor_find_query");
                 ui::recall(ui, query_id, &self.find.history, &mut self.find.at, &mut self.find.query);
                 let field = ui.add(TextEdit::singleline(&mut self.find.query).id(query_id).margin(ui::FIELD).desired_width(170.0).hint_text("Find"));
                 if self.find.focus {
@@ -4368,6 +4369,8 @@ impl Editors {
                         field.request_focus();
                     } else if escape {
                         close = true;
+                    } else if tab_key && !shift && self.find.replace {
+                        to_replace = true;
                     }
                 }
                 ui.add_space(4.0);
@@ -4408,7 +4411,7 @@ impl Editors {
             if self.find.replace {
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
-                    let field = ui.add(TextEdit::singleline(&mut self.find.with).margin(ui::FIELD).desired_width(170.0).hint_text("Replace"));
+                    let field = ui.add(TextEdit::singleline(&mut self.find.with).id(with_id).margin(ui::FIELD).desired_width(170.0).hint_text("Replace"));
                     if field.has_focus() {
                         self.focused = true;
                     }
@@ -4431,6 +4434,9 @@ impl Editors {
                 });
             }
         });
+        if to_replace {
+            ui.memory_mut(|m| m.request_focus(with_id));
+        }
         let f = &mut self.find;
         if (step != 0 || close || replace_one || replace_all) && !f.query.is_empty() {
             f.history.retain(|h| *h != f.query);
@@ -5215,6 +5221,23 @@ end", "word ".repeat(100)))], &settings);
             recalled.push(editors.find.query.clone());
         }
         assert_eq!(recalled, ["beta", "beta", "alpha", ""]);
+    }
+
+    #[test]
+    fn tab_moves_from_the_find_field_to_the_replace_field() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let mut editors = Editors::new();
+        editors.exec(&Command::NewFile, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![Event::Paste("one foo".into())]);
+        editors.exec(&Command::Replace, &settings, &ctx);
+        frame(&ctx, &mut editors, vec![]);
+        for events in [vec![Event::Text("foo".into())], vec![key(Key::Tab, Default::default())], vec![], vec![Event::Text("bar".into())]] {
+            frame(&ctx, &mut editors, events);
+        }
+        assert_eq!((editors.find.query.as_str(), editors.find.with.as_str()), ("foo", "bar"));
     }
 
     #[test]
