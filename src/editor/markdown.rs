@@ -12,6 +12,7 @@ use eframe::egui::text_selection::{CCursorRange, visuals::paint_text_selection};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, UiBuilder, Vec2, pos2, vec2};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ropey::Rope;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use std::time::Duration;
 
 const DEBOUNCE: f64 = 0.2;
 const CELL: Vec2 = vec2(12.0, 6.0);
+pub(super) const MAX_DEPTH: usize = 24;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
@@ -84,6 +86,8 @@ type Events<'a> = std::iter::Peekable<pulldown_cmark::OffsetIter<'a>>;
 
 struct Parse {
     starts: Vec<usize>,
+    depth: Cell<usize>,
+    nested: Cell<usize>,
 }
 
 fn inline(tag: &Tag) -> bool {
@@ -113,20 +117,32 @@ impl Parse {
     }
 
     fn blocks(&self, it: &mut Events) -> Vec<Block> {
-        let mut out = markdown_html::Tree::default();
+        let base = self.depth.get();
+        let mut out = markdown_html::Tree::new(base);
+        let mut over = 0;
         while let Some((event, range)) = it.peek().cloned() {
             let line = self.line(range.start);
             match event {
+                Event::End(_) if over > 0 => {
+                    it.next();
+                    over -= 1;
+                }
                 Event::End(_) => break,
+                Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::Item | Tag::FootnoteDefinition(_)) if over > 0 || out.depth() >= MAX_DEPTH => {
+                    it.next();
+                    over += 1;
+                }
                 Event::Start(Tag::HtmlBlock) => {
                     it.next();
                     out.html(&self.text(it), line);
                 }
                 Event::Start(tag) if !inline(&tag) => {
                     it.next();
+                    self.depth.set(out.depth() + 1);
                     if let Some(kind) = self.container(tag, it) {
                         out.push(Block { line, kind });
                     }
+                    self.depth.set(base);
                 }
                 Event::Rule => {
                     it.next();
@@ -229,8 +245,15 @@ impl Parse {
 
     fn spans(&self, it: &mut Events, base: Style, tight: bool) -> Vec<Span> {
         let (mut out, mut html) = (vec![], markdown_html::Inline::default());
+        let (nested, mut over) = (self.nested.get(), 0);
+        self.nested.set(nested + 1);
         while let Some((event, _)) = it.peek().cloned() {
             match &event {
+                Event::End(_) if over > 0 => {
+                    it.next();
+                    over -= 1;
+                    continue;
+                }
                 Event::End(_) => {
                     if !tight {
                         it.next();
@@ -238,6 +261,11 @@ impl Parse {
                     break;
                 }
                 Event::Start(tag) if !inline(tag) => break,
+                Event::Start(_) if over > 0 || nested >= MAX_DEPTH => {
+                    it.next();
+                    over += 1;
+                    continue;
+                }
                 Event::Rule => break,
                 _ => {}
             }
@@ -283,6 +311,7 @@ impl Parse {
                 _ => {}
             }
         }
+        self.nested.set(nested);
         out
     }
 }
@@ -292,7 +321,7 @@ pub fn parse(text: &str) -> Vec<Block> {
     starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
     let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH;
     let mut it = Parser::new_ext(text, options).into_offset_iter().peekable();
-    let parse = Parse { starts };
+    let parse = Parse { starts, depth: Cell::new(0), nested: Cell::new(0) };
     let mut out = vec![];
     while it.peek().is_some() {
         out.extend(parse.blocks(&mut it));
@@ -1588,6 +1617,59 @@ Last words
         });
         let repaint = out.viewport_output.values().any(|v| v.repaint_delay.is_zero());
         (out.shapes.into_iter().map(|c| c.shape).collect(), copied, reveal, repaint)
+    }
+
+    #[test]
+    fn ten_thousand_levels_neither_crash_nor_hang() {
+        let n = 10_000;
+        let sources = [
+            format!("{}a", ">".repeat(n)),
+            format!("{}a", "- ".repeat(n)),
+            format!("{}a", "1. ".repeat(n)),
+            format!("{}a", "> - ".repeat(n)),
+            format!("{}a", "<blockquote>".repeat(n)),
+            format!("{}a", "<div align=center>".repeat(n)),
+            format!("{}a", "<details open>".repeat(n)),
+            format!("{}a", "<ul><li>".repeat(n)),
+            format!("{}a{}\n\nb", "<blockquote>".repeat(n), "</blockquote>".repeat(n)),
+            (1..40).map(|i| format!("{}<blockquote>\n{}\n", "> ".repeat(i), "> ".repeat(i))).collect::<String>() + &"> ".repeat(40) + "a",
+            format!("{}a{}", "*b **c ".repeat(n / 2), "** *".repeat(n / 2)),
+            format!("{}a{}", "![b".repeat(n), "](c)".repeat(n)),
+            format!("{}a", "<b>".repeat(n)),
+            format!("${}x$", "\\hat".repeat(n)),
+            format!("$x{}$", "'".repeat(n)),
+        ];
+        let run = move || {
+            for source in sources {
+                let start = std::time::Instant::now();
+                let (buf, mut tab, ctx) = (Document::from_text(&source, "a.md".into()), MdTab::default(), egui::Context::default());
+                let (shapes, ..) = preview(&ctx, &mut tab, &buf, Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), vec![]);
+                assert!(!shapes.is_empty());
+                drop(tab);
+                let took = start.elapsed();
+                println!("{took:?} {}", &source[..12]);
+                assert!(took < Duration::from_secs(if cfg!(debug_assertions) { 20 } else { 5 }), "{took:?} {}", &source[..12]);
+            }
+        };
+        std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn deep_levels_keep_their_text() {
+        fn depth(blocks: &[Block]) -> usize {
+            blocks.iter().map(|b| match &b.kind {
+                Kind::Quote(inner) => 1 + depth(inner),
+                Kind::List(_, items) => 1 + items.iter().map(|i| depth(&i.blocks)).max().unwrap_or(0),
+                _ => 0,
+            }).max().unwrap_or(0)
+        }
+        for open in ["> ", "- ", "<blockquote>"] {
+            let blocks = parse(&format!("{}deep\n\nafter", open.repeat(100)));
+            assert_eq!(depth(&blocks), MAX_DEPTH, "{open}");
+            assert!(format!("{blocks:?}").contains("deep") && format!("{blocks:?}").contains("after"), "{open}");
+        }
+        assert_eq!(depth(&parse(&format!("{}a", "> ".repeat(10)))), 10);
+        assert!(format!("{:?}", parse(&format!("{}a{} tail", "*b **c ".repeat(50), "** *".repeat(50)))).contains("tail"));
     }
 
     fn spot(shapes: &[egui::Shape], text: &str, index: usize) -> Option<Pos2> {

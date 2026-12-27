@@ -1,4 +1,4 @@
-use super::markdown::{Block, Item, Kind, Len, Span, Style, plain, slug};
+use super::markdown::{Block, Item, Kind, Len, MAX_DEPTH, Span, Style, plain, slug};
 use eframe::egui::{Align, Color32};
 use pulldown_cmark::Alignment;
 
@@ -380,9 +380,19 @@ fn flatten(spans: &mut Vec<Span>, blocks: &[Block]) {
 pub struct Tree {
     stack: Vec<Frame>,
     skip: Option<String>,
+    base: usize,
+    over: usize,
 }
 
 impl Tree {
+    pub fn new(base: usize) -> Self {
+        Tree { base, ..Default::default() }
+    }
+
+    pub fn depth(&self) -> usize {
+        self.base + self.stack.len().saturating_sub(1)
+    }
+
     fn top(&mut self) -> &mut Frame {
         if self.stack.is_empty() {
             self.stack.push(Frame::default());
@@ -560,6 +570,14 @@ impl Tree {
             match &tok {
                 Tok::Open(name, _) if SKIP.contains(&name.as_str()) => self.skip = Some(name.clone()),
                 Tok::Open(name, _) if name == "hr" => self.push(Block { line: lines, kind: Kind::Rule }),
+                Tok::Open(name, _) if BLOCK.contains(&name.as_str()) && self.depth() >= MAX_DEPTH => {
+                    self.top().flush();
+                    self.over += 1;
+                }
+                Tok::Close(name) if BLOCK.contains(&name.as_str()) && self.over > 0 => {
+                    self.top().flush();
+                    self.over -= 1;
+                }
                 Tok::Open(name, attrs) if BLOCK.contains(&name.as_str()) => self.open(name, attrs.clone(), lines),
                 Tok::Open(name, _) if name == "thead" => self.set_head(true),
                 Tok::Close(name) if name == "thead" => self.set_head(false),
