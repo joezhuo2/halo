@@ -472,24 +472,23 @@ impl Session {
         let id = self.id();
         let stage = format!(".{}.halo-{}", name(path), &id[id.len().saturating_sub(10)..]);
         let temp = join(&parent(path), &stage);
-        let mut script = format!(
+        self.send(&format!(
             "_f={}; _p={}; _w=$_f; _k=0; _d=1\n\
              if [ -L \"$_f\" ]; then _w=$(readlink -f -- \"$_f\" 2>/dev/null); if [ -n \"$_w\" ] && [ -w \"${{_w%/*}}/\" ]; then _p=\"${{_w%/*}}/\"{}; else _w=$_f; _d=0; fi; fi\n\
              _e=$( {{ if [ $_d = 0 ] || ! [ -e \"$_w\" ]; then : > \"$_p\"; else cp -p -- \"$_w\" \"$_p\" && : > \"$_p\"; fi; }} 2>&1 ) || _k=1\n",
             arg(path)?,
             arg(&temp)?,
             arg(&stage)?
-        );
+        ))?;
         for chunk in bytes.chunks(CHUNK) {
-            script.push_str(&format!("[ $_k = 0 ] && {{ printf '{}' >> \"$_p\" || _k=1; }}\n", escape(chunk)));
+            self.send(&format!("[ $_k = 0 ] && {{ printf '{}' >> \"$_p\" || _k=1; }}\n", escape(chunk)))?;
         }
-        script.push_str(&format!(
+        self.send(&format!(
             "[ $_k = 0 ] && [ $_d = 1 ] && {{ _e=$(mv -f -- \"$_p\" \"$_w\" 2>&1) || _k=1; }}\n\
              [ $_k = 0 ] && [ $_d = 0 ] && {{ _e=$( {{ cat -- \"$_p\" > \"$_w\"; }} 2>&1 ) || _k=1; }}\n\
              [ $_k = 0 ] && [ $_d = 1 ] || rm -f -- \"$_p\"\n\
              if [ $_k = 0 ]; then _r {id} 0 \"$(_s \"$_f\" 2>/dev/null)\"; else _r {id} 1 \"$_e\"; fi\n"
-        ));
-        self.send(&script)?;
+        ))?;
         match self.frame(&id)? {
             (0, sig) => Ok(text(&sig)),
             (_, e) => Err(format!("Could not write {path}. {}", text(&e)).trim().to_owned()),

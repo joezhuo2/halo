@@ -196,6 +196,13 @@ fn read_local(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))
 }
 
+fn read_upload(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    match std::fs::metadata(path).map(|m| m.len()) {
+        Ok(len) if len > limit => Err(format!("{} is larger than {} MB, the most Halo uploads. Copy it with scp instead.", path.display(), limit >> 20)),
+        _ => read_local(path),
+    }
+}
+
 fn download(s: &mut Session, path: &str, dir: bool, to: &Path, count: &mut (usize, usize), depth: usize) -> Result<(), String> {
     let name = proto::name(path);
     if let Some(why) = proto::name_problem(name) {
@@ -268,7 +275,7 @@ fn run(s: &mut Session, job: Job) -> Event {
         }
         Job::Upload { from, to, replace } => {
             let exists = if replace { Ok(false) } else { s.stat(&to).map(|sig| sig.is_some()) };
-            match exists.and_then(|exists| if exists { Ok(None) } else { read_local(&from).and_then(|bytes| s.write(&to, &bytes)).map(Some) }) {
+            match exists.and_then(|exists| if exists { Ok(None) } else { read_upload(&from, proto::LIMIT).and_then(|bytes| s.write(&to, &bytes)).map(Some) }) {
                 Ok(None) => Event::Exists(Job::Upload { from, to, replace: true }),
                 Ok(Some(_)) => Event::Changed { dir: proto::parent(&to), open: None },
                 Err(error) => Event::Failed(error),
@@ -1457,6 +1464,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         false
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_not_uploaded() {
+        let dir = temp("upload");
+        std::fs::write(dir.join("big.iso"), "12345").unwrap();
+        assert_eq!(read_upload(&dir.join("big.iso"), 5).unwrap(), b"12345");
+        assert!(read_upload(&dir.join("big.iso"), 4).unwrap_err().contains("the most Halo uploads"));
+        assert!(read_upload(&dir.join("none"), 4).unwrap_err().starts_with("Could not read"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
