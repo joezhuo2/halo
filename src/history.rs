@@ -181,6 +181,13 @@ impl Drop for Temp {
     }
 }
 
+pub fn diff_text(dir: &Path, args: &[String]) -> Result<String, String> {
+    if args.iter().any(|a| a == "--no-index") {
+        return no_index(args);
+    }
+    crate::git::exec(dir, &args.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
 pub fn no_index(args: &[String]) -> Result<String, String> {
     let out = crate::terminal::hidden_command("git").args(args).current_dir(std::env::temp_dir()).output().map_err(|e| format!("Could not run git: {e}"))?;
     if matches!(out.status.code(), Some(0 | 1)) {
@@ -500,6 +507,18 @@ mod tests {
         keep(&root, &secret, b"KEY=new", false, 3).unwrap();
         keep(&root, &plain, b"text", false, 4).unwrap();
         assert_eq!(entries(&directory(&root, &plain).unwrap()).unwrap().len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_comparison_of_two_files_that_differ_is_not_an_error() {
+        let root = std::env::temp_dir().join(format!("halo-no-index-{}", now()));
+        fs::create_dir_all(&root).unwrap();
+        let (left, right) = (root.join("a.txt"), root.join("b.txt"));
+        fs::write(&left, "one\n").unwrap();
+        fs::write(&right, "two\n").unwrap();
+        let text = diff_text(&root, &diff_args(&left, &right)).unwrap();
+        assert!(text.contains("-one") && text.contains("+two"), "{text}");
         fs::remove_dir_all(&root).unwrap();
     }
 }

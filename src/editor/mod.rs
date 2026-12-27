@@ -2028,10 +2028,7 @@ impl Editors {
         if std::fs::write(&mine, if doc.buf.crlf { text.replace('\n', "\r\n") } else { text }).is_err() {
             return;
         }
-        let (theirs, ours) = (path.to_string_lossy(), mine.to_string_lossy());
-        let out = match crate::git::exec(&dir, &["diff", "--no-index", "--no-color", "--", theirs.as_ref(), ours.as_ref()]) {
-            Ok(out) | Err(out) => out,
-        };
+        let (Ok(out) | Err(out)) = crate::history::no_index(&crate::history::diff_args(&path, &mine));
         let _ = std::fs::remove_file(&mine);
         self.open_text(&title, &out, Some(Path::new("changes.diff")));
     }

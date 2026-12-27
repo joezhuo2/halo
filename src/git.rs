@@ -941,8 +941,7 @@ impl Git {
         let top = self.status.as_ref().map_or_else(std::env::temp_dir, |status| status.top.clone());
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let text = match exec(&top, &args) {
+            let text = match crate::history::diff_text(&top, &args) {
                 Err(error) if error.starts_with("Could not run") => return crate::ui::notify(error),
                 result => result.unwrap_or_else(|error| error),
             };
