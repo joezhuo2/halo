@@ -1,4 +1,4 @@
-use super::buffer::{After, Document, Kind, Sel};
+use super::buffer::{After, Document, Encoding, Kind, Sel};
 use super::diff;
 use super::diff_view::hatch;
 use super::highlight::Highlighter;
@@ -100,6 +100,7 @@ pub(super) struct Stages {
     rel: String,
     texts: [String; 3],
     names: [String; 2],
+    bom: bool,
 }
 
 fn stages(path: &Path) -> Result<Stages, String> {
@@ -118,6 +119,8 @@ fn stages(path: &Path) -> Result<Stages, String> {
     if texts.iter().any(|t| t.as_bytes().iter().take(8000).any(|b| *b == 0)) {
         return Err(format!("{name} is a binary file, so the merge editor cannot show it."));
     }
+    let bom = texts[1..].iter().any(|t| t.starts_with('\u{feff}'));
+    let texts = texts.map(|t| t.trim_start_matches('\u{feff}').to_owned());
     let label = |rev: &str| {
         let hash = crate::git::exec(&top, &["rev-parse", "-q", "--verify", rev]).ok()?;
         let named = crate::git::exec(&top, &["name-rev", "--name-only", "--no-undefined", rev]).unwrap_or_default();
@@ -127,7 +130,7 @@ fn stages(path: &Path) -> Result<Stages, String> {
     let incoming = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].into_iter().find_map(label).unwrap_or_default();
     let branch = crate::git::exec(&top, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default().trim().to_owned();
     let current = if branch.is_empty() || branch == "HEAD" { label("HEAD").unwrap_or_default() } else { branch };
-    Ok(Stages { top, rel, texts, names: [incoming, current] })
+    Ok(Stages { top, rel, texts, names: [incoming, current], bom })
 }
 
 fn untouched(buf: &Document, texts: &[String; 3]) -> bool {
@@ -141,7 +144,8 @@ fn untouched(buf: &Document, texts: &[String; 3]) -> bool {
         at = end + 1;
     }
     let rest = if at < buf.lines() { lines(at, buf.lines()) } else { String::new() };
-    merge::same(&(current + &rest), &model.whole(State::Current)) && merge::same(&(incoming + &rest), &model.whole(State::Incoming))
+    let same = |text: String, state| merge::same(text.trim_start_matches('\u{feff}'), &model.whole(state));
+    same(current + &rest, State::Current) && same(incoming + &rest, State::Incoming)
 }
 
 enum Msg {
@@ -340,9 +344,13 @@ impl Editors {
             self.merges.ask = Some((path.to_path_buf(), stages));
             return;
         }
+        let bom = stages.bom;
         let mut m = MergeTab::new(path, stages);
         let (Some(doc), tab) = (self.docs.get_mut(&id), &mut self.groups[g].tabs[t]) else { return };
         if !doc.buf.conflicts().is_empty() {
+            if bom && doc.buf.encoding == Encoding::Utf8 {
+                doc.buf.encoding = Encoding::Utf8Bom;
+            }
             let result = m.model.render();
             doc.buf.apply(&mut tab.sels, vec![(0, doc.buf.len(), result)], Kind::Other, After::Carets);
         }
@@ -842,5 +850,23 @@ mod tests {
         assert_eq!(text(&editors), mine);
         assert!(editors.banner.as_ref().is_some_and(|b| b.0.contains("conflict markers")), "{:?}", editors.banner);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_byte_order_mark_survives_the_merge_editor() {
+        for (name, line) in [("bom-first", 1), ("bom-later", 2)] {
+            let text = |word: &str| format!("\u{feff}{}\n{}\nend\n", if line == 1 { word } else { "one" }, if line == 2 { word } else { "two" });
+            let dir = conflict_of(name, &text("base"), Some(&text("theirs")), &text("ours"));
+            let (ctx, settings) = (egui::Context::default(), Settings::default());
+            let mut editors = Editors::new();
+            editors.open_merge(&dir.join("a.txt"), &ctx);
+            settle(&ctx, &mut editors, "the merge tab", |e| e.groups[0].tabs.first().is_some_and(|t| t.merge.is_some()));
+            editors.exec(&Command::MergeAcceptIncoming, &settings, &ctx);
+            editors.exec(&Command::MergeComplete, &settings, &ctx);
+            settle(&ctx, &mut editors, "the staged merge", |e| e.groups[0].tabs.is_empty());
+            assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), text("theirs"));
+            assert_eq!(crate::git::exec(&dir, &["show", ":a.txt"]).unwrap(), text("theirs"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

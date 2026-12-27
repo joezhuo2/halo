@@ -226,7 +226,7 @@ impl DiffTab {
 
     fn new(load: &Load, left: String) -> Self {
         let crlf = left.contains("\r\n");
-        let left = left.replace("\r\n", "\n");
+        let left = if load.spec.right.is_none() { left.trim_start_matches('\u{feff}') } else { &left }.replace("\r\n", "\n");
         let rope = Rope::from_str(&left);
         let hl = Highlighter::new(Some(&load.top.join(&load.spec.rel)), &rope);
         Self {
@@ -468,7 +468,7 @@ impl Diffs {
                 let rel = format!("{}{name}", lines.next().unwrap_or_default().trim());
                 let text = crate::git::exec(&top, &["show", &format!("HEAD:{rel}")]).unwrap_or_default();
                 let crlf = text.contains("\r\n");
-                let text = Arc::new(text.replace("\r\n", "\n"));
+                let text = Arc::new(text.trim_start_matches('\u{feff}').replace("\r\n", "\n"));
                 Base { top, rel, text, crlf, model: Model::default(), version: 0, at: Instant::now() }
             });
             let _ = tx.send(Msg::Base(doc, result.map_err(|_| format!("{name} is not in a Git repository."))));
@@ -493,14 +493,15 @@ impl Diffs {
             let index = crate::git::exec(&top, &["show", &format!(":{rel}")]).map_err(|_| format!("{rel} has no staged version yet. Stage the whole file first."));
             let result = index.and_then(|index| {
                 let crlf = index.contains("\r\n");
-                let plain = index.replace("\r\n", "\n");
+                let mark = if index.starts_with('\u{feff}') { "\u{feff}" } else { "" };
+                let plain = index.trim_start_matches('\u{feff}').replace("\r\n", "\n");
                 let mut next = if only { None } else { staged(&plain, &right, &ranges).map(|target| (target, "Change staged.")) };
                 if next.is_none() && (only || either) {
-                    let head = crate::git::exec(&top, &["show", &format!("HEAD:{rel}")]).unwrap_or_default().replace("\r\n", "\n");
+                    let head = crate::git::exec(&top, &["show", &format!("HEAD:{rel}")]).unwrap_or_default().trim_start_matches('\u{feff}').replace("\r\n", "\n");
                     next = unstaged(&head, &plain, &right, &ranges).map(|target| (target, "Change unstaged."));
                 }
                 match next {
-                    Some((target, done)) => apply(&top, &diff::patch(&rel, &index, &eol(&target, crlf)), false).map(|_| done),
+                    Some((target, done)) => apply(&top, &diff::patch(&rel, &index, &eol(&format!("{mark}{target}"), crlf)), false).map(|_| done),
                     None => Ok(if only { "This change is not staged." } else { "This change is already staged." }),
                 }
             });
@@ -1933,5 +1934,45 @@ mod tests {
         assert_eq!(shown, [6..11]);
         assert_eq!(staged(&before, &after, &shown), Some(after.clone()));
         assert_eq!(unstaged(&before, &after, &after, &shown), Some(before));
+    }
+
+    #[test]
+    fn a_byte_order_mark_survives_stage_unstage_and_revert() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let old = "\u{feff}one\r\ntwo\r\nthree\r\nfour\r\n";
+        let new = "\u{feff}ONE\r\ntwo\r\nthree\r\nFOUR\r\n";
+        let dir = repo("bom", old);
+        std::fs::write(dir.join("a.txt"), new).unwrap();
+        let index = || crate::git::exec(&dir, &["show", ":a.txt"]).unwrap();
+        let mut editors = Editors::new();
+        assert!(editors.compare("a.txt (changes)", &strings(&["diff", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the diff tab", |e| !e.groups[0].tabs.is_empty());
+        assert_eq!(hunks(&editors), 2);
+        editors.exec(&Command::GoTo(4, 1), &settings, &ctx);
+        editors.exec(&Command::StageHunk, &settings, &ctx);
+        settle(&ctx, &mut editors, "the staged last line", |e| hunks(e) == 1);
+        assert_eq!(index(), old.replace("four", "FOUR"));
+        editors.exec(&Command::GoTo(1, 1), &settings, &ctx);
+        editors.exec(&Command::StageHunk, &settings, &ctx);
+        settle(&ctx, &mut editors, "the staged first line", |e| hunks(e) == 0);
+        assert_eq!(index(), new);
+
+        assert!(editors.compare("a.txt (staged)", &strings(&["diff", "--cached", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the staged diff", |e| active(e).0.diff.as_ref().is_some_and(|d| d.title == "a.txt (staged)"));
+        editors.exec(&Command::GoTo(1, 1), &settings, &ctx);
+        editors.exec(&Command::UnstageHunk, &settings, &ctx);
+        settle(&ctx, &mut editors, "the unstaged first line", |e| hunks(e) == 1);
+        assert_eq!(index(), old.replace("four", "FOUR"));
+
+        assert!(editors.compare("a.txt (changes)", &strings(&["diff", "--", "a.txt"]), &dir, false, &ctx));
+        settle(&ctx, &mut editors, "the diff again", |e| active(e).0.diff.as_ref().is_some_and(|d| d.title == "a.txt (changes)"));
+        editors.exec(&Command::GoTo(1, 1), &settings, &ctx);
+        editors.exec(&Command::RevertHunk, &settings, &ctx);
+        let (g, t) = editors.active_tab().unwrap();
+        let id = editors.groups[g].tabs[t].doc;
+        assert!(editors.save_doc(id, false));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), new.replace("ONE", "one"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
