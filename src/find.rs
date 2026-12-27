@@ -254,7 +254,7 @@ impl FindPanel {
         {
             let edits = |buf: &crate::editor::Document| match structural.as_mut() {
                 Some(structural) => structural.edits(buf, with),
-                None => buf.find_all(pattern, None).into_iter().map(|(a, b)| (a, b, pattern.replacement(&buf.text_of(a, b), with, preserve))).collect(),
+                None => buf.replacements(pattern, with, preserve, None),
             };
             job.failed.extend(editors.replace_in(&path, edits).err());
             if started.elapsed() >= limit {
@@ -535,7 +535,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&other);
         let mut editors = Editors::new();
         let any = Pattern::new("foo", false, false, false).unwrap();
-        let edits = |buf: &crate::editor::Document| buf.find_all(&any, None).into_iter().map(|(a, b)| (a, b, any.replacement(&buf.text_of(a, b), "bar", true))).collect();
+        let edits = |buf: &crate::editor::Document| buf.replacements(&any, "bar", true, None);
         assert_eq!(editors.replace_in(&dir.join("sub/a.txt"), edits), Ok(2));
         assert_eq!(std::fs::read_to_string(dir.join("sub/a.txt")).unwrap(), "one bar\r\nBar two\r\n");
         std::fs::write(dir.join("latin.txt"), b"bar \xe9\n").unwrap();

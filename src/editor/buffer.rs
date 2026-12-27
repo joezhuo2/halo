@@ -289,14 +289,13 @@ impl Pattern {
         found.map(|m| (m.start(), m.end())).take(20_000).collect()
     }
 
-    pub fn replacement(&self, found: &str, with: &str, preserve: bool) -> String {
-        let mut text = with.to_owned();
-        // shortcut: groups come from matching the found text alone, upgrade to whole-buffer captures if look-around replaces go wrong
+    fn replacement(&self, hay: &str, (from, to): (usize, usize), with: &str, preserve: bool) -> String {
+        let (found, mut text) = (&hay[from..to], with.to_owned());
         if self.regex
-            && let Ok(Some(groups)) = self.re.captures(found)
+            && let Ok(Some(groups)) = self.re.captures_from_pos(hay, from)
         {
             text.clear();
-            groups.expand(&braced(with), &mut text);
+            groups.expand(with, &mut text);
         }
         let letters = || found.chars().filter(|c| c.is_alphabetic());
         match letters().next() {
@@ -1816,6 +1815,25 @@ impl Document {
         out
     }
 
+    pub fn replacements(&self, pattern: &Pattern, with: &str, preserve: bool, within: Option<(usize, usize)>) -> EditList {
+        let hay = self.rope.to_string();
+        let with = if pattern.regex { braced(with) } else { with.to_owned() };
+        let mut out = vec![];
+        let (mut byte, mut chars) = (0, 0);
+        for (from, to) in pattern.find(&hay) {
+            chars += hay[byte..from].chars().count();
+            byte = from;
+            let end = chars + hay[from..to].chars().count();
+            if within.is_some_and(|w| end > w.1) {
+                break;
+            }
+            if within.is_none_or(|w| chars >= w.0) {
+                out.push((chars, end, pattern.replacement(&hay, (from, to), &with, preserve)));
+            }
+        }
+        out
+    }
+
     pub fn select_next_occurrence(&self, sels: &mut Vec<Sel>, skip: bool) -> Option<usize> {
         if sels.iter().any(Sel::is_empty) {
             for s in sels.iter_mut().filter(|s| s.is_empty()) {
@@ -2337,11 +2355,16 @@ ab
         assert_eq!(find("o.o", true, false, false, None), vec![]);
         assert!(Pattern::new("(", true, false, true).is_err());
         let swap = Pattern::new(r"(\w+)=(\w+)", true, false, true).unwrap();
-        assert_eq!(swap.replacement("a=b", "$2=$1", false), "b=a");
-        assert_eq!(swap.replacement("a=b", "$2Id $1_x ${1}é $$1", false), "bId a_x aé $1");
+        let replaced = |pattern: &Pattern, text: &str, with: &str, preserve| doc(text).replacements(pattern, with, preserve, None).remove(0).2;
+        assert_eq!(replaced(&swap, "a=b", "$2=$1", false), "b=a");
+        assert_eq!(replaced(&swap, "a=b", "$2Id $1_x ${1}é $$1", false), "bId a_x aé $1");
+        let around = Pattern::new(r"(?<=é)(foo)(?=bar)", true, false, true).unwrap();
+        let d = doc("éfoobar foo éfoobar");
+        assert_eq!(d.replacements(&around, "${1}X", false, None), [(1, 4, "fooX".to_owned()), (13, 16, "fooX".to_owned())]);
+        assert_eq!(d.replacements(&around, "$1X", false, Some((13, 16))), [(13, 16, "fooX".to_owned())]);
         let plain = Pattern::new("foo", false, false, false).unwrap();
-        assert_eq!(["foo", "Foo", "FOO"].map(|found| plain.replacement(found, "bar", true)), ["bar", "Bar", "BAR"]);
-        assert_eq!(plain.replacement("Foo", "$1", false), "$1");
+        assert_eq!(["foo", "Foo", "FOO"].map(|found| replaced(&plain, found, "bar", true)), ["bar", "Bar", "BAR"]);
+        assert_eq!(replaced(&plain, "Foo", "$1", false), "$1");
         let mut sels = vec![Sel::caret(5)];
         f.select_next_occurrence(&mut sels, false);
         f.select_next_occurrence(&mut sels, false);

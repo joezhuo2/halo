@@ -4424,14 +4424,14 @@ impl Editors {
             f.history.push(f.query.clone());
             f.at = None;
         }
-        let targets: &[(usize, usize)] = match (replace_all, replace_one, current) {
-            (true, ..) => &f.matches,
-            (_, true, Some(index)) => &f.matches[index..index + 1],
-            _ => &[],
+        let within = match (replace_all, replace_one, current) {
+            (true, ..) if !f.matches.is_empty() => Some(f.scope),
+            (false, true, Some(index)) => Some(Some(f.matches[index])),
+            _ => None,
         };
-        if let Some(pattern) = Pattern::new(&f.query, f.case, f.word, f.regex).ok().filter(|_| !targets.is_empty()) {
+        if let Some((within, pattern)) = within.zip(Pattern::new(&f.query, f.case, f.word, f.regex).ok()) {
             let before = buf.len();
-            let edits = targets.iter().map(|m| (m.0, m.1, pattern.replacement(&buf.text_of(m.0, m.1), &f.with, f.preserve))).collect();
+            let edits = buf.replacements(&pattern, &f.with, f.preserve, within);
             buf.apply(&mut tab.sels, edits, Kind::Other, After::Carets);
             tab.sels.truncate(1);
             f.scope = f.scope.map(|(from, to)| (from, (to + buf.len()).saturating_sub(before)));
