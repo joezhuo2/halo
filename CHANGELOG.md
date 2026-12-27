@@ -27,6 +27,8 @@ All notable changes to Halo are documented here. The format follows
 
 - Chinese, Japanese, Korean and other input methods work in the editor and the
   terminal, with the text you are composing shown at the caret.
+- Chinese, Japanese, Korean, Arabic, Hebrew, Thai, Hindi and other scripts are
+  drawn with the fonts of your computer. They were empty boxes before.
 
 ### Changed
 
