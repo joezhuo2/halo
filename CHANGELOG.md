@@ -6,6 +6,130 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Opening a folder you have not trusted no longer runs Git, language servers,
+  its Python environment or AI requests in it: each could run code from the
+  folder. Halo asks once and turns them on when you trust the folder.
+- Halo no longer starts a `claude.cmd`, `codex.cmd` or `node.cmd` that lies in
+  the open folder.
+- Settings Sync leaves the `env` and `headers` values of your MCP servers on
+  your computer. If you synced such keys before, replace them: the old
+  versions of the gist still hold them.
+- The Live Server answers only to its own address and no longer serves `.env`,
+  `.git` or other hidden files.
+- The Markdown preview, SVG pictures and the picture hover no longer load
+  pictures from other computers on the network, unless the document is on that
+  same share.
+- Local history keeps no copies of `.env` files and other secrets.
+
+### Changed
+
+- Changing a setting keeps the comments and layout of `settings.json`,
+  `.vscode/settings.json` and workspace files.
+- Zooming in or out is kept when you restart Halo.
+- Dropping a folder on the window opens it.
+- The Explorer lists a folder in the background the first time too.
+- On macOS, Option with a letter types its character again; the default keys
+  that used it are off there.
+- On macOS and Linux, Halo started from the desktop finds the programs on your
+  shell's `PATH`, such as Git, Node and language servers from Homebrew.
+- In an untrusted folder, text search in Quick Open works without Git, as it
+  does on a computer that has no Git.
+
+### Fixed
+
+Lost or changed text:
+
+- A file that changed on disk while Halo was closed is no longer overwritten
+  by your restored unsaved text without a question.
+- Save All when closing now asks where to save untitled files, and Close All
+  Editors asks about unsaved changes in the hex editor.
+- A save that fails halfway, for example on a full disk, puts the old file
+  back. Losing the connection while saving a remote file that is a symlink no
+  longer cuts the file off.
+- A file with mixed line endings keeps the kind it uses most. One Windows line
+  ending no longer changes every line on save.
+- Opening the diff of another file with the same name no longer discards
+  unsaved edits, and the merge editor asks before it replaces conflicts you
+  resolved by hand.
+- Stage and unstage of a change act on exactly the lines shown, and keep a
+  byte order mark.
+- Files that still have merge conflicts are not staged, committed or
+  discarded. Accepting the side that deleted a file deletes it.
+- Replacing with a regular expression keeps the group when text follows its
+  number, as in `$1Id`, and fills in groups when the pattern looks ahead or
+  behind.
+- Renaming a file from `Foo` to `foo` no longer replaces another file of that
+  name on Linux.
+- A folder that cannot be moved stays whole, and copying a folder goes on past
+  a link that cannot be copied.
+- `.mcp.json`, Gemini settings, `launch.json` and `tasks.json` files that Halo
+  cannot read are left alone. Moving an MCP server to the workspace no longer
+  loses it when the file cannot be written.
+- Resuming an edit session that ends in merge conflicts keeps all its files
+  and names the ones to resolve.
+- Run Query on MySQL and MariaDB no longer runs the next statement too when a
+  text contains `\'` or a `#` comment has an apostrophe.
+
+Closing or freezing:
+
+- Typing after a non-breaking or full-width space no longer closes Halo.
+- Sorting a CSV column that contains `NaN`, opening a notebook without
+  metadata, a wrong edit from a language server, and Markdown or formulas with
+  thousands of nested levels no longer close Halo.
+- The terminal goes on after a burst of output of exactly 64 KB, a resize
+  during a keyboard selection is safe, and pictures in the terminal have a
+  size limit.
+- A huge file that is one long line no longer freezes the window, and a
+  Mermaid diagram with more than 1,000 links shows its source.
+- Uploading a file over 256 MB to a remote host shows a message instead of
+  running out of memory.
+- Folder links that lead back to their parent no longer make file lists
+  endless.
+- When Halo cannot open its window, it says why.
+
+Editing:
+
+- Replace All replaces every match, not only the first 20,000.
+- In Vim mode, `cw` on the last letter of a word leaves the next word alone
+  and `r` followed by Enter splits the line.
+- One oddly aligned line no longer changes the indent size Halo detects.
+- With Virtual Space on, typing in a column reaches every line, and cursors no
+  longer disappear when an edit changes nothing at their place.
+- Markdown lists numbered `01.`, `02.` keep correct numbers.
+- Accepting a suggestion of several lines adds no stray line endings to
+  Windows files, and Join Lines puts a space between words that had a blank
+  line between them.
+- A format reply that arrives after a save no longer marks the file as
+  unsaved again.
+- A diff from the AI chat applies to a file that is not open yet.
+
+Git, remote and the rest:
+
+- Comparing two files that differ shows the changes and not an error, the
+  timeline works for names with accents or brackets, Source Control works with
+  Git older than 2.36, and a branch whose remote branch is gone can be
+  published again.
+- Without the developer tools, macOS no longer asks to install Git again and
+  again; Halo says that Git is missing.
+- Agent changes skip untracked files over 5 MB and check less often in large
+  repositories.
+- A pull request comment is no longer sent twice when the refresh after it
+  fails.
+- Language servers in a folder with spaces in its path start.
+- Cancelling a database change, or letting it time out, says that the server
+  may still finish it. `sqlite:///app.db` opens the database in your project,
+  a missing SQLite file is an error and is not created, and running a query
+  before the password no longer leaves the table list loading.
+- Save All with several remote files asks about each one.
+- Requests with `[ ]` or `{ }` in the address are sent as written.
+- One setting with a value out of range no longer resets all the others.
+- Updates run from one window at a time, say so once when Halo cannot write
+  to its own folder, and new windows start the updated version.
+- Files whose names are not valid UTF-8 open from the command line on Linux.
+- A drive such as `D:\` opens from the taskbar list and the Explorer menu.
+
 ## [0.2.29] - 2026-12-26
 
 ### Changed

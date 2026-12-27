@@ -47,7 +47,9 @@ the active one are the usual `settings.json`, `keybindings.json` and
 GitHub gist through the `gh` CLI (sign in with `gh auth login` or the
 Accounts menu). Settings Sync: Upload Settings writes them; Settings Sync:
 Download Settings on another machine finds the gist and replaces the local
-files, keeping the old ones in `sync-backup`.
+files, keeping the old ones in `sync-backup`. The values of `env` and
+`headers` of your MCP servers stay on this computer: enter them once on each
+computer.
 
 > [!WARNING]
 > A secret gist is unlisted, not private: anyone with its link can read it, so
@@ -77,10 +79,11 @@ runs until you use one of the two commands.
 
 A folder you have not trusted opens in **Restricted
 Mode** (shown in the status bar). Halo then ignores its
-`.vscode/settings.json`, does not list or run its tasks (detected build
-tasks included) and does not start its `launch.json` configurations, since
-all of them can run code from the folder. A prompt asks once when the
-folder opens; Workspaces: Manage Workspace Trust changes it later. Trusting
+`.vscode/settings.json`, does not run Git in it, does not list or run its
+tasks (detected build tasks included), does not start its `launch.json`
+configurations or language servers, does not use its Python environment and
+sends no AI requests about it, since all of them can run code from the
+folder. A prompt asks once when the folder opens; Workspaces: Manage Workspace Trust changes it later. Trusting
 a folder trusts its subfolders, and folders already in your recent list
 when you upgrade to 0.1.18 start out trusted.
 

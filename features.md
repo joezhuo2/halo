@@ -628,7 +628,8 @@ Each of these can be switched off under **Settings > Text Editor**.
   reloads the page; a change to CSS only swaps the styles without a reload.
   `Alt+L Alt+C` or the status bar item stops it. Settings under
   `liveServer.settings.*` set the host, port, ignored folders and whether a
-  browser opens.
+  browser opens. The server answers only to its own address and never serves
+  hidden files such as `.env` or `.git`.
 
 ## Live Share
 
