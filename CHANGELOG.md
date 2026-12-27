@@ -118,6 +118,7 @@ Editing:
 - A format reply that arrives after a save no longer marks the file as
   unsaved again.
 - A diff from the AI chat applies to a file that is not open yet.
+- Tab goes from the find field to the replace field.
 
 Terminal, tasks and tests:
 
@@ -142,6 +143,8 @@ Small windows:
 Git, remote and the rest:
 
 - Enter in the Search panel starts the search again.
+- Showing Source Control puts the caret in the commit message, so what you type
+  no longer lands in the terminal.
 - Comparing two files that differ shows the changes and not an error, the
   timeline works for names with accents or brackets, Source Control works with
   Git older than 2.36, and a branch whose remote branch is gone can be

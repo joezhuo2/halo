@@ -656,7 +656,12 @@ impl Halo {
             }
             Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
             ShowExplorer => self.toggle_view(View::Explorer),
-            ShowSourceControl => self.toggle_view(View::SourceControl),
+            ShowSourceControl => {
+                self.toggle_view(View::SourceControl);
+                if *self.visible(self.session.layout.place(View::SourceControl)) {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("scm_message")));
+                }
+            }
             ShowRunAndDebug => self.toggle_view(View::RunAndDebug),
             FindInFiles => {
                 self.reveal(View::Search);

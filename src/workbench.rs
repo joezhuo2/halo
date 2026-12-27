@@ -468,7 +468,7 @@ fn side_menu(ui: &mut Ui, right: bool, cmds: &mut Vec<Command>) {
 }
 
 impl Halo {
-    fn visible(&mut self, place: Place) -> &mut bool {
+    pub(crate) fn visible(&mut self, place: Place) -> &mut bool {
         match place {
             Place::Primary => &mut self.session.sidebar,
             Place::Secondary => &mut self.session.ai,
