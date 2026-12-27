@@ -1001,7 +1001,7 @@ impl Editors {
         let mut replace = |buf: &mut Document, sels: &mut Vec<Sel>| {
             let edits = edits(buf);
             let count = edits.len();
-            buf.apply(sels, edits, Kind::Other, After::Map);
+            buf.replace(sels, edits);
             count
         };
         let Some(id) = self.find_doc(path).inspect(|id| self.load_now(*id)) else {
@@ -4432,7 +4432,10 @@ impl Editors {
         if let Some((within, pattern)) = within.zip(Pattern::new(&f.query, f.case, f.word, f.regex).ok()) {
             let before = buf.len();
             let edits = buf.replacements(&pattern, &f.with, f.preserve, within);
-            buf.apply(&mut tab.sels, edits, Kind::Other, After::Carets);
+            match replace_all {
+                true => buf.replace(&mut tab.sels, edits),
+                false => buf.apply(&mut tab.sels, edits, Kind::Other, After::Carets),
+            };
             tab.sels.truncate(1);
             f.scope = f.scope.map(|(from, to)| (from, (to + buf.len()).saturating_sub(before)));
             f.matches = buf.find_all(&pattern, f.scope);

@@ -284,9 +284,12 @@ impl Pattern {
         fancy_regex::Regex::new(&format!("{flags}{source}")).map(|re| Self { re, regex }).map_err(|e| e.to_string())
     }
 
+    fn matches(&self, hay: &str) -> impl Iterator<Item = (usize, usize)> {
+        self.re.find_iter(hay).map_while(Result::ok).filter(|m| m.end() > m.start()).map(|m| (m.start(), m.end()))
+    }
+
     pub fn find(&self, hay: &str) -> Vec<(usize, usize)> {
-        let found = self.re.find_iter(hay).map_while(Result::ok).filter(|m| m.end() > m.start());
-        found.map(|m| (m.start(), m.end())).take(20_000).collect()
+        self.matches(hay).take(20_000).collect()
     }
 
     fn replacement(&self, hay: &str, (from, to): (usize, usize), with: &str, preserve: bool) -> String {
@@ -1820,7 +1823,7 @@ impl Document {
         let with = if pattern.regex { braced(with) } else { with.to_owned() };
         let mut out = vec![];
         let (mut byte, mut chars) = (0, 0);
-        for (from, to) in pattern.find(&hay) {
+        for (from, to) in pattern.matches(&hay) {
             chars += hay[byte..from].chars().count();
             byte = from;
             let end = chars + hay[from..to].chars().count();
@@ -1832,6 +1835,28 @@ impl Document {
             }
         }
         out
+    }
+
+    pub fn replace(&mut self, sels: &mut Vec<Sel>, edits: EditList) -> bool {
+        let (Some(first), Some(last)) = (edits.first(), edits.last()) else { return false };
+        if edits.len() <= 1000 {
+            return self.apply(sels, edits, Kind::Other, After::Map);
+        }
+        let (from, to) = (first.0, last.1);
+        let (mut text, mut at) = (String::new(), from);
+        for (start, end, with) in &edits {
+            text.extend(self.rope.slice(at..*start).chunks());
+            text.push_str(with);
+            at = *end;
+        }
+        let mut moved: Vec<Sel> = sels.iter().map(|s| Sel::new(map_pos(&edits, s.anchor), map_pos(&edits, s.head))).collect();
+        let changed = self.apply(sels, vec![(from, to, text)], Kind::Other, After::Map);
+        if changed {
+            merge_sels(&mut moved);
+            *sels = moved;
+            self.fix_after(sels);
+        }
+        changed
     }
 
     pub fn select_next_occurrence(&self, sels: &mut Vec<Sel>, skip: bool) -> Option<usize> {
@@ -2376,6 +2401,22 @@ ab
         let mut sels = vec![Sel::new(13, 16)];
         f.select_next_occurrence(&mut sels, true);
         assert_eq!(sels.iter().map(|s| (s.start(), s.end())).collect::<Vec<_>>(), [(4, 7)]);
+    }
+
+    #[test]
+    fn replaces_every_match_past_the_highlight_limit_as_one_edit() {
+        let mut d = doc(&"é a\n".repeat(30_000));
+        let pattern = Pattern::new("a", true, false, false).unwrap();
+        assert_eq!(d.find_all(&pattern, None).len(), 20_000);
+        let edits = d.replacements(&pattern, "bcd", false, None);
+        assert_eq!(edits.len(), 30_000);
+        let mut sels = vec![Sel::caret(4 * 25_000 + 1)];
+        assert!(d.replace(&mut sels, edits));
+        assert_eq!(d.rope.to_string(), "é bcd\n".repeat(30_000));
+        assert_eq!((sels.len(), sels[0].head), (1, 6 * 25_000 + 1));
+        assert_eq!(d.nodes[d.cur].t.changes.len(), 1);
+        d.undo(&mut sels);
+        assert_eq!((d.rope.to_string(), sels[0].head), ("é a\n".repeat(30_000), 4 * 25_000 + 1));
     }
 
     #[test]
