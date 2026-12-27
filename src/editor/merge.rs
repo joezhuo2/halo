@@ -45,7 +45,7 @@ fn lines(text: &str) -> Vec<String> {
     diff::split(&text.replace("\r\n", "\n")).into_iter().map(str::to_owned).collect()
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     a.strip_suffix('\n').unwrap_or(a) == b.strip_suffix('\n').unwrap_or(b)
 }
 
@@ -139,6 +139,10 @@ impl Merge {
 
     pub fn render(&self) -> String {
         diff::join(self.chunks.iter().flat_map(|c| self.lines_of(c, c.state)).collect())
+    }
+
+    pub fn whole(&self, state: State) -> String {
+        diff::join(self.chunks.iter().flat_map(|c| self.lines_of(c, state)).collect())
     }
 
     pub fn text(&self, chunk: usize, state: State, more: bool) -> String {
