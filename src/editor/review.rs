@@ -90,7 +90,7 @@ struct Draft {
 
 enum Msg {
     Opened(u64, Result<(Pr, String), String>),
-    Updated(u64, Result<Pr, String>),
+    Updated(u64, Result<Result<Pr, String>, String>),
 }
 
 pub(super) struct Review {
@@ -201,7 +201,7 @@ impl Review {
         self.sending = Some(change);
         let (tx, ctx, top, number) = (self.tx.clone(), ctx.clone(), self.top.clone(), self.number);
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Updated(number, gh(&top, &args).and_then(|_| load(&top, number))));
+            let _ = tx.send(Msg::Updated(number, gh(&top, &args).map(|_| load(&top, number))));
             ctx.request_repaint();
         });
     }
@@ -247,7 +247,7 @@ impl Editors {
                     }
                 }
                 Msg::Updated(number, result) if number == review.number => match result {
-                    Ok(pr) => {
+                    Ok(loaded) => {
                         match review.sending.take() {
                             Some(Change::Comment { .. }) => review.draft = None,
                             Some(Change::Reply(id, _)) => {
@@ -255,7 +255,10 @@ impl Editors {
                             }
                             _ => {}
                         }
-                        review.pr = Some(pr);
+                        match loaded {
+                            Ok(pr) => review.pr = Some(pr),
+                            Err(error) => ui::notify_error(format!("The change was sent, but the pull request could not be refreshed: {error}")),
+                        }
                     }
                     Err(error) => {
                         review.sending = None;
@@ -448,6 +451,19 @@ mod tests {
         assert_eq!((second.anchor(), second.is_resolved, second.is_outdated), (Some((1, true)), true, true));
         assert_eq!(parse(r#"{"errors":[{"message":"Could not resolve to a PullRequest"}]}"#), Err("Could not resolve to a PullRequest".to_owned()));
         assert!(parse(r#"{"data":{"repository":{"pullRequest":null}}}"#).is_err());
+    }
+
+    #[test]
+    fn a_sent_comment_leaves_the_draft_even_if_the_refresh_fails() {
+        let mut editors = super::super::Editors::new();
+        let ctx = egui::Context::default();
+        for (result, kept) in [(Err("offline".to_owned()), true), (Ok(Err("offline".to_owned())), false)] {
+            editors.review.draft = Some(Draft { path: "a.rs".into(), line: 1, left: false, text: "hi".into() });
+            editors.review.sending = Some(Change::Comment { path: "a.rs".into(), line: 1, left: false, body: "hi".into() });
+            editors.review.tx.send(Msg::Updated(editors.review.number, result)).unwrap();
+            editors.poll_review(&ctx);
+            assert!(editors.review.draft.is_some() == kept && editors.review.sending.is_none());
+        }
     }
 
     #[test]
