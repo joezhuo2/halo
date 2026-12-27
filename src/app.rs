@@ -814,9 +814,17 @@ impl Halo {
             ImportTheme | BrowseThemes | SelectTheme | ImportThemeFile(_) | ImportIconTheme | BrowseIconThemes | SelectIconTheme
             | ImportIconThemeFile(_) | SetIconTheme(_) => self.theme_command(cmd, ctx),
             ZoomIn | ZoomOut | ZoomReset if self.zone == Zone::Editor && self.editors.image_zoom(match cmd { ZoomIn => Some(1.25), ZoomOut => Some(0.8), _ => None }) => {}
-            ZoomIn => ctx.set_zoom_factor((ctx.zoom_factor() + 0.1).min(3.0)),
-            ZoomOut => ctx.set_zoom_factor((ctx.zoom_factor() - 0.1).max(0.5)),
-            ZoomReset => ctx.set_zoom_factor(1.0),
+            ZoomIn | ZoomOut | ZoomReset => {
+                let steps = (ctx.zoom_factor().log(1.2) * 2.0).round();
+                self.settings.zoom_level = match cmd {
+                    ZoomIn => (steps + 1.0).min(12.0) / 2.0,
+                    ZoomOut => (steps - 1.0).max(-7.0) / 2.0,
+                    _ => 0.0,
+                };
+                self.settings.save();
+                self.zoom_level = None;
+                self.apply_settings(ctx);
+            }
             About => self.about = true,
             RestartToUpdate => self.restart_to_update(ctx),
             ShowReleaseNotes => self.editors.open_markdown_text("Release Notes", &crate::update::release_notes()),
@@ -1071,6 +1079,9 @@ impl Halo {
             }
             Save | SaveAs | SaveAll => {
                 self.editors.exec(&cmd, &self.settings, ctx);
+                if cmd == SaveAll {
+                    self.editors.save_untitled();
+                }
                 self.after_save(ctx);
             }
             other if self.exec_compare(&other, ctx) => {}
@@ -1231,7 +1242,13 @@ impl Halo {
         }
         if pointer.is_none_or(|p| area.contains(p)) {
             let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
-            files.extend(dropped.into_iter().map(|f| f.path().to_path_buf()));
+            let dropped: Vec<PathBuf> = dropped.into_iter().map(|f| f.path().to_path_buf()).collect();
+            files.extend(dropped.iter().cloned());
+            if let [folder] = &dropped[..]
+                && folder.is_dir()
+            {
+                self.cmds.push(Command::OpenPath(folder.clone()));
+            }
         }
         for file in files.iter().filter(|f| f.is_file()) {
             self.editors.open_kept(file);
@@ -1346,6 +1363,7 @@ impl Halo {
                 self.confirm_exit = false;
                 if save {
                     self.editors.exec(&Command::SaveAll, &self.settings, ctx);
+                    self.editors.save_untitled();
                     self.saved_files(ctx);
                 }
                 if !save {
@@ -2041,6 +2059,20 @@ mod tests {
         assert!(app.editors.has_focus() && !app.explorer.has_focus());
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zoom_commands_are_kept_in_the_settings() {
+        use crate::command::Command;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::Halo::build(&ctx, crate::settings::Settings::default(), crate::settings::Session::default());
+        for (cmd, level) in [(Command::ZoomIn, 0.5), (Command::ZoomIn, 1.0), (Command::ZoomOut, 0.5), (Command::ZoomReset, 0.0)] {
+            app.dispatch(cmd, &ctx);
+            assert_eq!(app.settings.zoom_level, level);
+            let mut out = ctx.run_ui(Default::default(), |_| {});
+            out.textures_delta.clear();
+            assert!((ctx.zoom_factor() - 1.2f32.powf(level)).abs() < 0.001, "{}", ctx.zoom_factor());
+        }
     }
 
     #[test]
