@@ -1931,7 +1931,7 @@ mod tests {
         let before = format!("mod tests {{\n{}\n{}}}\n", test("a"), test("c"));
         let after = format!("mod tests {{\n{}\n{}\n{}}}\n", test("a"), test("b"), test("c"));
         let shown: Vec<Range<usize>> = diff::lines_with(&before, &after, false).into_iter().map(|h| h.right).collect();
-        assert_eq!(shown, [6..11]);
+        assert!(shown.len() == 1 && shown[0] == (6..11));
         assert_eq!(staged(&before, &after, &shown), Some(after.clone()));
         assert_eq!(unstaged(&before, &after, &after, &shown), Some(before));
     }

@@ -1976,8 +1976,8 @@ mod tests {
     fn finds_the_folder_that_a_program_runs_from() {
         let dir = std::env::temp_dir().join(format!("halo-path-{}", std::process::id()));
         let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
-        [&a, &b, &c].map(|d| std::fs::create_dir_all(d).unwrap());
-        [&b, &c].map(|d| std::fs::write(d.join("git"), "").unwrap());
+        [&a, &b, &c].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        [&b, &c].iter().for_each(|d| std::fs::write(d.join("git"), "").unwrap());
         let path = std::env::join_paths([&a, &b, &c]).unwrap();
         assert_eq!(first_with(&path, "git"), Some(b));
         assert_eq!(first_with(&path, "none"), None);
