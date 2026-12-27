@@ -386,7 +386,7 @@ fn picks(hunks: &[Hunk], ranges: &[Range<usize>]) -> (HashSet<usize>, HashSet<us
 }
 
 fn staged(index: &str, right: &str, ranges: &[Range<usize>]) -> Option<String> {
-    let hunks = diff::lines(index, right);
+    let hunks = diff::lines_with(index, right, false);
     let (gone, added) = picks(&hunks, ranges);
     if gone.is_empty() && added.is_empty() {
         return None;
@@ -395,9 +395,9 @@ fn staged(index: &str, right: &str, ranges: &[Range<usize>]) -> Option<String> {
 }
 
 fn unstaged(head: &str, index: &str, right: &str, ranges: &[Range<usize>]) -> Option<String> {
-    let work = diff::lines(index, right);
+    let work = diff::lines_with(index, right, false);
     let lines: Vec<Range<usize>> = ranges.iter().cloned().flatten().filter_map(|line| old_line(&work, line)).map(|line| line..line + 1).collect();
-    let hunks = diff::lines(head, index);
+    let hunks = diff::lines_with(head, index, false);
     let (gone, added) = picks(&hunks, &lines);
     if gone.is_empty() && added.is_empty() {
         return None;
@@ -1922,5 +1922,16 @@ mod tests {
         assert_eq!(editors.docs[&first].buf.rope.to_string(), "Xtwo\n");
         assert_eq!(active(&editors).1.rope.to_string(), "three\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stages_the_shown_lines_of_a_change_that_repeats_its_neighbours() {
+        let test = |name: &str| format!("    #[test]\n    fn {name}() {{\n        {name}!();\n    }}\n");
+        let before = format!("mod tests {{\n{}\n{}}}\n", test("a"), test("c"));
+        let after = format!("mod tests {{\n{}\n{}\n{}}}\n", test("a"), test("b"), test("c"));
+        let shown: Vec<Range<usize>> = diff::lines_with(&before, &after, false).into_iter().map(|h| h.right).collect();
+        assert_eq!(shown, [6..11]);
+        assert_eq!(staged(&before, &after, &shown), Some(after.clone()));
+        assert_eq!(unstaged(&before, &after, &after, &shown), Some(before));
     }
 }
