@@ -59,6 +59,17 @@ pub fn snapshots(file: &Path) -> io::Result<Vec<(u128, PathBuf)>> {
     entries(&directory(&settings::dir().join("history"), file)?)
 }
 
+fn keep(root: &Path, file: &Path, bytes: &[u8], latin: bool, time: u128) -> io::Result<()> {
+    let dir = directory(root, file)?;
+    if crate::secrets::kind(file).is_none() {
+        return record(&dir, bytes, latin, time);
+    }
+    match fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 fn record(dir: &Path, bytes: &[u8], latin: bool, time: u128) -> io::Result<()> {
     if bytes.len() > LIMIT {
         return Ok(());
@@ -117,8 +128,7 @@ impl Recorder {
             self.changed = Some(events);
             std::thread::spawn(move || {
                 for save in rx {
-                    let result = directory(&settings::dir().join("history"), &save.file)
-                        .and_then(|dir| record(&dir, &save.bytes, save.latin, save.time));
+                    let result = keep(&settings::dir().join("history"), &save.file, &save.bytes, save.latin, save.time);
                     if let Err(e) = result {
                         ui::notify(format!("Could not save local history for {}: {e}", save.file.display()));
                     }
@@ -477,5 +487,19 @@ mod tests {
         assert_eq!((list.len(), list[0].0, list[49].0), (50, 31, 80));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 50);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn secret_files_leave_no_local_history() {
+        let root = std::env::temp_dir().join(format!("halo-secret-history-{}", now()));
+        let (secret, plain) = (root.join(".env"), root.join("a.txt"));
+        let old = directory(&root, &secret).unwrap();
+        record(&old, b"KEY=old", false, 1).unwrap();
+        keep(&root, &secret, b"KEY=new", false, 2).unwrap();
+        assert!(!old.exists());
+        keep(&root, &secret, b"KEY=new", false, 3).unwrap();
+        keep(&root, &plain, b"text", false, 4).unwrap();
+        assert_eq!(entries(&directory(&root, &plain).unwrap()).unwrap().len(), 1);
+        fs::remove_dir_all(&root).unwrap();
     }
 }
