@@ -6,6 +6,8 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.30] - 2026-12-27
+
 ### Security
 
 - Opening a folder you have not trusted no longer runs Git, language servers,
