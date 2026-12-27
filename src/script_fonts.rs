@@ -27,7 +27,7 @@ impl egui::Plugin for ScriptFonts {
         if new.is_empty() {
             return;
         }
-        let ids = [FontId::monospace(13.0), FontId::proportional(13.0)];
+        let ids = [FontId::monospace(crate::ui::BODY), FontId::proportional(crate::ui::BODY)];
         ctx.fonts_mut(|f| new.retain(|c| !ids.iter().all(|id| f.has_glyph(id, *c))));
         if new.is_empty() {
             return;
@@ -176,7 +176,7 @@ mod tests {
         ctx.set_fonts(crate::theme::fonts("", ""));
         let shown = || {
             ctx.run_ui(Default::default(), |ui| _ = ui.label(&text)).textures_delta.clear();
-            [FontId::monospace(13.0), FontId::proportional(13.0), FontId::new(13.0, FontFamily::Name("terminal".into()))].iter().all(|id| ctx.fonts_mut(|f| f.has_glyphs(id, &text)))
+            [FontId::monospace(13.0), FontId::proportional(crate::ui::BODY), FontId::new(13.0, FontFamily::Name("terminal".into()))].iter().all(|id| ctx.fonts_mut(|f| f.has_glyphs(id, &text)))
         };
         let start = std::time::Instant::now();
         while !shown() {
