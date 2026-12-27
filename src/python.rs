@@ -202,7 +202,8 @@ impl Halo {
         match cmd {
             Command::SelectPythonInterpreter => {
                 let roots = self.session.workspace.roots();
-                let roots = if roots.is_empty() { self.session.folder.clone().into_iter().collect() } else { roots };
+                let mut roots = if roots.is_empty() { self.session.folder.clone().into_iter().collect() } else { roots };
+                roots.retain(|root| crate::trust::trusted(root));
                 let (tx, rx) = channel();
                 let wake = ctx.clone();
                 std::thread::spawn(move || {

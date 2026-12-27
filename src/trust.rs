@@ -45,6 +45,14 @@ pub fn trusted(folder: &Path) -> bool {
     cfg!(test) || with(|list| covers(list, folder))
 }
 
+fn blocks(roots: &[PathBuf], path: &Path, trusted: impl Fn(&Path) -> bool) -> bool {
+    roots.iter().any(|root| (path.starts_with(root) || root.starts_with(path)) && !trusted(root))
+}
+
+pub fn blocked(path: &Path) -> bool {
+    blocks(&crate::workspace::current().roots(), path, trusted)
+}
+
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
@@ -110,6 +118,14 @@ impl Prompt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_open_untrusted_folders_block() {
+        let roots = [PathBuf::from("/w/safe"), PathBuf::from("/w/repo/sub")];
+        let blocked = |path: &str| blocks(&roots, Path::new(path), |root| root == roots[0]);
+        assert!(blocked("/w/repo/sub/x") && blocked("/w/repo"));
+        assert!(!blocked("/w/safe/x") && !blocked("/elsewhere"));
+    }
 
     #[test]
     fn trust_covers_subfolders_but_not_siblings() {
