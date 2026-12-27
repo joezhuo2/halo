@@ -6,6 +6,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 const MAX_NODES: usize = 500;
+const MAX_LINKS: usize = 1000;
+const MAX_SPAN: usize = 20;
 
 type Measure<'a> = &'a dyn Fn(&str, f32) -> Vec2;
 
@@ -14,6 +16,7 @@ enum Fail {
     Syntax(usize, String),
     Unsupported(String),
     TooBig(usize),
+    TooLinked(usize),
 }
 
 impl Fail {
@@ -21,6 +24,7 @@ impl Fail {
         match self {
             Fail::Syntax(n, msg) => format!("Mermaid syntax error on line {}: {msg}", line + n + 2),
             Fail::Unsupported(kind) => format!("Mermaid: {kind} diagrams are not supported in the preview"),
+            Fail::TooLinked(n) => format!("Mermaid: this diagram has {n} links, too many to draw in the preview"),
             Fail::TooBig(n) => format!("Mermaid: this diagram has {n} nodes, too many to draw in the preview"),
         }
     }
@@ -329,11 +333,12 @@ struct Graph {
     nodes: Vec<Node>,
     edges: Vec<Edge>,
     clusters: Vec<Cluster>,
+    links: usize,
 }
 
 impl Graph {
     fn new(dir: Dir) -> Graph {
-        Graph { dir, nodes: vec![], edges: vec![], clusters: vec![] }
+        Graph { dir, nodes: vec![], edges: vec![], clusters: vec![], links: 0 }
     }
 
     fn node(&mut self, id: &str) -> usize {
@@ -572,9 +577,10 @@ fn statement(g: &mut Graph, line: &str, cluster: Option<usize>) -> Result<(), St
             }
         }
         if let Some(l) = pending.take() {
-            for &a in &prev {
+            g.links += prev.len() * group.len();
+            for &a in prev.iter().filter(|_| g.links <= MAX_LINKS) {
                 for &b in &group {
-                    g.edges.push(Edge { from: a, to: b, label: l.label.clone(), kind: l.kind, tips: l.tips, len: l.len, look: Look::default() });
+                    g.edges.push(Edge { from: a, to: b, label: l.label.clone(), kind: l.kind, tips: l.tips, len: l.len.min(MAX_SPAN), look: Look::default() });
                 }
             }
         }
@@ -705,6 +711,9 @@ fn flowchart(head: &str, body: &[(usize, &str)]) -> Result<Graph, Fail> {
     }
     if g.nodes.len() > MAX_NODES {
         return Err(Fail::TooBig(g.nodes.len()));
+    }
+    if g.links > MAX_LINKS {
+        return Err(Fail::TooLinked(g.links));
     }
     Ok(g)
 }
