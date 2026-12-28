@@ -13,7 +13,7 @@ use eframe::egui::{
     ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2, scroll_area::ScrollBarVisibility, vec2,
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -389,7 +389,9 @@ fn local_items(buf: &Document, start: usize, words: bool) -> Vec<Completion> {
         let text = [buf.text_of(0, from), buf.text_of(to, buf.len())];
         let starts = |word: &&str| word.len() >= 3 && !word.starts_with(|c: char| c.is_ascii_digit());
         let separators = word_separators();
-        let found: HashSet<&str> = text.iter().flat_map(|t| t.split(|c: char| !is_word_in(c, separators))).filter(starts).collect();
+        let ascii: [bool; 128] = std::array::from_fn(|c| is_word_in(c as u8 as char, separators));
+        let part = |c: char| ascii.get(c as usize).copied().unwrap_or_else(|| is_word_in(c, separators));
+        let found: ahash::HashSet<&str> = text.iter().flat_map(|t| t.split(|c: char| !part(c))).filter(starts).collect();
         let grammar = buf.path.as_deref().and_then(|p| if matches!(ext.as_str(), "cu" | "cuh") { Some(Grammar::Cpp) } else { Grammar::of(p) });
         let keywords = grammar.map(Grammar::keywords).unwrap_or_default().into_iter().filter(|k| !found.contains(k.as_str())).map(|k| item(&k, &k, 14, "")).collect::<Vec<_>>();
         let mut found: Vec<&str> = found.into_iter().collect();

@@ -275,6 +275,23 @@ fn paints_each_diagram_type_headless_and_exports_svg() {
 }
 
 #[test]
+fn crossings_match_a_check_of_every_pair() {
+    let mut seed = 7usize;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    for links in [0, 1, 2, 9, 60] {
+        let mut down = vec![vec![]; 24];
+        (0..links).for_each(|_| down[next(12)].push(12 + next(12)));
+        let pos: Vec<f32> = (0..24).map(|v| ((v * 7) % 12) as f32).collect();
+        let all: Vec<(f32, f32)> = (0..12).flat_map(|a| down[a].iter().map(|&b| (pos[a], pos[b])).collect::<Vec<_>>()).collect();
+        let pairs = (0..all.len()).map(|i| all[i + 1..].iter().filter(|e| (all[i].0 - e.0) * (all[i].1 - e.1) < 0.0).count()).sum::<usize>();
+        assert_eq!(crossings(&[(0..12).collect(), (12..24).collect()], &down, &pos), pairs);
+    }
+}
+
+#[test]
 fn too_many_links_give_a_note_and_long_links_are_shortened() {
     let list = |p: &str, n: usize| (0..n).map(|i| format!("{p}{i}")).collect::<Vec<_>>().join(" & ");
     let start = std::time::Instant::now();

@@ -3,6 +3,10 @@ use crate::command::Command;
 use crate::ui;
 use eframe::egui;
 use std::path::Path;
+use std::time::Duration;
+
+const PACE: Duration = Duration::from_millis(17);
+const HEAVY: Duration = Duration::from_millis(3);
 
 pub const FLAG: &str = "--new-window";
 
@@ -58,6 +62,90 @@ pub fn rest(on: bool) {
 
 #[cfg(not(windows))]
 pub fn rest(_on: bool) {}
+
+pub fn spare(since: Duration, events: &[egui::Event], cost: Duration) -> Option<Duration> {
+    let idle = events.iter().all(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_) | egui::Event::PointerGone));
+    if !idle || cost >= HEAVY || since >= PACE {
+        return None;
+    }
+    let (period, next) = refresh()?;
+    until_beat(since, period, next)
+}
+
+fn until_beat(since: Duration, period: Duration, next: Duration) -> Option<Duration> {
+    let skip = (PACE.as_nanos() / period.as_nanos().max(1)) as u32;
+    if skip < 2 {
+        return None;
+    }
+    let left = (period * skip - period / 2).checked_sub(since)?;
+    let more = left.saturating_sub(next).as_nanos().div_ceil(period.as_nanos()) as u32;
+    Some(next + period * more)
+}
+
+#[cfg(windows)]
+fn refresh() -> Option<(Duration, Duration)> {
+    #[repr(C, packed)]
+    struct Timing {
+        size: u32,
+        rate: [u32; 2],
+        period: i64,
+        compose: [u32; 2],
+        vblank: i64,
+        rest: [u8; 256],
+    }
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmGetCompositionTimingInfo(hwnd: isize, info: *mut Timing) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryPerformanceCounter(count: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(count: *mut i64) -> i32;
+    }
+    let mut info = Timing { size: size_of::<Timing>() as u32, rate: [0; 2], period: 0, compose: [0; 2], vblank: 0, rest: [0; 256] };
+    let (mut now, mut second) = (0, 0);
+    let ok = unsafe {
+        DwmGetCompositionTimingInfo(0, &mut info) >= 0 && QueryPerformanceCounter(&mut now) != 0 && QueryPerformanceFrequency(&mut second) != 0
+    };
+    if !ok || info.period <= 0 || second <= 0 {
+        return None;
+    }
+    let time = |ticks: i64| Duration::from_secs_f64(ticks as f64 / second as f64);
+    Some((time(info.period), time(info.vblank.wrapping_sub(now).rem_euclid(info.period))))
+}
+
+#[cfg(not(windows))]
+fn refresh() -> Option<(Duration, Duration)> {
+    None
+}
+
+#[cfg(windows)]
+pub fn wait_for_input(time: Duration) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateWaitableTimerExW(attributes: isize, name: *const u16, flags: u32, access: u32) -> isize;
+        fn SetWaitableTimer(timer: isize, due: *const i64, period: i32, done: isize, arg: isize, resume: i32) -> i32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MsgWaitForMultipleObjectsEx(count: u32, handles: *const isize, ms: u32, wake: u32, flags: u32) -> u32;
+    }
+    const HIGH_RESOLUTION: u32 = 2;
+    const TIMER_ALL_ACCESS: u32 = 0x1F0003;
+    const KEY_BUTTON_TOUCH_POINTER: u32 = 0x1 | 0x4 | 0x800 | 0x1000;
+    const INPUT_AVAILABLE: u32 = 4;
+    static TIMER: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    unsafe {
+        let timer = *TIMER.get_or_init(|| CreateWaitableTimerExW(0, std::ptr::null(), HIGH_RESOLUTION, TIMER_ALL_ACCESS));
+        let due = -((time.as_nanos() / 100) as i64);
+        if timer != 0 && SetWaitableTimer(timer, &due, 0, 0, 0, 0) != 0 {
+            MsgWaitForMultipleObjectsEx(1, &timer, 50, KEY_BUTTON_TOUCH_POINTER, INPUT_AVAILABLE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn wait_for_input(_time: Duration) {}
 
 #[cfg(windows)]
 pub fn conceal(on: bool) {
@@ -321,5 +409,36 @@ impl Halo {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_heavy_frames_and_late_frames_do_not_wait() {
+        let ms = Duration::from_millis;
+        assert_eq!(spare(ms(2), &[egui::Event::Text("a".into())], ms(1)), None);
+        assert_eq!(spare(ms(2), &[], ms(8)), None);
+        assert_eq!(spare(ms(20), &[], ms(1)), None);
+    }
+
+    #[test]
+    fn fast_displays_draw_on_every_nth_refresh() {
+        let us = Duration::from_micros;
+        assert_eq!(until_beat(us(3_000), us(16_667), us(13_000)), None);
+        assert_eq!(until_beat(us(3_000), us(8_333), us(5_333)), Some(us(13_666)));
+        assert_eq!(until_beat(us(8_433), us(8_333), us(8_233)), Some(us(8_233)));
+        assert_eq!(until_beat(us(13_000), us(8_333), us(3_666)), None);
+        assert_eq!(until_beat(us(1_000), us(4_166), us(3_166)), Some(us(15_664)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wait_ends_on_time() {
+        let start = std::time::Instant::now();
+        wait_for_input(Duration::from_millis(8));
+        assert!(start.elapsed() >= Duration::from_millis(7) && start.elapsed() < Duration::from_millis(500));
     }
 }

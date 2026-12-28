@@ -98,6 +98,7 @@ pub struct Halo {
     pub(crate) share: crate::live_share::LiveShare,
     replay: Option<crate::replay::Replay>,
     releases: Vec<egui::Event>,
+    drawn: (std::time::Instant, std::time::Duration),
     composing: bool,
 }
 
@@ -287,6 +288,7 @@ impl Halo {
             share: Default::default(),
             replay: crate::replay::Replay::load(),
             releases: vec![],
+            drawn: (std::time::Instant::now(), std::time::Duration::ZERO),
             composing: false,
         };
         app.editors.style_marks.clone_from(&app.session.style_marks);
@@ -1440,6 +1442,7 @@ fn settled(memory: &str) -> String {
 impl eframe::App for Halo {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+        self.drawn.1 = self.drawn.0.elapsed();
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
@@ -1455,6 +1458,14 @@ impl eframe::App for Halo {
         crate::ui::quiet_ime(&mut raw_input.events, &mut self.composing);
         if raw_input.viewport_id == egui::ViewportId::ROOT {
             crate::ui::hold_releases(&mut raw_input.events, &mut self.releases);
+            let moving = ctx.input(|i| i.pointer.any_down() || i.time_since_last_scroll() < 0.5);
+            let still = self.startup.is_none() && self.reveal_at.is_none() && !moving && raw_input.viewports.len() == 1;
+            if let Some(wait) = crate::windows::spare(self.drawn.0.elapsed(), &raw_input.events, self.drawn.1).filter(|_| still) {
+                let start = std::time::Instant::now();
+                crate::windows::wait_for_input(wait);
+                raw_input.time = raw_input.time.map(|time| time + start.elapsed().as_secs_f64());
+            }
+            self.drawn.0 = std::time::Instant::now();
         }
     }
 

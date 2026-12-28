@@ -6,6 +6,17 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.31] - 2026-12-27
+
+### Changed
+
+- On Windows with a 120 Hz or faster display, typing uses about a fifth less
+  processor time and moving the mouse at least a third less. Animations and
+  hover effects run at 60 to 80 frames per second there; keys, clicks, dragging
+  and scrolling do not wait.
+- The suggestion list opens faster in long files.
+- Large Mermaid diagrams are laid out faster.
+
 ## [0.2.30] - 2026-12-27
 
 ### Security

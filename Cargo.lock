@@ -1523,8 +1523,9 @@ dependencies = [
 
 [[package]]
 name = "halo"
-version = "0.2.30"
+version = "0.2.31"
 dependencies = [
+ "ahash",
  "alacritty_terminal",
  "dirs",
  "eframe",

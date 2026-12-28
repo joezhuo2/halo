@@ -827,10 +827,29 @@ fn crossings(layers: &[Vec<usize>], down: &[Vec<usize>], pos: &[f32]) -> usize {
     layers
         .iter()
         .map(|l| {
-            let es: Vec<(f32, f32)> = l.iter().flat_map(|&a| down[a].iter().map(move |&b| (pos[a], pos[b]))).collect();
-            (0..es.len()).map(|i| es[i + 1..].iter().filter(|e| (es[i].0 - e.0) * (es[i].1 - e.1) < 0.0).count()).sum::<usize>()
+            let mut es: Vec<(f32, f32)> = l.iter().flat_map(|&a| down[a].iter().map(move |&b| (pos[a], pos[b]))).collect();
+            es.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            inversions(&mut es.into_iter().map(|e| e.1).collect::<Vec<_>>())
         })
         .sum()
+}
+
+fn inversions(v: &mut [f32]) -> usize {
+    if v.len() < 2 {
+        return 0;
+    }
+    let (left, right) = v.split_at_mut(v.len() / 2);
+    let within = inversions(left) + inversions(right);
+    let mut at = 0;
+    let across: usize = left
+        .iter()
+        .map(|a| {
+            at += right[at..].iter().take_while(|b| *b < a).count();
+            at
+        })
+        .sum();
+    v.sort_by(f32::total_cmp);
+    within + across
 }
 
 fn smooth(pts: &[Pos2]) -> Vec<Pos2> {
@@ -1033,7 +1052,9 @@ fn place(g: &Graph, size: f32, m: Measure) -> Placement {
                 }
             }
             let key = |v: usize| -> Vec<(f32, usize)> { chains[v].iter().map(|c| (cbar[c].0 / cbar[c].1, *c)).chain([(bary[v], usize::MAX / 2 + v)]).collect() };
-            layers[r].sort_by(|&a, &b| cmp_keys(&key(a), &key(b)));
+            let mut keyed: Vec<_> = layers[r].iter().map(|&v| (key(v), v)).collect();
+            keyed.sort_by(|a, b| cmp_keys(&a.0, &b.0));
+            layers[r] = keyed.into_iter().map(|k| k.1).collect();
             layers[r].iter().enumerate().for_each(|(i, &v)| pos[v] = i as f32);
         }
         let c = crossings(&layers, &down, &pos);

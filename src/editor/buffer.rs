@@ -827,9 +827,9 @@ impl Document {
 
     pub fn nest(&self, since: u64, depths: &mut Vec<u32>) {
         let after = |line: RopeSlice, depth: u32| {
-            line.chars().fold(depth, |depth, c| match c {
-                '(' | '[' | '{' => depth + 1,
-                ')' | ']' | '}' => depth.saturating_sub(1),
+            line.chunks().flat_map(str::bytes).fold(depth, |depth, c| match c {
+                b'(' | b'[' | b'{' => depth + 1,
+                b')' | b']' | b'}' => depth.saturating_sub(1),
                 _ => depth,
             })
         };

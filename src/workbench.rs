@@ -1044,6 +1044,61 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "prints frame times"]
+    fn times_frames_of_the_whole_app() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let file = root.join("src").join("editor").join("mod.rs");
+        let copy = std::env::temp_dir().join(format!("halo-frames-{}.rs", std::process::id()));
+        std::fs::copy(&file, &copy).unwrap();
+        let (ctx, mut app) = headless();
+        app.cmds.push(Command::OpenPath(root));
+        app.cmds.push(Command::OpenPath(copy.clone()));
+        let mut time = 0.0;
+        let mut frame = |app: &mut Halo, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), time: Some(time), focused: true, events, ..Default::default() };
+            let start = std::time::Instant::now();
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            let ui = start.elapsed();
+            out.textures_delta.clear();
+            let start = std::time::Instant::now();
+            let shapes = out.shapes.len();
+            let meshes = ctx.tessellate(out.shapes, out.pixels_per_point);
+            (ui, start.elapsed(), shapes, meshes.len())
+        };
+        for _ in 0..300 {
+            frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.editors.active_path(), Some(copy.clone()));
+        let wheel = |y| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, y), modifiers: Default::default(), phase: egui::TouchPhase::Move };
+        for (name, count) in [("still", 1000), ("typing", 1000), ("scrolling", 1000), ("pointer", 1000)] {
+            if std::env::var("HALO_FRAMES_ONLY").is_ok_and(|only| only != name) { continue; }
+            let (mut ui, mut mesh, mut last) = (vec![], vec![], (0, 0));
+            for i in 0..count {
+                let events = match name {
+                    "typing" if i % 3 == 0 => {
+                        let c = "let value = compute(input, 42);\n".chars().nth(i / 3 % 32).unwrap();
+                        let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+                        if c == '\n' { vec![key(true), key(false)] } else { vec![egui::Event::Text(c.into())] }
+                    }
+                    "scrolling" => vec![egui::Event::PointerMoved(pos2(800.0, 400.0)), wheel(if i % 200 < 100 { -40.0 } else { 40.0 })],
+                    "pointer" => vec![egui::Event::PointerMoved(pos2(600.0 + (i % 400) as f32, 300.0 + (i % 200) as f32))],
+                    _ => vec![],
+                };
+                let (a, b, shapes, meshes) = frame(&mut app, events);
+                ui.push(a.as_micros());
+                mesh.push(b.as_micros());
+                last = (shapes, meshes);
+            }
+            ui.sort();
+            mesh.sort();
+            println!("{name}: ui {} us (p95 {}), tessellate {} us, {} shapes, {} meshes", ui[count / 2], ui[count * 95 / 100], mesh[count / 2], last.0, last.1);
+        }
+        let _ = std::fs::remove_file(copy);
+    }
+
+    #[test]
     fn headless_moves_a_view_to_the_secondary_side_bar_and_back() {
         let (ctx, mut app) = headless();
         run(&ctx, &mut app, 0.0, vec![]);
