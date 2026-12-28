@@ -167,6 +167,20 @@ speed:
 | Scrolling | 519 million/s | 505 million/s |
 | Idle | 9 million/s | 8 million/s |
 
+From v0.2.31, animation and hover frames are drawn on every second refresh of a
+120 Hz display on Windows, so 60 times a second. Medians on 2026-12-27, the two
+release files run in turns in a 6,000-line file, with the process held to 4
+hardware threads:
+
+| While | Runs | v0.2.30 | v0.2.31 |
+| --- | --- | --- | --- |
+| Typing 19 keys/s | 5 | 47 million cycles per key | 38 million cycles per key |
+| Moving the mouse, 125 events/s | 3 | 6.9 million cycles per event | 3.0 million cycles per event |
+
+Other programs were busy during these runs, so single runs differ by up to half.
+Idle processor use (under 1% of one core) and private memory (120 MB) did not
+change.
+
 ## Compared with VS Code
 
 Halo uses about a thirteenth of the memory VS Code does on the same folder, measured as private working set, the figure Task Manager shows as Memory. Median of 5 runs per row after one discarded warm-up, VS Code 1.147.0 against Halo v0.2.0, each opening a small folder (`README.md`, `docs/notes.txt`, `data.json`) with no files open:
