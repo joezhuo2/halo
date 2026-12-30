@@ -344,6 +344,7 @@ floating: [continue][step][...] toolbar, top-centre
 | Restart / update dialog | Update ready | `update.rs` | `Halo::restart_dialog` |
 | Workspace trust prompt | Trust folder; until then Source Control says why it is empty and offers Manage Workspace Trust (`scm.rs`, `Scm::ui`) | `trust.rs` | `Prompt::ui` |
 | Profiles dialog | Profile picker/editor | `profiles.rs` | `Dialog::ui` |
+| Import from VS Code dialog | What to import, what to replace; the report opens in a tab | `vscode_import.rs` | `Dialog::ui`, `choices` |
 | Run-with-args form | Parameter form | `run_form.rs` | `Form::ui` |
 | Accessibility help | Keyboard help overlay | `a11y.rs` | `help_ui` |
 | Screencast keys overlay | Pressed keys | `screencast.rs` | `Screencast::frame` |

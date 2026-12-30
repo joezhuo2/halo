@@ -4,6 +4,7 @@ Settings, profiles, sync and where Halo keeps its files. Keys are in
 [hotkeys.md](hotkeys.md).
 
 - [The Settings page](#the-settings-page)
+- [Import from VS Code](#import-from-vs-code)
 - [Profiles](#profiles)
 - [Settings Sync](#settings-sync)
 - [Edit Sessions](#edit-sessions)
@@ -30,6 +31,16 @@ settings you can set for that language. Settings can also live in the folder's `
 (the Workspace tab) and in `"[language]"` blocks, and both files accept VS
 Code's setting names. VS Code color themes and file icon themes can be
 imported from a file or from installed VS Code extensions.
+
+## Import from VS Code
+
+Preferences: Import from VS Code... reads `settings.json`, `keybindings.json`
+and the `snippets` folder of VS Code, VS Code Insiders, VSCodium or Cursor,
+and Halo offers it once on the first start of a new install. Choose which of
+the three to import. What you already set in Halo stays unless you tick
+**Replace what you already set in Halo**. A report then lists what was
+imported and what was skipped, and why. Values that can hold passwords or keys
+are never imported or shown.
 
 ## Profiles
 

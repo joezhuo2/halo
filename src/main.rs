@@ -81,6 +81,7 @@ mod tunnel;
 mod titlebar;
 mod ui;
 mod update;
+mod vscode_import;
 mod watchers;
 mod when;
 mod windows;
