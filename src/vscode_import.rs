@@ -238,14 +238,11 @@ fn sources() -> Vec<Source> {
     dirs::config_dir().map(|config| sources_in(&config, &dirs::home_dir().unwrap_or_default())).unwrap_or_default()
 }
 
-fn new_user(base: &Path) -> bool {
+pub(crate) fn new_user(base: &Path) -> bool {
     !["last-version", "session.json", "settings.json", "keybindings.json", "snippets.json"].iter().any(|name| base.join(name).exists())
 }
 
 pub(crate) fn offer(ctx: &egui::Context) {
-    if std::env::var_os("HALO_COMMANDS").is_some() || !new_user(&settings::dir()) {
-        return;
-    }
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let Some(source) = sources().into_iter().next() else { return };
@@ -329,7 +326,7 @@ fn builtin_theme(name: &str) -> Option<&'static str> {
     }
 }
 
-type Themes<'a> = &'a dyn Fn(&str) -> Option<PathBuf>;
+type Themes<'a> = &'a dyn Fn(&str) -> Result<(String, PathBuf), String>;
 
 fn setting(code: &str, value: &Value, themes: Themes) -> Result<(String, Value, Option<PathBuf>), String> {
     const NONE: &str = "Halo has no such setting";
@@ -349,9 +346,8 @@ fn setting(code: &str, value: &Value, themes: Themes) -> Result<(String, Value, 
         if let Some(name) = builtin_theme(name) {
             return Ok((key.into(), json!(name), None));
         }
-        let file = themes(name).ok_or("the theme was not found in the installed extensions")?;
-        crate::theme_import::resolve(&file).and_then(|theme| crate::theme_import::build(&theme)).map_err(|error| format!("the theme could not be read: {error}"))?;
-        return Ok((key.into(), json!(file.file_stem().map(|stem| crate::theme_import::safe_name(&stem.to_string_lossy())).unwrap_or_default()), Some(file)));
+        let (name, file) = themes(name)?;
+        return Ok((key.into(), json!(name), Some(file)));
     }
     let new = layers::to_halo(key, value.clone());
     if key.ends_with("font_family") && new == "" && *value != "" {
@@ -373,7 +369,8 @@ fn plan_settings(plan: &mut Plan, theirs: &Map<String, Value>, mine: &Map<String
         let name = lang.map_or(code.to_owned(), |lang| format!("[{lang}] {code}"));
         match setting(code, value, themes) {
             Ok((key, new, theme)) => {
-                let mine = lang.map_or(Some(&plain), |lang| langs.get(lang)).and_then(|map| map.get(&key)).map(|old| *old == new);
+                let old = lang.map_or(Some(&plain), |lang| langs.get(lang)).and_then(|map| map.get(&key));
+                let mine = old.filter(|old| **old == new || lang.is_some() || !layers::is_default(&key, old)).map(|old| *old == new);
                 plan.put(name, mine, What::Setting { lang: lang.map(str::to_owned), key, value: new, theme });
             }
             Err(why) => plan.skip(0, name, why),
@@ -409,6 +406,7 @@ fn keys_of(text: &str) -> Option<String> {
 fn plan_keys(plan: &mut Plan, theirs: &[Value], mine: &[Entry]) {
     let commands: BTreeSet<String> = command::all().iter().map(Command::id).collect();
     let bound: BTreeSet<(String, String)> = command::defaults().iter().map(|b| (shortcuts::keys_text(&b.keys()), b.command.id())).collect();
+    let mut lost = BTreeSet::new();
     for value in theirs {
         let text = |name: &str| value.get(name).and_then(Value::as_str).unwrap_or_default().trim().to_owned();
         let (key, id, when) = (text("key"), text("command"), text("when"));
@@ -419,6 +417,9 @@ fn plan_keys(plan: &mut Plan, theirs: &[Value], mine: &[Entry]) {
             continue;
         };
         let Some(key) = keys_of(&key) else {
+            if minus.is_empty() {
+                lost.insert(id.to_owned());
+            }
             plan.skip(1, name, "Halo cannot use that key");
             continue;
         };
@@ -429,17 +430,20 @@ fn plan_keys(plan: &mut Plan, theirs: &[Value], mine: &[Entry]) {
             }
         } else {
             if value.get("args").is_some_and(|args| !args.is_null()) {
+                lost.insert(id.to_owned());
                 plan.skip(1, name, "Halo's keys cannot pass arguments");
                 continue;
             }
             match (when.is_empty(), crate::when::parse(&when)) {
                 (true, _) => {}
                 (_, Err(_)) => {
+                    lost.insert(id.to_owned());
                     plan.skip(1, name, "Halo does not understand its \"when\" condition");
                     continue;
                 }
                 (_, Ok(expr)) => {
                     if let Some(key) = unknown(&expr) {
+                        lost.insert(id.to_owned());
                         plan.skip(1, name, format!("its \"when\" condition uses {key}, which Halo does not have"));
                         continue;
                     }
@@ -451,6 +455,19 @@ fn plan_keys(plan: &mut Plan, theirs: &[Value], mine: &[Entry]) {
         let same = mine.iter().any(twin) || plan.items.iter().any(|item| matches!(&item.what, What::Key(old) if twin(old)));
         let taken = minus.is_empty() && mine.iter().any(|old| !old.command.starts_with('-') && keys_of(&old.key).as_ref() == Some(&entry.key));
         plan.put(name, (same || taken).then_some(same), What::Key(entry));
+    }
+    let clash: BTreeSet<String> = plan.items.iter().filter(|item| item.clash).filter_map(|item| if let What::Key(entry) = &item.what { Some(entry.command.clone()) } else { None }).collect();
+    for mut item in std::mem::take(&mut plan.items) {
+        if let What::Key(entry) = &item.what
+            && let Some(id) = entry.command.strip_prefix('-')
+        {
+            if lost.contains(id) {
+                plan.skip(1, item.name, "the new key of this command was not imported, so the old one stays");
+                continue;
+            }
+            item.clash |= clash.contains(id);
+        }
+        plan.items.push(item);
     }
 }
 
@@ -549,7 +566,9 @@ fn make_plan(source: &Source, base: &Path) -> Plan {
     let found = std::cell::OnceCell::new();
     let themes = |name: &str| {
         let list = found.get_or_init(|| crate::theme_import::contributions(&source.extensions, "themes"));
-        list.iter().find(|(label, ..)| label == name).map(|(_, _, path)| path.clone())
+        let (.., path) = list.iter().find(|(label, ..)| label == name).ok_or("the theme was not found in the installed extensions")?;
+        let theme = crate::theme_import::resolve(path).and_then(|theme| crate::theme_import::build(&theme).map(|_| theme)).map_err(|error| format!("the theme could not be read: {error}"))?;
+        Ok((crate::theme_import::free_name(&theme, name, base), path.clone()))
     };
     let theirs = read(&source.user.join("settings.json")).and_then(|text| object(text.as_deref()));
     match theirs.and_then(|theirs| Ok((theirs, my_settings(base)?.1))) {
@@ -585,10 +604,8 @@ fn write_settings(base: &Path, items: &[&Item]) -> Result<(), String> {
     let (text, mut raw) = my_settings(base)?;
     for item in items {
         let What::Setting { lang, key, value, theme } = &item.what else { continue };
-        if let Some(file) = theme
-            && !crate::theme_import::installed(base).iter().any(|name| *value == **name)
-        {
-            crate::theme_import::import(file, base)?;
+        if let (Some(file), Some(name)) = (theme, value.as_str()) {
+            crate::theme_import::import_as(file, base, name.to_owned())?;
         }
         layers::apply(&mut raw, Layer::User, lang.as_deref(), &[(key.clone(), Some(value.clone()))]);
     }
@@ -628,7 +645,10 @@ fn apply(source: &str, plan: &Plan, base: &Path, on: [bool; 3], replace: bool) -
             Ok(()) => take.iter().for_each(|item| report += &format!("- {}\n", code(&item.name))),
             Err(error) => report += &format!("**Nothing was imported.** {error}\n"),
         }
-        let left = kept.iter().map(|item| (item.name.as_str(), if on[section] { "you already set this in Halo" } else { "not selected" }));
+        let left = kept.iter().map(|item| {
+            let removal = matches!(&item.what, What::Key(entry) if entry.command.starts_with('-'));
+            (item.name.as_str(), if !on[section] { "not selected" } else if removal { "the new key of this command was kept back" } else { "you already set this in Halo" })
+        });
         let skipped: Vec<_> = left.chain(plan.skipped.iter().filter(|skip| skip.0 == section).map(|skip| (skip.1.as_str(), skip.2.as_str()))).collect();
         if !skipped.is_empty() {
             report += "\nSkipped:\n\n";
@@ -903,6 +923,56 @@ mod tests {
         apply(source.name, &folder.plan().1, &folder.halo(), [true; 3], true);
         assert_eq!(folder.read("settings.json")["editor.fontSize"], 16);
         assert!(folder.plan().1.items.is_empty(), "a second import finds nothing new");
+    }
+
+    #[test]
+    fn the_defaults_halo_writes_on_a_first_start_do_not_count_as_set_by_the_user() {
+        let folder = Folder::new("defaults");
+        folder.put("Code/User/settings.json", r#"{"editor.tabSize": 3, "editor.fontSize": 17, "workbench.colorTheme": "Default Light Modern"}"#);
+        settings::write(&folder.halo().join("settings.json"), &Settings::default());
+        assert!(!new_user(&folder.halo()));
+        let raw = my_settings(&folder.halo()).unwrap().1;
+        let set: Vec<String> = layers::split(&raw).0.into_iter().filter(|(key, value)| !layers::is_default(key, value)).map(|(key, _)| key).collect();
+        assert!(set.is_empty(), "{set:?}");
+        let (source, plan) = folder.plan();
+        assert_eq!((plan.count(0), plan.items.iter().filter(|item| item.clash).count()), (3, 0), "{:?}", plan.items);
+        apply(source.name, &plan, &folder.halo(), [true; 3], false);
+        assert_eq!(folder.read("settings.json")["tab_size"], 3);
+    }
+
+    #[test]
+    fn a_theme_with_the_file_name_of_another_one_gets_its_own_name() {
+        let folder = Folder::new("same-theme");
+        let theme = |color: &str| format!(r##"{{"type": "dark", "colors": {{"editor.background": "{color}", "editor.foreground": "#eeeeee"}}}}"##);
+        folder.put("Code/User/settings.json", r#"{"workbench.colorTheme": "GitHub Dark"}"#);
+        folder.put(".vscode/extensions/a.github/package.json", r#"{"contributes": {"themes": [{"label": "GitHub Dark", "path": "./dark.json"}]}}"#);
+        folder.put(".vscode/extensions/a.github/dark.json", &theme("#101018"));
+        folder.put("halo/themes/dark imported.json", &theme("#222222"));
+        folder.put("halo/themes/GitHub Dark.json", &theme("#333333"));
+        let (source, plan) = folder.plan();
+        apply(source.name, &plan, &folder.halo(), [true; 3], false);
+        assert_eq!(folder.read("settings.json")["theme"], "GitHub Dark 2");
+        assert_eq!(folder.read("themes/GitHub Dark 2.json")["colors"]["editor.background"], "#101018");
+        assert_eq!(folder.read("themes/GitHub Dark.json")["colors"]["editor.background"], "#333333");
+        assert_eq!(folder.plan().1.same, 1, "the same theme is not imported again");
+    }
+
+    #[test]
+    fn a_removed_key_stays_when_its_new_key_is_not_imported() {
+        let folder = Folder::new("removed");
+        let rebind = |when: &str| format!(r#"[{{"key": "f6", "command": "editor.action.rename", "when": "{when}"}}, {{"key": "f2", "command": "-editor.action.rename", "when": "{when}"}}]"#);
+        folder.put("Code/User/keybindings.json", &rebind("editorHasRenameProvider && editorTextFocus"));
+        let plan = folder.plan().1;
+        assert!(plan.items.is_empty() && plan.skipped.len() == 2 && why(&plan, "f2").contains("old one stays"), "{plan:?}");
+        folder.put("Code/User/keybindings.json", &rebind("editorTextFocus"));
+        assert_eq!((folder.plan().1.count(1), folder.plan().1.items.iter().any(|item| item.clash)), (2, false));
+        folder.put("halo/keybindings.json", r#"[{"key": "f6", "command": "toggleWordWrap"}]"#);
+        let (source, plan) = folder.plan();
+        assert!(plan.count(1) == 2 && plan.items.iter().all(|item| item.clash), "{plan:?}");
+        apply(source.name, &plan, &folder.halo(), [true; 3], false);
+        assert_eq!(folder.read("keybindings.json").as_array().unwrap().len(), 1);
+        apply(source.name, &plan, &folder.halo(), [true; 3], true);
+        assert_eq!(folder.read("keybindings.json").as_array().unwrap().len(), 2);
     }
 
     #[test]

@@ -281,6 +281,11 @@ fn defaults() -> Map<String, Value> {
     }
 }
 
+pub fn is_default(key: &str, value: &Value) -> bool {
+    let read = |value: &Value| serde_json::from_str::<Value>(&value.to_string()).ok();
+    defaults().remove(key).is_some_and(|default| read(&to_halo(key, default)) == read(value))
+}
+
 fn same_kind(default: &Value, value: &Value) -> bool {
     match (default, value) {
         (Value::Number(d), Value::Number(v)) => d.is_f64() || v.is_u64(),

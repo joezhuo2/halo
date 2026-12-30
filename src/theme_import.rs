@@ -248,10 +248,26 @@ pub fn installed(config: &Path) -> Vec<String> {
 }
 
 pub fn import(source: &Path, config: &Path) -> Result<String, String> {
+    let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    import_as(source, config, safe_name(&stem))
+}
+
+pub fn free_name(theme: &Value, name: &str, config: &Path) -> String {
+    let (dir, name) = (themes_dir(config), safe_name(name));
+    let mut next = name.clone();
+    for n in 2.. {
+        let file = dir.join(format!("{next}.json"));
+        if !file.exists() || read_json(&file).is_ok_and(|old| old == *theme) {
+            break;
+        }
+        next = format!("{name} {n}");
+    }
+    next
+}
+
+pub fn import_as(source: &Path, config: &Path, name: String) -> Result<String, String> {
     let resolved = resolve(source)?;
     build(&resolved)?;
-    let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let name = safe_name(&stem);
     let dir = themes_dir(config);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let text = serde_json::to_string_pretty(&resolved).map_err(|e| e.to_string())?;

@@ -154,6 +154,7 @@ fn main() -> eframe::Result {
         persistence_path: test.then(|| std::env::temp_dir().join("halo-test.ron")),
         ..Default::default()
     };
+    let new_user = !test && vscode_import::new_user(&dir);
     let settings = settings::Settings::load();
     // stay cloaked until the first frames are drawn
     windows::conceal(true);
@@ -166,7 +167,13 @@ fn main() -> eframe::Result {
     let ended = eframe::run_native(
         "Halo",
         options,
-        Box::new(|cc| Ok(Box::new(app::Halo::new(cc, args, server, settings)))),
+        Box::new(move |cc| {
+            let app = app::Halo::new(cc, args, server, settings);
+            if new_user {
+                vscode_import::offer(&cc.egui_ctx);
+            }
+            Ok(Box::new(app))
+        }),
     );
     if let Err(error) = &ended {
         windows::conceal(false);
