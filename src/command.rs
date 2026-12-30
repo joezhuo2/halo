@@ -590,6 +590,11 @@ pub enum GitCommand {
     InteractiveRebase,
     Compare,
     GenerateMessage,
+    Bisect,
+    BisectGood,
+    BisectBad,
+    BisectSkip,
+    BisectStop,
 }
 
 impl GitCommand {
@@ -600,7 +605,7 @@ impl GitCommand {
         Self::RemoteUrl, Self::Fetch, Self::FetchPrune, Self::FetchAll, Self::Pull, Self::Push, Self::Clone,
         Self::Init, Self::Worktrees, Self::AddWorktree, Self::RemoveWorktree, Self::OpenWorktree,
         Self::Stash, Self::ApplyStash, Self::PopStash, Self::DropStash, Self::ShowStash, Self::GenerateMessage,
-        Self::InteractiveRebase, Self::Compare,
+        Self::InteractiveRebase, Self::Compare, Self::Bisect, Self::BisectGood, Self::BisectBad, Self::BisectSkip, Self::BisectStop,
     ];
 
     pub fn label(self) -> &'static str {
@@ -643,6 +648,11 @@ impl GitCommand {
             Self::InteractiveRebase => "Git: Interactive Rebase...",
             Self::Compare => "Git: Compare References...",
             Self::GenerateMessage => "Git: Generate Commit Message",
+            Self::Bisect => "Git: Find the Commit That Broke It (Bisect)...",
+            Self::BisectGood => "Git: Bisect: Mark as Good",
+            Self::BisectBad => "Git: Bisect: Mark as Bad",
+            Self::BisectSkip => "Git: Bisect: Skip Commit",
+            Self::BisectStop => "Git: Bisect: Stop",
         }
     }
 }
@@ -1365,6 +1375,7 @@ impl Command {
             CompareFoldersAgain => "Compare Folders: Show Last Comparison",
             ToggleInlineBlame => "Git: Toggle Inline Blame",
             ShowLineHistory => "Git: Show History of Selected Lines",
+            OpenFileHistory => "Go Through File History",
             OpenLineChanges => "Git: Open Changes of Current Line's Commit",
             OpenAllChanges => "Git: Open All Changes",
             OpenProcessExplorer => "Developer: Open Process Explorer",
@@ -1375,7 +1386,6 @@ impl Command {
             ShowChecks => "GitHub: Show Checks",
             CheckItem(_) => "GitHub: Check Actions",
             CheckRun(op, ..) => op.label(),
-            OpenFileHistory => "Go Through File History",
             OpenText(..) => "Open Text",
             SetLanguage(..) => "Change Language Mode",
             OpenLineCommitOnRemote => "Git: Open Current Line's Commit on Remote",

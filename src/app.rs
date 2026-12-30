@@ -124,6 +124,7 @@ impl Halo {
         std::thread::spawn(crate::crash::report);
         crate::login_path::start(ctx);
         crate::trust::seed(session.recent.iter().cloned().chain(session.folder.clone()));
+        std::thread::spawn(crate::bisect::sweep);
         let mut app = Self::build(ctx, settings, session);
         app.explorer.background = true;
         app.reveal_at = Some(ctx.cumulative_frame_nr() + 3);
@@ -572,8 +573,8 @@ impl Halo {
                     None => self.git.diff(title, args),
                 }
             }
-            OpenProcessExplorer => self.editors.open_process_explorer(ctx),
             OpenFileHistory => self.editors.open_file_history(ctx),
+            OpenProcessExplorer => self.editors.open_process_explorer(ctx),
             OpenRemoteRepository => self.editors.open_remote_repository(),
             OpenText(title, text, path) => self.editors.open_text(&title, &text, Some(&path)),
             SetLanguage(title, name) => self.editors.set_language_of(&title, &name),
@@ -816,8 +817,8 @@ impl Halo {
                 self.git.set_roots(self.session.workspace.roots(), ctx);
                 self.editors.refresh_blame();
                 self.timeline.reload();
-                self.explorer.rescan(ctx);
                 self.editors.reload_histories();
+                self.explorer.rescan(ctx);
             }
             ReopenInHexEditor => {
                 if !self.editors.hex_active() {
@@ -1522,8 +1523,8 @@ impl Halo {
             self.editors.reload_clean();
             self.editors.refresh_blame();
             self.timeline.reload();
-        }
             self.editors.reload_histories();
+        }
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         self.git.watch((!minimized).then_some(std::time::Duration::from_secs(if self.focused { 1 } else { 3 })), &ctx);
         if self.git.take_outside() {
@@ -1540,8 +1541,8 @@ impl Halo {
         self.saved_files(&ctx);
         if self.editors.history.changed() {
             self.timeline.reload();
-        }
             self.editors.reload_histories();
+        }
         self.poll_compare(&ctx);
         self.poll_github(&ctx);
         if self.startup.is_none() {
@@ -2103,7 +2104,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn headless_file_history_steps_with_the_arrow_keys_and_the_slider() {
         use crate::command::Command;
         use eframe::egui::{self, Event, Id, Key, PointerButton, Rect, pos2, vec2};
@@ -2171,6 +2171,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
     fn headless_escape_in_the_editor_moves_focus_to_the_file_in_the_explorer() {
         use crate::command::Command;
         use eframe::egui::{self, Event, Key, Rect, pos2, vec2};

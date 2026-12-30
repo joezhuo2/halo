@@ -6,6 +6,7 @@ mod agent_changes;
 mod ai;
 mod ai_blocks;
 mod app;
+mod bisect;
 mod blame;
 mod cli;
 mod command;

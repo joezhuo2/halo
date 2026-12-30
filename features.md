@@ -434,6 +434,16 @@ Each of these can be switched off under **Settings > Text Editor**.
   squash, fixup, edit or drop commits.
 - **Compare** any two branches, tags or commits and open each changed file's
   diff.
+- **Bisect:** **Git: Find the Commit That Broke It**, in the `...` menu or by
+  right-clicking a commit, takes a good commit, a bad commit and a test
+  command, and tests commits between them until it finds the first bad one.
+  Exit code 0 is good, 1 to 124 is bad and 125 skips the commit; other codes
+  stop the bisect. Leave the command empty to mark each commit Good, Bad or
+  Skip by hand. The commit graph marks good, bad, skipped and current commits
+  and the culprit. It runs in a temporary worktree without your untracked files
+  (such as `node_modules`), so your changes and branch are never touched; Halo
+  removes it at the end, on Stop, or at the next start. The output is in the
+  Bisect channel of the Output panel.
 - **Generate a commit message** from your changes with the Claude or Codex
   CLI.
 - Tags, remotes, worktrees, Clone and Initialize Repository, and a Stashes
