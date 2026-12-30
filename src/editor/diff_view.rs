@@ -109,7 +109,7 @@ fn eol(text: &str, crlf: bool) -> String {
     if crlf { text.replace('\n', "\r\n") } else { text.to_owned() }
 }
 
-fn line_text(rope: &Rope, line: usize, kind: Option<crate::secrets::Kind>, inside: bool) -> String {
+pub(super) fn line_text(rope: &Rope, line: usize, kind: Option<crate::secrets::Kind>, inside: bool) -> String {
     if line >= rope.len_lines() {
         return String::new();
     }

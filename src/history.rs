@@ -402,14 +402,17 @@ impl Halo {
                 true => Ok(()),
                 false => Err("The current line has no commit."),
             },
-            RestoreSnapshot(file, snapshot) => match self.editors.buffer().filter(|b| &b.0 == file) {
-                Some((_, _, _, version)) => {
-                    let (file, snapshot) = (file.clone(), snapshot.clone());
-                    self.compare.job(ctx, move || Ok(Event::Restore(file, version, snapshot_text(&snapshot)?)));
-                    Ok(())
+            RestoreSnapshot(file, snapshot) => {
+                self.editors.finish_loading(file);
+                match self.editors.buffer().filter(|b| &b.0 == file) {
+                    Some((_, _, _, version)) => {
+                        let (file, snapshot) = (file.clone(), snapshot.clone());
+                        self.compare.job(ctx, move || Ok(Event::Restore(file, version, snapshot_text(&snapshot)?)));
+                        Ok(())
+                    }
+                    None => Err("Open the file to restore it."),
                 }
-                None => Err("Open the file to restore it."),
-            },
+            }
             _ => return false,
         };
         if let Err(error) = result {

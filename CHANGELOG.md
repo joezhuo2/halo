@@ -6,6 +6,12 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **File history slider:** drag through every commit and local save of a file
+  in time order and see what each step changed. Open it with the slider button
+  in the Timeline or with Go Through File History (#130).
+
 ## [0.2.31] - 2026-12-27
 
 ### Changed

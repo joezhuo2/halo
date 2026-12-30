@@ -369,6 +369,13 @@ file extension.
   The file history follows renames. **Git: Show History of Selected Lines**
   narrows it to the commits that changed the selected lines (`git log -L`),
   so you can see who changed a block and when, even after it moved.
+- **File history slider:** the slider button in the Timeline, or **Go Through
+  File History**, opens a read-only view of the file at every commit and local
+  save in time order (the newest 1000 commits, across renames). Drag the
+  slider or press Left and Right to step, Home and End to jump to the ends.
+  Lines that changed since the step before are highlighted, and the text stays
+  in place between steps. Buttons compare the shown version with the current
+  file or restore it in the editor.
 - **Semantic highlighting**, **inlay hints** for inferred types and parameter
   names, and **call** (`Shift+Alt+H`) and **type hierarchy** in the peek list.
 - Server messages go to the **Output** panel, and the status bar shows what

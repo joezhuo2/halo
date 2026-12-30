@@ -110,7 +110,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | File nesting rules | Grouped files | `explorer/nesting.rs` | `nest` |
 | File/folder icons | Icon theme glyphs | `icon_theme.rs` | `paint`, `builtin_icon` in `explorer.rs` |
 | Outline section | Symbols list | `app.rs` | `outline` (called from `Halo::outline_view`) |
-| Timeline section | File history list | `timeline.rs` | `Timeline::ui` |
+| Timeline section | File history list, slider button | `timeline.rs` | `Timeline::ui` |
 
 ## 6. Editor pane (tabs, breadcrumbs, text)
 
@@ -173,6 +173,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Large file stream view | Streaming viewer | `editor/stream_view.rs` | `StreamView::ui` |
 | Process / remote views | Attach list, remote files | `editor/process_view.rs`, `editor/remote_view.rs` | `ProcessView::ui`, `RemoteView::ui` |
 | Multi-file diff | Changes list | `editor/multi_diff.rs` | `MultiDiff::ui` |
+| File history slider | Slider bar over a read-only diff with the step before | `editor/history_view.rs` | `HistoryView::ui`, `HistoryView::header`, `HistoryView::body` |
 | Diff (side-by-side/inline) | Two-pane compare, hunk toolbar | `editor/diff_view.rs` | `Editors::viewer_ui`, `Editors::diff_after`, `paint_left`, `hatch` |
 | 3-way merge | Merge editor | `editor/merge_view.rs`, `editor/merge.rs` | module `merge_view` |
 | PR review threads | Inline comment cards | `editor/review.rs` | module `review` |
