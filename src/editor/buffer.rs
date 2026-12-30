@@ -1,6 +1,8 @@
+use super::search_edits::Found;
 use ropey::{Rope, RopeSlice};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 type OldLines = Vec<(usize, String)>;
@@ -202,6 +204,7 @@ pub struct Document {
     pub large: bool,
     pub editorconfig: crate::editorconfig::Props,
     pub virtual_space: bool,
+    results: Vec<(usize, Arc<Vec<Found>>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,7 +261,7 @@ impl Encoding {
         }
     }
 
-    fn encode(self, text: &str) -> Vec<u8> {
+    pub(super) fn encode(self, text: &str) -> Vec<u8> {
         match self {
             Self::Utf8 => text.as_bytes().to_vec(),
             Self::Utf8Bom => [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
@@ -527,6 +530,7 @@ impl Document {
             large: false,
             editorconfig: Default::default(),
             virtual_space: false,
+            results: vec![],
         }
     }
 
@@ -908,6 +912,27 @@ impl Document {
         self.cur = self.nodes.len() - 1;
     }
 
+    pub(super) fn set_results(&mut self, found: Arc<Vec<Found>>) {
+        self.results.push((self.cur, found));
+    }
+
+    pub(super) fn has_results(&self) -> bool {
+        !self.results.is_empty()
+    }
+
+    pub(super) fn results(&self) -> Option<&Arc<Vec<Found>>> {
+        let mut at = self.cur;
+        loop {
+            if let Some((_, found)) = self.results.iter().rev().find(|r| r.0 == at) {
+                return Some(found);
+            }
+            if at == 0 {
+                return None;
+            }
+            at = self.nodes[at].parent;
+        }
+    }
+
     pub fn undo_mark(&self) -> (usize, usize) {
         (self.cur, self.nodes.len())
     }
@@ -1107,7 +1132,7 @@ impl Document {
                 let (start, end) = (s.start(), s.end());
                 let line = self.line_of(start);
                 let column = start - self.line_start(line);
-                let indent: String = self.rope.line(line).chars().take(column * keep as usize).take_while(|c| *c == ' ' || *c == '\t').collect();
+                let indent: String = self.rope.line(line).chars().take(column * keep as usize).skip(super::search_edits::lead(self, line)).take_while(|c| *c == ' ' || *c == '\t').collect();
                 let prev = (start > 0).then(|| self.rope.char(start - 1));
                 let next = (end < self.len()).then(|| self.rope.char(end));
                 let opens = smart && matches!(prev, Some('{' | '(' | '[' | ':'));
@@ -1276,7 +1301,7 @@ impl Document {
         let edits: EditList = lines
             .into_iter()
             .map(|line| {
-                let indent: String = self.rope.line(line).chars().take(self.indent_of(line)).collect();
+                let indent: String = self.rope.line(line).chars().skip(super::search_edits::lead(self, line)).take_while(|c| *c == ' ' || *c == '\t').collect();
                 match above {
                     true => (self.line_start(line), self.line_start(line), format!("{indent}\n")),
                     false => (self.line_end(line), self.line_end(line), format!("\n{indent}")),

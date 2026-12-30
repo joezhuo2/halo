@@ -58,6 +58,7 @@ pub struct Halo {
     about: bool,
     confirm_exit: bool,
     pub(crate) profiles: crate::profiles::Dialog,
+    vscode: crate::vscode_import::Dialog,
     sync: crate::sync::Sync,
     edit_sessions: crate::edit_session::EditSessions,
     pub(crate) trust: crate::trust::Prompt,
@@ -138,6 +139,7 @@ impl Halo {
         let restore = app.settings.restore_session && !args.new_window;
         let startup = std::env::var("HALO_COMMANDS").unwrap_or_default();
         let mut cmds: Vec<Command> = command::all().into_iter().filter(|c| startup.split(',').any(|id| id == c.id())).collect();
+        crate::vscode_import::offer(ctx);
         if crate::update::upgraded() && app.settings.show_release_notes {
             cmds.push(Command::ShowReleaseNotes);
         }
@@ -248,6 +250,7 @@ impl Halo {
             about: false,
             confirm_exit: false,
             profiles: Default::default(),
+            vscode: Default::default(),
             sync: Default::default(),
             edit_sessions: Default::default(),
             trust: Default::default(),
@@ -787,6 +790,7 @@ impl Halo {
             }
             SwitchProfile => self.search.pick("Select a profile", crate::profiles::picks(&crate::settings::dir())),
             NewProfile => self.profiles.name(),
+            ImportVsCode => self.vscode.open(ctx),
             CreateProfile(name, copy) => match crate::profiles::create(&crate::settings::dir(), &name, copy) {
                 Ok(()) => {
                     self.profile_changed(ctx);
@@ -1373,6 +1377,10 @@ impl Halo {
     fn dialogs(&mut self, ctx: &egui::Context) {
         if let Some(cmd) = self.profiles.ui(ctx, &self.theme) {
             self.cmds.push(cmd);
+        }
+        if let Some(report) = self.vscode.ui(ctx, &self.theme) {
+            self.profile_changed(ctx);
+            self.editors.open_markdown_text("VS Code Import", &report);
         }
         self.session.workspace.roots().iter().for_each(|root| self.trust.check(Some(root)));
         if let Some(cmd) = self.trust.ui(ctx, &self.theme) {

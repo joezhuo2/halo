@@ -90,6 +90,17 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   toggle match case, whole word, regex and context lines. Double-click,
   `F12` or `Ctrl+Click` opens a result. It saves and opens as VS Code
   `.code-search` files.
+- **Edit search results:** after a search, edit the text behind the line
+  numbers of a search editor and save (`Ctrl+S`): the edits of every file are
+  saved at once. Lines without a number are new lines, and a result line you
+  delete is deleted in its file; deleting a whole block with its file name
+  only takes that file out of the results. `...` marks lines that are not
+  shown. Each file keeps its encoding, line endings and final newline and gets
+  a local history entry. A file that changed since the search is skipped with
+  a message and its edits stay in the tab. In a file that is open with other
+  unsaved changes the edits wait in its tab. Auto save never saves search
+  results. Results kept from before a restart have to be searched again
+  before edits reach the files.
 - **Line operations:** move (`Alt+Up`, `Alt+Down`), copy (`Shift+Alt+Up`,
   `Shift+Alt+Down`), delete (`Ctrl+Shift+K`), join, and insert a line above
   (`Ctrl+Shift+Enter`) or below (`Ctrl+Enter`). Comments toggle with `Ctrl+/`

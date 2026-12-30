@@ -19,6 +19,14 @@ All notable changes to Halo are documented here. The format follows
   panel; a merge that conflicts leaves your checkout as it was (#126).
 - Inline and next edit suggestions can come from a local model server such as
   llama.cpp or Ollama instead of the CLIs (#127).
+- Edits in a search editor go back to the files: change, add or remove result
+  lines from any number of files and press `Ctrl+S` to save them all. A file
+  that changed since the search is skipped with a message, and its edits stay
+  in the tab. (#121)
+- Import settings, keyboard shortcuts and snippets from VS Code (also Insiders,
+  VSCodium and Cursor) with Preferences: Import from VS Code... Halo offers it
+  on the first start of a new install, asks before it replaces anything you
+  already set, and shows what was imported and what was skipped. (#122)
 
 ## [0.2.31] - 2026-12-27
 

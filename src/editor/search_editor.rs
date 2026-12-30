@@ -1,16 +1,17 @@
 use super::Editors;
 use super::buffer::{After, Document, Kind, Pattern, Sel};
+use super::search_edits::{self, Found, GAP};
 use crate::command::Command;
 use crate::find::{self, MAX_HITS, Query};
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui;
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Rect, Ui, pos2, vec2};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{TryRecvError, channel};
 
-const MAX_LINE: usize = 1000;
+pub(super) const MAX_LINE: usize = 1000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Header {
@@ -80,7 +81,7 @@ pub(super) fn is(buf: &Document) -> bool {
         }
 }
 
-fn header_lines(buf: &Document) -> usize {
+pub(super) fn header_lines(buf: &Document) -> usize {
     (0..buf.lines()).take_while(|line| buf.rope.line(*line).chars().next() == Some('#')).count()
 }
 
@@ -89,7 +90,7 @@ fn header_of(buf: &Document) -> (Header, usize) {
     (Header::parse((0..top).map(|line| buf.line_text(line))), top)
 }
 
-fn numbered(text: &str) -> Option<(usize, bool, usize)> {
+pub(super) fn numbered(text: &str) -> Option<(usize, bool, usize)> {
     let rest = text.strip_prefix("  ")?;
     let digits = rest.trim_start_matches(' ');
     let count = digits.bytes().take_while(u8::is_ascii_digit).count();
@@ -98,53 +99,34 @@ fn numbered(text: &str) -> Option<(usize, bool, usize)> {
     (matched || digits[count..].starts_with(' ')).then(|| (number, matched, digits[count..].char_indices().nth(2).map_or(text.len(), |(i, _)| text.len() - digits.len() + count + i)))
 }
 
-fn plural(count: usize, noun: &str) -> String {
+pub(super) fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
-pub(crate) fn file_block(path: &str, text: &str, lines: &[usize], context: usize) -> String {
-    let source: Vec<&str> = text.lines().collect();
-    let mut shown = BTreeMap::new();
-    for &line in lines {
-        for at in line.saturating_sub(context).max(1)..=(line + context).min(source.len()) {
-            *shown.entry(at).or_insert(false) |= at == line;
-        }
-    }
-    let width = shown.keys().next_back().map_or(1, |last| last.to_string().len());
-    let (mut out, mut last) = (format!("\n{path}:\n"), None);
-    for (at, matched) in shown {
-        if last.is_some_and(|last| at != last + 1) {
-            out.push('\n');
-        }
-        let line: String = source[at - 1].chars().take(MAX_LINE).collect();
-        out += &format!("  {at:>width$}{} {line}\n", if matched { ':' } else { ' ' });
-        last = Some(at);
-    }
-    out
-}
-
-pub(crate) fn results(roots: &[(PathBuf, String)], header: &Header) -> String {
+pub(crate) fn results(roots: &[(PathBuf, String)], header: &Header) -> (String, Vec<Found>) {
     let q = &header.query;
     if q.text.is_empty() {
-        return "\n".to_owned();
+        return ("\n".to_owned(), vec![]);
     }
     if let Err(error) = Pattern::new(&q.text, q.case, q.word, q.regex && !q.structural) {
-        return format!("\n{error}\n");
+        return (format!("\n{error}\n"), vec![]);
     }
-    let (mut body, mut hits, mut files) = (String::new(), 0, 0);
-    let errors = find::each_file(roots, q, |path, text, found| {
-        (hits, files) = (hits + found.len(), files + 1);
-        body += &file_block(&path, text, &found.iter().map(|hit| hit.line).collect::<Vec<_>>(), header.context);
+    let (mut body, mut hits, mut files) = (String::new(), 0, vec![]);
+    let errors = find::each_file(roots, q, |path, name, text, found| {
+        hits += found.len();
+        let file = Found::new(path, name, text, &found.iter().map(|hit| hit.line).collect::<Vec<_>>(), header.context);
+        body += &file.block();
+        files.push(file);
     });
     if hits == 0 && !errors.is_empty() {
-        return format!("\n{}\n", errors.join("\n"));
+        return (format!("\n{}\n", errors.join("\n")), vec![]);
     }
     let summary = match hits {
         0 => "No Results".to_owned(),
-        _ => format!("{} - {}", plural(hits, "result"), plural(files, "file")),
+        _ => format!("{} - {}", plural(hits, "result"), plural(files.len(), "file")),
     };
     let limit = if hits >= MAX_HITS { "\nThe result set only contains a subset of all matches. Be more specific in your search to narrow down the results." } else { "" };
-    format!("\n{summary}{limit}\n{body}")
+    (format!("\n{summary}{limit}\n{body}"), files)
 }
 
 pub(super) fn target(buf: &Document, line: usize) -> Option<(String, usize, usize)> {
@@ -228,6 +210,9 @@ impl Marks {
         if let Some((_, _, prefix)) = numbered(text) {
             return Some((0, prefix, theme.text_dim));
         }
+        if text == GAP {
+            return Some((0, text.len(), theme.text_dim));
+        }
         (!text.starts_with(' ') && text.ends_with(':')).then_some((0, text.len(), theme.accent))
     }
 
@@ -277,21 +262,26 @@ impl Editors {
     pub(super) fn poll_searches(&mut self) {
         let mut done = vec![];
         self.searches.retain(|(id, rx)| match rx.try_recv() {
-            Ok(text) => {
-                done.push((*id, text));
+            Ok(found) => {
+                done.push((*id, found));
                 false
             }
             Err(error) => error == TryRecvError::Empty,
         });
-        for (id, text) in done {
+        for (id, (text, found)) in done {
             let Some(doc) = self.docs.get_mut(&id).filter(|doc| doc.content.is_text()) else { continue };
             let buf = &mut doc.buf;
+            if search_edits::pending(buf) {
+                ui::notify_warning("The new search results are not shown, because the old ones were edited in the meantime. Save or undo the edits and search again.");
+                continue;
+            }
             let from = buf.line_start(header_lines(buf));
             let lead = if from == buf.len() && from > 0 && buf.rope.char(from - 1) != '\n' { "\n" } else { "" };
             let clean = buf.path.is_none() && !buf.is_dirty();
             let mut none = vec![Sel::caret(0)];
             let sels = self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id).map_or(&mut none, |tab| &mut tab.sels);
             buf.apply(sels, vec![(from, buf.len(), format!("{lead}{text}"))], Kind::Other, After::Map);
+            buf.set_results(Arc::new(found));
             if clean {
                 buf.mark_clean();
             }
@@ -315,6 +305,10 @@ impl Editors {
                 self.open(&path);
                 self.exec(&GoTo(line, col), settings, ctx);
             }
+            return true;
+        }
+        if self.result_saves.iter().any(|saving| saving.doc == tab.doc) || search_edits::pending(&doc.buf) {
+            ui::notify_warning("Save or undo the edits in the results before you search again.");
             return true;
         }
         match cmd {
@@ -379,11 +373,12 @@ mod tests {
 
     #[test]
     fn writes_results_with_context_lines_and_maps_lines_back() {
+        let file_block = |name: &str, text: &str, lines: &[usize], context| Found::new(std::path::Path::new(name), name.into(), text, lines, context).block();
         let text = (1..=12).map(|n| format!("line {n}{}", if n == 3 || n == 10 || n == 11 { " foo" } else { "" })).collect::<Vec<_>>().join("\n");
         assert_eq!(file_block("a.rs", &text, &[3], 0), "\na.rs:\n  3: line 3 foo\n");
         assert_eq!(
             file_block("src/a.rs", &text, &[3, 10, 11, 11], 1),
-            "\nsrc/a.rs:\n   2  line 2\n   3: line 3 foo\n   4  line 4\n\n   9  line 9\n  10: line 10 foo\n  11: line 11 foo\n  12  line 12\n"
+            "\nsrc/a.rs:\n   2  line 2\n   3: line 3 foo\n   4  line 4\n  ...\n   9  line 9\n  10: line 10 foo\n  11: line 11 foo\n  12  line 12\n"
         );
         assert_eq!(file_block("b", "x foo", &[1], 2), "\nb:\n  1: x foo\n");
 

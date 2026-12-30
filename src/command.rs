@@ -75,6 +75,7 @@ pub enum Command {
     ManageWorkspaceTrust,
     SetFolderTrust(PathBuf, bool),
     ImportTheme,
+    ImportVsCode,
     BrowseThemes,
     SelectTheme,
     ImportThemeFile(PathBuf),
@@ -692,7 +693,7 @@ pub const SEND_TO_SHELL: &str = "!terminalFocus || !config.terminal.integrated.s
 const NOT_TEXT: &str = "!editorTextFocus";
 const TEXT: &str = "editorTextFocus";
 
-fn defaults() -> Vec<Binding> {
+pub(crate) fn defaults() -> Vec<Binding> {
     use Command::*;
     const C: Modifiers = Modifiers::COMMAND;
     const NONE: Modifiers = Modifiers::NONE;
@@ -987,7 +988,7 @@ pub fn all() -> Vec<Command> {
         AddFolderToWorkspace, RemoveFolderFromWorkspace, SaveWorkspaceAs, OpenWorkspaceFromFile, CloseWorkspace, OpenSettings, OpenSettingsJson,
         OpenKeybindings, CustomizeMenus, ConfigureWatchers, OpenSnippets, OpenUserDictionary, SwitchProfile, NewProfile, DeleteProfile, SyncUpload, SyncDownload, StoreEditSession, ResumeEditSession, ManageWorkspaceTrust, CompareFile, CompareClipboard, CompareSaved, SelectForCompare, CompareWithSelected, CompareFolders, CompareFoldersAgain,
         NewScratch, OpenScratch,
-        SelectTheme, ImportTheme, BrowseThemes, SelectIconTheme, ImportIconTheme, BrowseIconThemes, CutFiles, CopyFiles, PasteFiles, CloseAllEditors, CopyActivePath, CopyActiveRelativePath, RevealActiveFile, Exit,
+        SelectTheme, ImportTheme, ImportVsCode, BrowseThemes, SelectIconTheme, ImportIconTheme, BrowseIconThemes, CutFiles, CopyFiles, PasteFiles, CloseAllEditors, CopyActivePath, CopyActiveRelativePath, RevealActiveFile, Exit,
         Undo, Redo, UndoTree, Cut, Copy, Paste, Find, Replace, ToggleComment, RewrapComment, ToggleBlockComment, EmmetExpand, MoveLineUp, MoveLineDown,
         CopyLineUp, CopyLineDown, DeleteLine, JoinLines, InsertLineAbove, InsertLineBelow, Fold, Unfold, FoldAll, UnfoldAll,
         FoldRecursively, UnfoldRecursively, FoldAllBlockComments, FoldLevel(1), FoldLevel(2), FoldLevel(3), FoldLevel(4), FoldLevel(5),
@@ -1051,7 +1052,7 @@ pub fn all() -> Vec<Command> {
     commands
 }
 
-fn parse_key(text: &str) -> Option<KeyboardShortcut> {
+pub(crate) fn parse_key(text: &str) -> Option<KeyboardShortcut> {
     let mut modifiers = Modifiers::NONE;
     let mut key = None;
     for part in text.split('+') {
@@ -1148,14 +1149,18 @@ pub fn entries() -> Result<Vec<Entry>, String> {
     }
 }
 
+pub(crate) fn store_entries(path: &std::path::Path, entries: &[Entry]) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(entries)?;
+    let old = std::fs::read_to_string(path).unwrap_or_default();
+    if !old.trim().is_empty() && serde_json::from_str::<Value>(&old).is_err() {
+        std::fs::copy(path, path.with_extension("json.bak"))?;
+    }
+    crate::settings::store(path, &text)
+}
+
 pub fn write_entries(entries: &[Entry]) {
-    if let Ok(text) = serde_json::to_string_pretty(entries) {
-        let old = std::fs::read_to_string(path()).unwrap_or_default();
-        let commented = !old.trim().is_empty() && serde_json::from_str::<Value>(&old).is_err();
-        let kept = if commented { std::fs::copy(path(), path().with_extension("json.bak")).map(drop) } else { Ok(()) };
-        if let Err(error) = kept.and_then(|_| crate::settings::store(&path(), &text)) {
-            crate::ui::notify(format!("keybindings.json could not be written: {error}"));
-        }
+    if let Err(error) = store_entries(&path(), entries) {
+        crate::ui::notify(format!("keybindings.json could not be written: {error}"));
     }
     reload();
 }
@@ -1277,7 +1282,7 @@ impl Command {
         match self {
             NewFile | OpenFile | OpenFolder | OpenFolderIn(_) | OpenRecent | OpenPath(_) | Save | SaveAs | SaveAll | CloseEditor
             | CloseFolder | AddFolderToWorkspace | RemoveFolderFromWorkspace | RemoveWorkspaceFolder(_) | AddWorkspaceFolder(_) | MoveWorkspaceFolder(..)
-            | SaveWorkspaceAs | OpenWorkspaceFromFile | OpenWorkspace(_) | CloseWorkspace | OpenSettings | OpenSettingsJson | OpenKeybindings | CustomizeMenus | ConfigureWatchers | OpenSnippets | OpenUserDictionary | PathChanged(..) | Exit | ImportTheme
+            | SaveWorkspaceAs | OpenWorkspaceFromFile | OpenWorkspace(_) | CloseWorkspace | OpenSettings | OpenSettingsJson | OpenKeybindings | CustomizeMenus | ConfigureWatchers | OpenSnippets | OpenUserDictionary | PathChanged(..) | Exit | ImportTheme | ImportVsCode
             | SwitchProfile | SwitchProfileTo(_) | NewProfile | CreateProfile(..) | DeleteProfile | DeleteProfileNamed(_) | RemoveProfile(_)
             | SyncUpload | SyncDownload | StoreEditSession | ResumeEditSession | ManageWorkspaceTrust | SetFolderTrust(..)
             | BrowseThemes | SelectTheme | ImportThemeFile(_) | SetTheme(_) | ImportIconTheme | BrowseIconThemes | SelectIconTheme
@@ -1405,6 +1410,7 @@ impl Command {
             CustomizeMenus => "Customize Menus and Toolbars",
             ConfigureWatchers => "Tasks: Configure File Watchers",
             ImportTheme => "Preferences: Import VS Code Theme...",
+            ImportVsCode => "Preferences: Import from VS Code...",
             BrowseThemes => "Preferences: Browse Installed VS Code Themes...",
             SelectTheme => "Preferences: Color Theme",
             ImportThemeFile(_) => "Preferences: Import VS Code Theme",

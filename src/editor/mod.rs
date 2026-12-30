@@ -46,6 +46,7 @@ pub use open_tabs::OpenTab;
 mod review;
 mod rewrap;
 mod search_editor;
+mod search_edits;
 mod share;
 pub use share::Peer;
 mod stream_view;
@@ -393,7 +394,8 @@ pub struct Editors {
     pub terminals: HashMap<u64, crate::terminal::Terminal>,
     renaming: Option<(u64, String, bool)>,
     grid: grid::Grid,
-    searches: Vec<(u64, std::sync::mpsc::Receiver<String>)>,
+    searches: Vec<(u64, search_edits::Results)>,
+    result_saves: Vec<search_edits::Saving>,
     links: md_links::Links,
     disk_watch: disk_watch::DiskWatch,
     ai: ai_inline::Ai,
@@ -815,6 +817,7 @@ impl Editors {
             renaming: None,
             grid: Default::default(),
             searches: vec![],
+            result_saves: vec![],
             links: Default::default(),
             disk_watch: Default::default(),
             ai: Default::default(),
@@ -1234,6 +1237,9 @@ impl Editors {
                 }
             };
         }
+        if !ask && let Some(saved) = self.save_results_now(id) {
+            return saved;
+        }
         let Some(doc) = self.docs.get_mut(&id).filter(|d| d.content.is_text()) else { return false };
         if doc.buf.path.is_none() || ask {
             let mut dialog = rfd::FileDialog::new().set_file_name(search_editor::file_name(&doc.buf).unwrap_or_else(|| doc.buf.title.clone()));
@@ -1265,7 +1271,9 @@ impl Editors {
         if tidy.markdown_toc_update_on_save && doc.hl.language == "Markdown" && !doc.buf.read_only {
             markdown_edit::update_toc(&mut doc.buf, sels, &tidy.markdown_toc_levels);
         }
-        doc.buf.tidy(sels, trim, newline, final_newlines);
+        if !doc.buf.has_results() {
+            doc.buf.tidy(sels, trim, newline, final_newlines);
+        }
         if let Some((_, mark)) = self.intel.squash.filter(|s| s.0 == id) {
             doc.buf.squash(mark);
         }
@@ -1304,7 +1312,7 @@ impl Editors {
     }
 
     pub fn auto_save(&mut self, settings: &Settings, ctx: &egui::Context) {
-        let held = |doc: &Doc| doc.buf.path.as_ref().is_some_and(|p| self.held.contains(p));
+        let held = |doc: &Doc| doc.buf.has_results() || doc.buf.path.as_ref().is_some_and(|p| self.held.contains(p));
         let ids: Vec<u64> = self.dirty_saved().into_iter().filter(|id| !self.docs.get(id).is_some_and(held)).collect();
         for id in ids {
             if !self.save_participants(id, false, settings, ctx) {
@@ -1434,7 +1442,7 @@ impl Editors {
             Save | SaveAs if self.share_guest(doc_id) => self.share_save(doc_id, *cmd == SaveAs),
             Save => {
                 self.groups[g].tabs[t].preview = false;
-                if !self.save_participants(doc_id, true, settings, ctx) {
+                if !self.save_results(doc_id, ctx) && !self.save_participants(doc_id, true, settings, ctx) {
                     self.save_doc(doc_id, false);
                 }
             }
@@ -1948,7 +1956,7 @@ impl Editors {
     }
 
     pub fn auto_save_waits(&self) -> bool {
-        self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)))
+        self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && !d.buf.has_results() && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)))
     }
 
     pub fn not_backed_up(&self, kept: usize) -> (u64, usize) {
@@ -2191,6 +2199,9 @@ impl Editors {
         self.poll_merges();
         self.poll_notebooks(settings, ui.ctx());
         self.poll_searches();
+        if self.poll_result_saves() {
+            cmds.push(Command::RefreshExplorer);
+        }
         self.guess_language();
         self.process(settings, ui.ctx());
         self.ai_poll(settings, ui.ctx());

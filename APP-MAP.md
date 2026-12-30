@@ -176,7 +176,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Diff (side-by-side/inline) | Two-pane compare, hunk toolbar | `editor/diff_view.rs` | `Editors::viewer_ui`, `Editors::diff_after`, `paint_left`, `hatch` |
 | 3-way merge | Merge editor | `editor/merge_view.rs`, `editor/merge.rs` | module `merge_view` |
 | PR review threads | Inline comment cards | `editor/review.rs` | module `review` |
-| Search editor | Results as a document | `editor/search_editor.rs` | module `search_editor` |
+| Search editor | Results as a document; saving puts edits back into the files | `editor/search_editor.rs`, `editor/search_edits.rs` | modules `search_editor`, `search_edits` |
 
 ## 7. Find / replace
 
@@ -347,6 +347,7 @@ floating: [continue][step][...] toolbar, top-centre
 | Restart / update dialog | Update ready | `update.rs` | `Halo::restart_dialog` |
 | Workspace trust prompt | Trust folder; until then Source Control says why it is empty and offers Manage Workspace Trust (`scm.rs`, `Scm::ui`) | `trust.rs` | `Prompt::ui` |
 | Profiles dialog | Profile picker/editor | `profiles.rs` | `Dialog::ui` |
+| Import from VS Code dialog | What to import, what to replace; the report opens in a tab | `vscode_import.rs` | `Dialog::ui`, `choices` |
 | Run-with-args form | Parameter form | `run_form.rs` | `Form::ui` |
 | Accessibility help | Keyboard help overlay | `a11y.rs` | `help_ui` |
 | Screencast keys overlay | Pressed keys | `screencast.rs` | `Screencast::frame` |
