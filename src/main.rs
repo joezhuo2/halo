@@ -5,6 +5,7 @@ mod accounts;
 mod agent_changes;
 mod ai;
 mod ai_blocks;
+mod ai_watch;
 mod app;
 mod blame;
 mod cli;
@@ -86,6 +87,7 @@ mod when;
 mod windows;
 mod workbench;
 mod workspace;
+mod worktrees;
 mod wsl;
 
 use eframe::egui;

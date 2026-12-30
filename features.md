@@ -515,6 +515,31 @@ Each of these can be switched off under **Settings > Text Editor**.
   **Gemini** or **OpenCode** and starts it. Run as many as you like side by
   side (Claude, Claude 2, ...); the x on a tab, or a middle click, closes it
   and stops its session.
+- **Notifications:** when a session you are not looking at stops working,
+  Halo shows whether it finished or needs your answer, with a **Show** button,
+  and puts a dot on its tab until you open it. The taskbar button flashes if
+  Halo is in the background. Halo reads this from the session's output, so a
+  reply that takes under two seconds gives no notice.
+- **Sessions in a worktree:** the **+** menu also starts a CLI **in New
+  Worktree**: a separate copy of the last commit on its own branch, such as
+  `halo/claude-1`. It needs a Git folder with a commit; uncommitted changes and
+  ignored files are not copied. The bar under the tabs has two buttons:
+  - **Merge into Your Checkout** commits what the session left uncommitted
+    and merges its branch into your current branch. If that would conflict, or
+    touch files you have not committed or that Git ignores, nothing in your
+    checkout changes and Halo says why.
+  - **Remove Worktree** always asks first and says what is not merged.
+    Unmerged commits stay on the branch.
+
+  Halo refuses both while the worktree holds another Git repository that would
+  be lost, such as one the session cloned there.
+  Submodules can be merged, but the worktree is not
+  removed while one has changes or commits that were not pushed.
+
+  Closing the tab keeps the worktree; the **+** menu opens it again, also after
+  a restart. Worktrees live outside the repository, in `halo/worktrees` in your
+  local application data folder (`~/.local/share` on Linux and in WSL). The palette has **AI: New Session in Worktree**, **AI: Merge Session
+  Worktree** and **AI: Remove Session Worktree**.
 - If a CLI is missing, the tab offers **Install <name> CLI**, which runs the
   official installer (Claude's install script, or `npm install -g` for the
   others) in the panel's terminal.
@@ -542,12 +567,22 @@ Each of these can be switched off under **Settings > Text Editor**.
   `Tab` again applies it. **Next Edit Suggestions** in Settings asks after
   each edit. Both settings are off by default because every request uses the
   CLI's quota.
+- **Local models:** set **Local Model Server** in Settings (for example
+  `http://localhost:11434` for Ollama or `http://localhost:8080` for
+  llama.cpp) and **Local Model** to get both kinds of suggestions from that
+  server instead of the CLIs. Any server with an OpenAI-compatible
+  `/v1/chat/completions` works. Inline chat still uses the CLIs.
 - **Agent Changes**: when a session starts in a Git folder, Halo notes every
   file's content (untracked files too, without touching your index or
   stashes). Files the agent then adds, edits or deletes are listed at the top
   of the panel with A/M/D badges and line counts. Click one to open its diff,
   and **Keep** or **Undo** it per file or all at once (Undo asks first and
-  sends created files to the recycle bin). Click the section's header to
+  sends created files to the recycle bin). The arrow beside an edited file
+  lists its single changes, each with its own **Keep** and **Undo**; click one
+  to go to it. Undoing one leaves the rest of the file alone, and Halo refuses
+  if the text has changed or the change includes edits you saved in Halo. In a
+  worktree you opened again, it asks first for changes that were already there.
+  Files with more than 2,000 changed lines have no such list. Click the section's header to
   collapse it and drag its bottom edge to resize it. The palette has **Agent Changes:
   Keep All**, **Undo All**, **Show** and **Reset Baseline**.
 - **Inline chat** (`Ctrl+I`, also in the editor's right-click menu) opens a

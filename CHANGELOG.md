@@ -6,6 +6,20 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Halo tells you when an AI session you are not looking at finishes, ends or
+  needs an answer, and marks that session's tab until you open it. The taskbar
+  button flashes when Halo is in the background (#118).
+- Agent Changes lists the single changes in a file, each with its own Keep and
+  Undo. An undo keeps every other edit in the file, and refuses a change that
+  includes your own edits or no longer matches (#125).
+- An AI session can run in its own Git worktree, so several agents work without
+  overwriting each other. Review, merge or remove the worktree from the AI
+  panel; a merge that conflicts leaves your checkout as it was (#126).
+- Inline and next edit suggestions can come from a local model server such as
+  llama.cpp or Ollama instead of the CLIs (#127).
+
 ## [0.2.31] - 2026-12-27
 
 ### Changed

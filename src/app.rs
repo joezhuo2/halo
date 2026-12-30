@@ -572,6 +572,12 @@ impl Halo {
                     None => self.git.diff(title, args),
                 }
             }
+            OpenDiffIn(top, title, args) => {
+                let inline = !self.settings.diff_side_by_side;
+                if !self.editors.compare(&title, &args, &top, inline, ctx) {
+                    self.editors.open_multi_diff(&title, &args, &top, ctx);
+                }
+            }
             OpenProcessExplorer => self.editors.open_process_explorer(ctx),
             OpenRemoteRepository => self.editors.open_remote_repository(),
             OpenText(title, text, path) => self.editors.open_text(&title, &text, Some(&path)),
@@ -704,7 +710,20 @@ impl Halo {
             AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline => {
                 self.reveal(View::Ai);
                 let folder = self.session.folder.clone();
-                self.ai.review.exec(&cmd, folder.as_deref(), ctx);
+                self.ai.review().exec(&cmd, folder.as_deref(), ctx);
+            }
+            AiNewWorktreeSession => {
+                self.reveal(View::Ai);
+                self.ai.new_worktree(None, self.session.folder.as_deref(), ctx);
+            }
+            AiMergeWorktree | AiRemoveWorktree => {
+                self.reveal(View::Ai);
+                self.ai.worktree_exec(&cmd, ctx);
+            }
+            AiShowSession(id) => {
+                if self.ai.show(id) {
+                    self.reveal(View::Ai);
+                }
             }
             AiConfigureMcp => {
                 self.reveal(View::Ai);
@@ -1154,6 +1173,7 @@ impl Halo {
 
     fn saved_files(&mut self, ctx: &egui::Context) {
         let saved = self.editors.take_saved_files();
+        self.ai.saved(&saved, ctx);
         self.remote_saved(&saved, ctx);
         self.watchers.update(&saved, &self.settings, &self.session.workspace, &mut self.tasks, &mut self.bottom, ctx);
     }
@@ -1535,6 +1555,7 @@ impl Halo {
         }
         self.tasks.poll(&mut self.bottom, &ctx);
         self.saved_files(&ctx);
+        self.ai.watch(&self.settings, self.session.folder.as_deref(), &ctx, &mut self.cmds);
         if self.editors.history.changed() {
             self.timeline.reload();
         }

@@ -2067,6 +2067,10 @@ impl Editors {
         self.docs.values().filter(|d| d.dirty()).count()
     }
 
+    pub fn unsaved_paths(&self) -> Vec<PathBuf> {
+        self.docs.values().filter(|d| d.dirty()).filter_map(|d| d.buf.path.clone()).collect()
+    }
+
     pub fn hex_dirty(&self) -> bool {
         self.docs.values().any(|d| d.dirty() && !d.buf.is_dirty())
     }

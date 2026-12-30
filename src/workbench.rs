@@ -812,7 +812,10 @@ impl Halo {
                 Docker => self.docker_view(ui),
                 Remote => self.remote_view(ui),
                 LiveShare => self.live_share_view(ui),
-                Ai => self.ai.ui(ui, &self.theme, &mut self.settings, cwd.as_deref(), &mut self.session.agent_changes, &mut self.cmds),
+                Ai => {
+                    self.ai.review().unsaved = self.editors.unsaved_paths();
+                    self.ai.ui(ui, &self.theme, &mut self.settings, cwd.as_deref(), &mut self.session.agent_changes, &mut self.cmds);
+                }
                 _ if self.startup.is_some() && view.tab() == Some(PanelTab::Terminal) => {
                     ui.add_space(8.0);
                     ui::skeleton(ui, &self.theme, 3);
