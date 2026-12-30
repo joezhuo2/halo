@@ -5,6 +5,7 @@ mod accounts;
 mod agent_changes;
 mod ai;
 mod ai_blocks;
+mod ai_watch;
 mod app;
 mod blame;
 mod cli;

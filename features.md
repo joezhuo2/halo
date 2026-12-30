@@ -515,6 +515,11 @@ Each of these can be switched off under **Settings > Text Editor**.
   **Gemini** or **OpenCode** and starts it. Run as many as you like side by
   side (Claude, Claude 2, ...); the x on a tab, or a middle click, closes it
   and stops its session.
+- **Notifications:** when a session you are not looking at stops working,
+  Halo shows whether it finished or needs your answer, with a **Show** button,
+  and puts a dot on its tab until you open it. The taskbar button flashes if
+  Halo is in the background. Halo reads this from the session's output, so a
+  reply that takes under two seconds gives no notice.
 - If a CLI is missing, the tab offers **Install <name> CLI**, which runs the
   official installer (Claude's install script, or `npm install -g` for the
   others) in the panel's terminal.

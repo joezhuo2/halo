@@ -8,6 +8,9 @@ All notable changes to Halo are documented here. The format follows
 
 ### Added
 
+- Halo tells you when an AI session you are not looking at finishes, ends or
+  needs an answer, and marks that session's tab until you open it. The taskbar
+  button flashes when Halo is in the background (#118).
 - Agent Changes lists the single changes in a file, each with its own Keep and
   Undo. An undo keeps every other edit in the file, and refuses a change that
   includes your own edits or no longer matches (#125).

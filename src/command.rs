@@ -195,6 +195,7 @@ pub enum Command {
     AiApplyCode(String),
     AiInsertCode(String),
     AiNewFile(String),
+    AiShowSession(u64),
     SplitEditor,
     SplitEditorDown,
     SplitEditorLeft,
@@ -1295,6 +1296,7 @@ impl Command {
             ShowExplorer | ShowSourceControl | ShowRunAndDebug | ShowTesting | ShowDocker | Docker(_) | DockerOn(..) | ToggleSidebar | TogglePanel | ToggleAi | SplitEditor | ToggleMinimap | ToggleHideSecrets | ToggleElasticTabstops | ToggleSpellCheck
             | AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline
             | AiConfigureMcp | AiWriteMcpGemini | AiAddFileToChat | AiAddSelectionToChat | AiAddPathsToChat(_) | AiApplyCodeBlock | AiInsertCodeBlock | AiApplyCode(_) | AiInsertCode(_) | AiNewFile(_)
+            | AiShowSession(_)
             | ToggleWordWrap | ToggleVimMode | ToggleTheme | ZoomIn | ZoomOut | ZoomReset | ShowProblems | RefreshExplorer | ToggleInlineDiff | ToggleUnchangedRegions | ToggleIgnoreTrimWhitespace | FilterExplorer | ToggleFileNesting
             | FocusOpenEditors | MarkdownPreview | MarkdownPreviewSide | OpenInLogViewer | ReopenInHexEditor | ToggleTableView | SplitEditorDown | SplitEditorLeft | SplitEditorUp | LayoutSingle
             | LayoutTwoColumns | LayoutThreeColumns | LayoutTwoRows | LayoutThreeRows | LayoutGrid | LayoutTwoRowsRight | LayoutTwoColumnsBottom
@@ -1534,6 +1536,7 @@ impl Command {
             AiApplyCodeBlock | AiApplyCode(_) => "AI: Apply Code Block in Editor",
             AiInsertCodeBlock | AiInsertCode(_) => "AI: Insert Code Block at Cursor",
             AiNewFile(_) => "New File",
+            AiShowSession(_) => "AI: Show Session",
             SplitEditor => "Split Editor Right",
             SplitEditorDown => "Split Editor Down",
             SplitEditorLeft => "Split Editor Left",

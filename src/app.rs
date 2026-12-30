@@ -706,6 +706,11 @@ impl Halo {
                 let folder = self.session.folder.clone();
                 self.ai.review().exec(&cmd, folder.as_deref(), ctx);
             }
+            AiShowSession(id) => {
+                if self.ai.show(id) {
+                    self.reveal(View::Ai);
+                }
+            }
             AiConfigureMcp => {
                 self.reveal(View::Ai);
                 self.ai.mcp.show(self.session.folder.as_deref(), &self.settings.ai_mcp_servers);
@@ -1536,6 +1541,7 @@ impl Halo {
         }
         self.tasks.poll(&mut self.bottom, &ctx);
         self.saved_files(&ctx);
+        self.ai.watch(&ctx);
         if self.editors.history.changed() {
             self.timeline.reload();
         }

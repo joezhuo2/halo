@@ -454,7 +454,7 @@ pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: &str, size: f32, active: bo
 }
 
 pub fn tabs(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize) -> Option<usize> {
-    tab_row(ui, theme, id, labels, active, false).0
+    tab_row(ui, theme, id, labels, active, false, &[]).0
 }
 
 pub fn tabs_within(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize, room: f32) -> Option<usize> {
@@ -496,7 +496,7 @@ fn tabs_that_fit(widths: &[f32], active: usize, room: f32, more: f32) -> Vec<usi
     vec![]
 }
 
-pub fn tab_row(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize, closable: bool) -> (Option<usize>, Option<usize>) {
+pub fn tab_row(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize, closable: bool, badges: &[Option<Color32>]) -> (Option<usize>, Option<usize>) {
     let (mut underline, mut dragged, mut closed) = (None, None, None);
     let extra = if closable { 16.0 } else { 0.0 };
     for (index, label) in labels.iter().enumerate() {
@@ -520,6 +520,8 @@ pub fn tab_row(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut
         if closable && (resp.hovered() || *active == index) {
             let color = if on_x(resp.hover_pos()) { theme.text } else { theme.text_dim };
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icons::X, FontId::proportional(SMALL), color);
+        } else if let Some(color) = badges.get(index).copied().flatten() {
+            ui.painter().circle_filled(x.center(), 4.0, color);
         }
         if *active == index {
             underline = Some(r);

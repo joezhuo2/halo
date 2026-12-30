@@ -1,11 +1,13 @@
+use crate::ai_watch::{Badge, Watch};
 use crate::command::Command;
 use crate::settings::Settings;
 use crate::terminal::Terminal;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use eframe::egui::{self, Align, Align2, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const BLOCK_ACTIONS: [(&str, &str); 4] = [(icons::CHECK, "Apply in Editor"), (icons::TEXT_INDENT, "Insert at Cursor"), (icons::COPY, "Copy"), (icons::FILE_PLUS, "New File")];
 
@@ -131,6 +133,8 @@ struct Tab {
     session: Option<Terminal>,
     error: Option<String>,
     booting: bool,
+    watch: Watch,
+    badge: Option<Badge>,
 }
 
 impl Tab {
@@ -139,6 +143,14 @@ impl Tab {
             1 => CLIS[self.cli].0.to_owned(),
             n => format!("{} {n}", CLIS[self.cli].0),
         }
+    }
+}
+
+fn badge_color(theme: &Theme, badge: Badge) -> Color32 {
+    match badge {
+        Badge::Done => theme.added,
+        Badge::Answer => theme.warning,
+        Badge::Ended => theme.text_dim,
     }
 }
 
@@ -151,6 +163,7 @@ pub struct AiPanel {
     login_path: bool,
     focused: bool,
     review: crate::agent_changes::Review,
+    looking: bool,
     pub mcp: crate::mcp::Manager,
     pending: Option<(String, f64)>,
     menu: Option<String>,
@@ -172,7 +185,7 @@ impl AiPanel {
 
     fn open(&mut self, cli: usize) {
         let n = (1..).find(|n| !self.tabs.iter().any(|t| t.cli == cli && t.n == *n)).unwrap_or(1);
-        self.tabs.push(Tab { cli, n, id: self.next, session: None, error: None, booting: false });
+        self.tabs.push(Tab { cli, n, id: self.next, session: None, error: None, booting: false, watch: Watch::default(), badge: None });
         self.next += 1;
         self.tab = self.tabs.len() - 1;
     }
@@ -206,6 +219,40 @@ impl AiPanel {
 
     pub fn saved(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
         self.review.saved(paths, ctx);
+    }
+
+    pub fn show(&mut self, id: u64) -> bool {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            ui::notify_info("This AI session is closed.");
+            return false;
+        };
+        self.tab = index;
+        if let Some(session) = &mut self.tabs[index].session {
+            session.focus();
+        }
+        true
+    }
+
+    pub fn watch(&mut self, ctx: &egui::Context) {
+        let looking = std::mem::take(&mut self.looking).then_some(self.tab);
+        let now = Instant::now();
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if looking == Some(i) {
+                tab.badge = None;
+            }
+            let Some(session) = &tab.session else { continue };
+            let badge = tab.watch.step(now, session.signs(), || session.text());
+            if tab.watch.working() {
+                ctx.request_repaint_after(crate::ai_watch::QUIET);
+            }
+            let Some(badge) = badge.filter(|_| looking != Some(i)) else { continue };
+            tab.badge = Some(badge);
+            let action = ("Show".to_owned(), Command::AiShowSession(tab.id));
+            ui::notify_with(crate::notifications::Severity::Info, format!("{} {}.", tab.label(), badge.text()), vec![action]);
+            if !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+                ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
+        }
     }
 
     pub fn attach(&mut self, refs: &[Ref], settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
@@ -375,12 +422,14 @@ impl AiPanel {
         ui.allocate_rect(full, Sense::hover());
 
         self.ensure();
+        self.looking = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let before = self.tab;
         let (mut start, mut setup, mut closed, mut added) = (false, false, None, None);
         ui.scope_builder(UiBuilder::new().max_rect(header.shrink2(vec2(10.0, 0.0))), |ui| {
             ui.horizontal_centered(|ui| {
                 let labels: Vec<String> = self.tabs.iter().map(Tab::label).collect();
-                closed = ui::tab_row(ui, theme, Id::new("ai_tab"), &labels.iter().map(String::as_str).collect::<Vec<_>>(), &mut self.tab, true).1;
+                let badges: Vec<Option<Color32>> = self.tabs.iter().map(|t| t.badge.map(|b| badge_color(theme, b))).collect();
+                closed = ui::tab_row(ui, theme, Id::new("ai_tab"), &labels.iter().map(String::as_str).collect::<Vec<_>>(), &mut self.tab, true, &badges).1;
                 let plus = ui::icon_button(ui, theme, icons::PLUS, 24.0, false, "New AI Session");
                 egui::Popup::menu(&plus).show(|ui| {
                     ui::menu_pad(ui);
