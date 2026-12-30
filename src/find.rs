@@ -1,5 +1,5 @@
 use crate::command::Command;
-use crate::editor::{Editors, Grammar, Pattern, Structural};
+use crate::editor::{Editors, Encoding, Grammar, Pattern, Structural};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::text::{LayoutJob, TextFormat};
@@ -7,7 +7,7 @@ use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Key, Layout, Rect, 
 use fancy_regex::Regex;
 use crate::workspace::resolve;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -133,11 +133,19 @@ fn scan(text: &str, found: Vec<(usize, usize)>, limit: usize, kind: Option<crate
 // shortcut: files are read from disk, so unsaved edits are not searched, upgrade to reading open buffers if that matters
 fn search(roots: &[(PathBuf, String)], query: &Query) -> (Vec<FileHits>, Vec<String>) {
     let mut out = vec![];
-    let errors = each_file(roots, query, |path, _, hits| out.push(FileHits { path, hits, open: true }));
+    let errors = each_file(roots, query, |_, path, _, hits| out.push(FileHits { path, hits, open: true }));
     (out, errors)
 }
 
-pub(crate) fn each_file(roots: &[(PathBuf, String)], query: &Query, mut found: impl FnMut(String, &str, Vec<Hit>)) -> Vec<String> {
+pub(crate) fn decode(path: &Path, bytes: &[u8]) -> (String, Encoding, bool) {
+    let detected = Encoding::detect(bytes);
+    let latin = detected == Encoding::Utf8 && !bytes.is_ascii() && crate::editorconfig::lookup(path).charset == Some(Encoding::Latin1);
+    let encoding = if latin { Encoding::Latin1 } else { detected };
+    let (text, lossy) = encoding.decode(bytes);
+    (text, encoding, lossy)
+}
+
+pub(crate) fn each_file(roots: &[(PathBuf, String)], query: &Query, mut found: impl FnMut(&Path, String, &str, Vec<Hit>)) -> Vec<String> {
     let Ok(pattern) = Pattern::new(&query.text, query.case, query.word, query.regex && !query.structural) else { return vec![] };
     let mut structural = query.structural.then(|| Structural::new(&query.text));
     let (include, exclude) = (globs(&query.include), globs(&query.exclude));
@@ -151,11 +159,11 @@ pub(crate) fn each_file(roots: &[(PathBuf, String)], query: &Query, mut found: i
         if structural.is_some() && grammar.is_none() {
             continue;
         }
-        let Ok(bytes) = std::fs::read(full) else { continue };
+        let Ok(bytes) = std::fs::read(&full) else { continue };
         if bytes.len() > 4 * 1024 * 1024 || bytes.iter().take(8192).any(|b| *b == 0) {
             continue;
         }
-        let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+        let text = decode(&full, &bytes).0.replace("\r\n", "\n");
         let ranges = match (structural.as_mut(), grammar) {
             (Some(structural), Some(grammar)) => match structural.find(grammar, &text) {
                 Ok(found) => found.into_iter().map(|f| f.range).collect(),
@@ -171,7 +179,7 @@ pub(crate) fn each_file(roots: &[(PathBuf, String)], query: &Query, mut found: i
         let hits = scan(&text, ranges, MAX_HITS - total, crate::secrets::kind(std::path::Path::new(&path)));
         if !hits.is_empty() {
             total += hits.len();
-            found(path, &text, hits);
+            found(&full, path, &text, hits);
         }
         if total >= MAX_HITS {
             break;

@@ -176,7 +176,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Diff (side-by-side/inline) | Two-pane compare, hunk toolbar | `editor/diff_view.rs` | `Editors::viewer_ui`, `Editors::diff_after`, `paint_left`, `hatch` |
 | 3-way merge | Merge editor | `editor/merge_view.rs`, `editor/merge.rs` | module `merge_view` |
 | PR review threads | Inline comment cards | `editor/review.rs` | module `review` |
-| Search editor | Results as a document | `editor/search_editor.rs` | module `search_editor` |
+| Search editor | Results as a document; saving puts edits back into the files | `editor/search_editor.rs`, `editor/search_edits.rs` | modules `search_editor`, `search_edits` |
 
 ## 7. Find / replace
 

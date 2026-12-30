@@ -172,7 +172,7 @@ fn grep(folder: &Path, needle: &str) -> Vec<Item> {
 fn read_grep(folder: &Path, needle: &str) -> Vec<Item> {
     let query = crate::find::Query { text: needle.to_owned(), ..Default::default() };
     let mut out = vec![];
-    crate::find::each_file(&[(folder.to_path_buf(), String::new())], &query, |path, text, hits| {
+    crate::find::each_file(&[(folder.to_path_buf(), String::new())], &query, |_, path, text, hits| {
         let mut lines: Vec<usize> = hits.iter().map(|hit| hit.line).collect();
         lines.dedup();
         let mut all = text.lines().enumerate();

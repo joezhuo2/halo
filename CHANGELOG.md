@@ -6,6 +6,13 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Edits in a search editor go back to the files: change, add or remove result
+  lines from any number of files and press `Ctrl+S` to save them all. A file
+  that changed since the search is skipped with a message, and its edits stay
+  in the tab. (#121)
+
 ## [0.2.31] - 2026-12-27
 
 ### Changed
