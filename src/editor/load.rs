@@ -27,6 +27,7 @@ pub enum Content {
     Hex(Box<HexView>),
     Image(Box<ImageView>),
     Multi(Box<super::multi_diff::MultiDiff>),
+    History(Box<super::history_view::HistoryView>),
     Procs(Box<super::process_view::ProcessView>),
     Remote(Box<super::remote_view::RemoteView>),
 }
@@ -293,7 +294,7 @@ impl Editors {
                 view.ui(ui, theme, *body, &format!("{}:{}", doc.buf.title, tab.doc));
                 true
             }
-            Content::Multi(_) | Content::Remote(_) => true,
+            Content::Multi(_) | Content::History(_) | Content::Remote(_) => true,
             Content::Procs(view) => {
                 view.ui(ui, theme, *body, settings.font_size);
                 true

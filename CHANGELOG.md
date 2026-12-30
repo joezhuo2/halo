@@ -27,6 +27,13 @@ All notable changes to Halo are documented here. The format follows
   VSCodium and Cursor) with Preferences: Import from VS Code... Halo offers it
   on the first start of a new install, asks before it replaces anything you
   already set, and shows what was imported and what was skipped. (#122)
+- **File history slider:** drag through every commit and local save of a file
+  in time order and see what each step changed. Open it with the slider button
+  in the Timeline or with Go Through File History (#130).
+- **Git bisect:** pick a good commit, a bad commit and a test command, and Halo
+  finds the commit that broke it, with the progress marked in the commit graph.
+  It runs in a temporary worktree, so your files and branch are not touched
+  (#133).
 
 ## [0.2.31] - 2026-12-27
 

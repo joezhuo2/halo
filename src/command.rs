@@ -25,6 +25,7 @@ pub enum Command {
     CompareFoldersAgain,
     ToggleInlineBlame,
     ShowLineHistory,
+    OpenFileHistory,
     OpenLineChanges,
     OpenLineCommitOnRemote,
     OpenAllChanges,
@@ -595,6 +596,11 @@ pub enum GitCommand {
     InteractiveRebase,
     Compare,
     GenerateMessage,
+    Bisect,
+    BisectGood,
+    BisectBad,
+    BisectSkip,
+    BisectStop,
 }
 
 impl GitCommand {
@@ -605,7 +611,7 @@ impl GitCommand {
         Self::RemoteUrl, Self::Fetch, Self::FetchPrune, Self::FetchAll, Self::Pull, Self::Push, Self::Clone,
         Self::Init, Self::Worktrees, Self::AddWorktree, Self::RemoveWorktree, Self::OpenWorktree,
         Self::Stash, Self::ApplyStash, Self::PopStash, Self::DropStash, Self::ShowStash, Self::GenerateMessage,
-        Self::InteractiveRebase, Self::Compare,
+        Self::InteractiveRebase, Self::Compare, Self::Bisect, Self::BisectGood, Self::BisectBad, Self::BisectSkip, Self::BisectStop,
     ];
 
     pub fn label(self) -> &'static str {
@@ -648,6 +654,11 @@ impl GitCommand {
             Self::InteractiveRebase => "Git: Interactive Rebase...",
             Self::Compare => "Git: Compare References...",
             Self::GenerateMessage => "Git: Generate Commit Message",
+            Self::Bisect => "Git: Find the Commit That Broke It (Bisect)...",
+            Self::BisectGood => "Git: Bisect: Mark as Good",
+            Self::BisectBad => "Git: Bisect: Mark as Bad",
+            Self::BisectSkip => "Git: Bisect: Skip Commit",
+            Self::BisectStop => "Git: Bisect: Stop",
         }
     }
 }
@@ -1032,7 +1043,7 @@ pub fn all() -> Vec<Command> {
         EditTaskForm, OpenTasksJson, RunAllTests, RunFailedTests, RunTestAtCursor, DebugTestAtCursor, RerunLastTestRun, CancelTestRun, RefreshTests,
         ShowTestOutput, RunAllTestsWithCoverage, ToggleCoverageDisplay, OpenWithLiveServer, StopLiveServer, NewTerminal, SplitTerminal, KillTerminal, ScrollToPrevMark, ScrollToNextMark, RunRecentLine,
         CopyLastCommandOutput, RenameTerminal, ChangeTerminalColor, NewTerminalInEditor, MoveTerminalToEditor, MoveTerminalToPanel, ClearRestoredHistory, OpenInTerminal(None), QuickOpenTerminal,
-        GitSync, ToggleInlineBlame, ShowLineHistory, OpenLineChanges, OpenLineCommitOnRemote, OpenAllChanges, OpenRemoteRepository,
+        GitSync, ToggleInlineBlame, ShowLineHistory, OpenFileHistory, OpenLineChanges, OpenLineCommitOnRemote, OpenAllChanges, OpenRemoteRepository,
         CopyPermalink(None), CopyFileLink(None), OpenFileOnGitHub(None), ShowChecks,
         StageHunk, RevertHunk, UnstageHunk, StageSelectedRanges, CommitSelectedLines, RevertSelectedRanges, UnstageSelectedRanges,
         MergeOpen, MergeAcceptIncoming, MergeAcceptCurrent, MergeAcceptBoth, MergeAcceptAllIncoming, MergeAcceptAllCurrent,
@@ -1340,7 +1351,7 @@ impl Command {
             | NewTerminalInEditor | MoveTerminalToEditor | MoveTerminalToPanel | ClearRestoredHistory | OpenInTerminal(_) | QuickOpenTerminal | FocusTerminal(_) => "Terminal",
             CompareFile | CompareClipboard | CompareSaved | SelectForCompare | CompareWithSelected | SelectComparePath(_) | ComparePath(_)
             | CompareFolders | CompareFoldersAgain | NewScratch | NewScratchAs(_) | OpenScratch => "File",
-            OpenDiff(..) | OpenDiffIn(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | SetLanguage(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
+            OpenDiff(..) | OpenDiffIn(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenFileHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | SetLanguage(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
             | CopyPermalink(_) | CopyFileLink(_) | OpenFileOnGitHub(_) | ShowChecks | CheckItem(_) | CheckRun(..)
             | UnstageHunk | StageSelectedRanges | CommitSelectedLines | RevertSelectedRanges | UnstageSelectedRanges | MergeOpen | OpenMerge(_)
             | MergeAcceptIncoming | MergeAcceptCurrent | MergeAcceptBoth | MergeAcceptAllIncoming | MergeAcceptAllCurrent
@@ -1376,6 +1387,7 @@ impl Command {
             CompareFoldersAgain => "Compare Folders: Show Last Comparison",
             ToggleInlineBlame => "Git: Toggle Inline Blame",
             ShowLineHistory => "Git: Show History of Selected Lines",
+            OpenFileHistory => "Go Through File History",
             OpenLineChanges => "Git: Open Changes of Current Line's Commit",
             OpenAllChanges => "Git: Open All Changes",
             OpenProcessExplorer => "Developer: Open Process Explorer",

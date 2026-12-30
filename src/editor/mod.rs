@@ -15,6 +15,7 @@ mod folding;
 mod grid;
 mod guess;
 mod highlight;
+mod history_view;
 mod hex_view;
 mod image_hover;
 mod image_view;
@@ -2269,6 +2270,9 @@ impl Editors {
                 let mut body = body;
                 if let Content::Multi(view) = &mut doc.content {
                     view.ui(ui, theme, body, settings, pending);
+                } else if let Content::History(view) = &mut doc.content {
+                    let focus = g == self.active && std::mem::take(&mut self.want_focus);
+                    view.ui(ui, theme, body, settings, Id::new(("file_history", g, doc_id)), focus, pending);
                 } else if let Content::Remote(view) = &mut doc.content {
                     view.ui(ui, theme, body, settings.font_size, pending);
                 } else if !(tab.md.is_none() && tab.table.is_none() && self.notebook_ui(ui, g, body, theme, settings, doc_id, &mut doc, pending)) && !self.special(ui, g, &mut body, theme, settings, &mut doc, &mut tab) {

@@ -125,6 +125,7 @@ impl Halo {
         std::thread::spawn(crate::crash::report);
         crate::login_path::start(ctx);
         crate::trust::seed(session.recent.iter().cloned().chain(session.folder.clone()));
+        std::thread::spawn(crate::bisect::sweep);
         let mut app = Self::build(ctx, settings, session);
         app.explorer.background = true;
         app.reveal_at = Some(ctx.cumulative_frame_nr() + 3);
@@ -581,6 +582,7 @@ impl Halo {
                     self.editors.open_multi_diff(&title, &args, &top, ctx);
                 }
             }
+            OpenFileHistory => self.editors.open_file_history(ctx),
             OpenProcessExplorer => self.editors.open_process_explorer(ctx),
             OpenRemoteRepository => self.editors.open_remote_repository(),
             OpenText(title, text, path) => self.editors.open_text(&title, &text, Some(&path)),
@@ -838,6 +840,7 @@ impl Halo {
                 self.git.set_roots(self.session.workspace.roots(), ctx);
                 self.editors.refresh_blame();
                 self.timeline.reload();
+                self.editors.reload_histories();
                 self.explorer.rescan(ctx);
             }
             ReopenInHexEditor => {
@@ -1548,6 +1551,7 @@ impl Halo {
             self.editors.reload_clean();
             self.editors.refresh_blame();
             self.timeline.reload();
+            self.editors.reload_histories();
         }
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         self.git.watch((!minimized).then_some(std::time::Duration::from_secs(if self.focused { 1 } else { 3 })), &ctx);
@@ -1566,6 +1570,7 @@ impl Halo {
         self.ai.watch(&self.settings, self.session.folder.as_deref(), &ctx, &mut self.cmds);
         if self.editors.history.changed() {
             self.timeline.reload();
+            self.editors.reload_histories();
         }
         self.poll_compare(&ctx);
         self.poll_github(&ctx);
@@ -2124,6 +2129,74 @@ mod tests {
         }
         assert_eq!(app.editors.active_path(), Some(dir.join("c.txt")));
         assert_eq!(app.editors.open_paths(), Vec::<std::path::PathBuf>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn headless_file_history_steps_with_the_arrow_keys_and_the_slider() {
+        use crate::command::Command;
+        use eframe::egui::{self, Event, Id, Key, PointerButton, Rect, pos2, vec2};
+        let dir = std::env::temp_dir().join(format!("halo-history-steps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        let git = |args: &[&str]| {
+            let mut all = vec!["-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false"];
+            all.extend(args);
+            crate::git::command("git", &dir, &all).unwrap()
+        };
+        git(&["init", "-q"]);
+        for n in 0..6 {
+            std::fs::write(&file, format!("one\n{n}\n")).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-q", "-m", &format!("Step {n}")]);
+        }
+        let ctx = egui::Context::default();
+        let mut app = super::Halo::build(&ctx, crate::settings::Settings::default(), crate::settings::Session::default());
+        let mut time = 0.0;
+        let mut run = |app: &mut super::Halo, events: Vec<Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), time: Some(time), events, focused: true, ..Default::default() };
+            ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+        };
+        app.set_folder(Some(dir.clone()), &ctx);
+        app.editors.open_kept(&file);
+        for _ in 0..20 {
+            run(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.dispatch(Command::OpenFileHistory, &ctx);
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.editors.history_step().is_none() {
+            assert!(std::time::Instant::now() < limit);
+            run(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (doc, at, count) = app.editors.history_step().unwrap();
+        assert_eq!((at, count), (5, 6));
+        run(&mut app, vec![]);
+        run(&mut app, vec![]);
+        let key = |key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }).to_vec();
+        run(&mut app, key(Key::ArrowLeft));
+        run(&mut app, vec![]);
+        assert_eq!(app.editors.history_step(), Some((doc, 4, 6)));
+        let body = ctx.read_response(Id::new(("file_history", 0usize, doc))).unwrap().rect;
+        let y = body.top() - 50.0;
+        let button = |x, pressed| Event::PointerButton { pos: pos2(x, y), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let (from, to) = (body.left() + 60.0, body.center().x);
+        run(&mut app, vec![Event::PointerMoved(pos2(from, y))]);
+        run(&mut app, vec![button(from, true)]);
+        run(&mut app, vec![]);
+        assert_eq!(app.editors.history_step(), Some((doc, 0, 6)));
+        run(&mut app, vec![Event::PointerMoved(pos2(to, y))]);
+        run(&mut app, vec![button(to, false)]);
+        run(&mut app, vec![]);
+        let dragged = app.editors.history_step().unwrap().1;
+        assert!((2..=3).contains(&dragged), "{dragged}");
+        run(&mut app, key(Key::ArrowRight));
+        run(&mut app, vec![]);
+        assert_eq!(app.editors.history_step(), Some((doc, dragged + 1, 6)));
+        drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

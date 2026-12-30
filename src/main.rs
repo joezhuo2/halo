@@ -7,6 +7,7 @@ mod ai;
 mod ai_blocks;
 mod ai_watch;
 mod app;
+mod bisect;
 mod blame;
 mod cli;
 mod command;

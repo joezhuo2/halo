@@ -34,7 +34,7 @@ fn entry(ui: &mut Ui, op: Op, cmds: &mut Vec<Command>) {
 
 pub(super) fn menu(ui: &mut Ui, git: &Git, cmds: &mut Vec<Command>) {
     use Op::*;
-    for op in [AmendMessage, Merge, Rebase, InteractiveRebase, CherryPick, Compare, Stash, PopStash, Tags, Remotes, Worktrees, Clone] {
+    for op in [AmendMessage, Merge, Rebase, InteractiveRebase, CherryPick, Compare, Bisect, Stash, PopStash, Tags, Remotes, Worktrees, Clone] {
         entry(ui, op, cmds);
     }
     ui.separator();
@@ -116,6 +116,9 @@ impl Scm {
         self.ops_root(git);
         if op == GenerateMessage {
             self.generate(git, ctx);
+            return;
+        }
+        if self.bisect_start(op, target.clone(), git) {
             return;
         }
         if git.busy() {
