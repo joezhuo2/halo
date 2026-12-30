@@ -87,6 +87,7 @@ mod when;
 mod windows;
 mod workbench;
 mod workspace;
+mod worktrees;
 mod wsl;
 
 use eframe::egui;

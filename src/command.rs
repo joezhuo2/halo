@@ -13,6 +13,7 @@ pub enum Command {
     OpenRecent,
     OpenPath(PathBuf),
     OpenDiff(String, Vec<String>),
+    OpenDiffIn(PathBuf, String, Vec<String>),
     CompareFile,
     CompareClipboard,
     CompareSaved,
@@ -195,6 +196,9 @@ pub enum Command {
     AiApplyCode(String),
     AiInsertCode(String),
     AiNewFile(String),
+    AiNewWorktreeSession,
+    AiMergeWorktree,
+    AiRemoveWorktree,
     AiShowSession(u64),
     SplitEditor,
     SplitEditorDown,
@@ -1006,6 +1010,7 @@ pub fn all() -> Vec<Command> {
         CopyEditorToNewWindow, MoveEditorToMainWindow,
         AgentChangesKeepAll, AgentChangesUndoAll, AgentChangesShow, AgentChangesResetBaseline,
         AiConfigureMcp, AiWriteMcpGemini, AiAddFileToChat, AiAddSelectionToChat, AiApplyCodeBlock, AiInsertCodeBlock,
+        AiNewWorktreeSession, AiMergeWorktree, AiRemoveWorktree,
         ToggleTheme, ZoomIn, ZoomOut, ZoomReset, ShowProblems, RefreshExplorer, ToggleInlineDiff, ToggleUnchangedRegions, ToggleIgnoreTrimWhitespace, FilterExplorer, ToggleFileNesting, FocusOpenEditors,
         MarkdownPreview, MarkdownPreviewSide, OpenInLogViewer, ReopenInHexEditor, ToggleTableView, ToggleFullScreen, ToggleZenMode, ToggleScreencastMode, ToggleCenteredLayout, ToggleSidebarPosition, ToggleSecondarySidebar,
         MovePanelLeft, MovePanelRight, MovePanelBottom, MovePanelTop, TogglePanelPosition, ToggleMaximizedPanel, AlignPanelCenter, AlignPanelJustify,
@@ -1296,7 +1301,7 @@ impl Command {
             ShowExplorer | ShowSourceControl | ShowRunAndDebug | ShowTesting | ShowDocker | Docker(_) | DockerOn(..) | ToggleSidebar | TogglePanel | ToggleAi | SplitEditor | ToggleMinimap | ToggleHideSecrets | ToggleElasticTabstops | ToggleSpellCheck
             | AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline
             | AiConfigureMcp | AiWriteMcpGemini | AiAddFileToChat | AiAddSelectionToChat | AiAddPathsToChat(_) | AiApplyCodeBlock | AiInsertCodeBlock | AiApplyCode(_) | AiInsertCode(_) | AiNewFile(_)
-            | AiShowSession(_)
+            | AiNewWorktreeSession | AiMergeWorktree | AiRemoveWorktree | AiShowSession(_)
             | ToggleWordWrap | ToggleVimMode | ToggleTheme | ZoomIn | ZoomOut | ZoomReset | ShowProblems | RefreshExplorer | ToggleInlineDiff | ToggleUnchangedRegions | ToggleIgnoreTrimWhitespace | FilterExplorer | ToggleFileNesting
             | FocusOpenEditors | MarkdownPreview | MarkdownPreviewSide | OpenInLogViewer | ReopenInHexEditor | ToggleTableView | SplitEditorDown | SplitEditorLeft | SplitEditorUp | LayoutSingle
             | LayoutTwoColumns | LayoutThreeColumns | LayoutTwoRows | LayoutThreeRows | LayoutGrid | LayoutTwoRowsRight | LayoutTwoColumnsBottom
@@ -1330,7 +1335,7 @@ impl Command {
             | NewTerminalInEditor | MoveTerminalToEditor | MoveTerminalToPanel | ClearRestoredHistory | OpenInTerminal(_) | QuickOpenTerminal | FocusTerminal(_) => "Terminal",
             CompareFile | CompareClipboard | CompareSaved | SelectForCompare | CompareWithSelected | SelectComparePath(_) | ComparePath(_)
             | CompareFolders | CompareFoldersAgain | NewScratch | NewScratchAs(_) | OpenScratch => "File",
-            OpenDiff(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | SetLanguage(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
+            OpenDiff(..) | OpenDiffIn(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | SetLanguage(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
             | CopyPermalink(_) | CopyFileLink(_) | OpenFileOnGitHub(_) | ShowChecks | CheckItem(_) | CheckRun(..)
             | UnstageHunk | StageSelectedRanges | CommitSelectedLines | RevertSelectedRanges | UnstageSelectedRanges | MergeOpen | OpenMerge(_)
             | MergeAcceptIncoming | MergeAcceptCurrent | MergeAcceptBoth | MergeAcceptAllIncoming | MergeAcceptAllCurrent
@@ -1356,7 +1361,7 @@ impl Command {
             OpenFolder | OpenFolderIn(_) => "Open Folder...",
             OpenRecent => "Open Recent...",
             OpenPath(_) => "Open",
-            OpenDiff(..) => "Open Changes",
+            OpenDiff(..) | OpenDiffIn(..) => "Open Changes",
             CompareFile => "Compare Active File With…",
             CompareClipboard => "Compare Active File with Clipboard",
             CompareSaved => "Compare Active File with Saved",
@@ -1536,6 +1541,9 @@ impl Command {
             AiApplyCodeBlock | AiApplyCode(_) => "AI: Apply Code Block in Editor",
             AiInsertCodeBlock | AiInsertCode(_) => "AI: Insert Code Block at Cursor",
             AiNewFile(_) => "New File",
+            AiNewWorktreeSession => "AI: New Session in Worktree",
+            AiMergeWorktree => "AI: Merge Session Worktree",
+            AiRemoveWorktree => "AI: Remove Session Worktree",
             AiShowSession(_) => "AI: Show Session",
             SplitEditor => "Split Editor Right",
             SplitEditorDown => "Split Editor Down",

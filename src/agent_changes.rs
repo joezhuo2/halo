@@ -28,6 +28,7 @@ const ONE: [(&str, &str); 2] = [(icons::CHECK, "Keep"), (icons::ARROW_COUNTER_CL
 #[derive(Clone, Debug, PartialEq)]
 enum Op {
     Reset,
+    Track,
     Refresh,
     Keep(Option<Vec<String>>),
     Undo(Option<Vec<String>>),
@@ -287,8 +288,9 @@ fn run(dir: &Path, op: Op, remove: fn(&Path) -> Result<(), String>) -> Result<Sn
     let repo = Repo::open(dir)?;
     match op {
         Op::Reset => reset(&repo)?,
+        Op::Track if !repo.local.join(BASE).is_file() => reset(&repo)?,
         _ if !repo.local.join(BASE).is_file() => return Err("The agent changes baseline is missing. Run Agent Changes: Reset Baseline.".into()),
-        Op::Refresh => {}
+        Op::Refresh | Op::Track => {}
         Op::KeepHunk(path, hunk) => return one_hunk(&repo, &path, &hunk, keep_hunk, "kept"),
         Op::UndoHunk(path, hunk) => {
             let after = one_hunk(&repo, &path, &hunk, undo_hunk, "undone")?;
@@ -334,6 +336,7 @@ pub struct Review {
     wait: Duration,
     alive: bool,
     confirm: Option<Option<String>>,
+    worktree: bool,
     open: HashSet<String>,
     saved: Vec<PathBuf>,
     checking: Vec<PathBuf>,
@@ -341,6 +344,18 @@ pub struct Review {
 }
 
 impl Review {
+    pub fn of_worktree(root: &Path) -> Self {
+        Self { dir: Some(root.to_path_buf()), worktree: true, ..Default::default() }
+    }
+
+    pub fn track(&mut self, ctx: &egui::Context) {
+        self.run(Op::Track, ctx);
+    }
+
+    pub fn merged(&mut self, ctx: &egui::Context) {
+        self.run(Op::Keep(None), ctx);
+    }
+
     pub fn saved(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
         if self.snapshot.is_some() && !paths.is_empty() {
             self.saved.extend_from_slice(paths);
@@ -389,7 +404,9 @@ impl Review {
     }
 
     pub fn started(&mut self, dir: Option<&Path>, ctx: &egui::Context) {
-        if dir.is_some() && self.dir.as_deref() == dir && self.count() > 0 {
+        if self.worktree {
+            self.track(ctx);
+        } else if dir.is_some() && self.dir.as_deref() == dir && self.count() > 0 {
             self.run(Op::Refresh, ctx);
         } else {
             self.reset(dir, ctx);
@@ -402,6 +419,7 @@ impl Review {
             Command::AgentChangesKeepAll if tracking => self.run(Op::Keep(None), ctx),
             Command::AgentChangesUndoAll if self.count() > 0 => self.confirm = Some(None),
             Command::AgentChangesShow if tracking => self.run(Op::Refresh, ctx),
+            Command::AgentChangesResetBaseline if self.worktree => self.run(Op::Reset, ctx),
             Command::AgentChangesResetBaseline => self.reset(folder, ctx),
             _ => {}
         }
@@ -550,7 +568,7 @@ impl Review {
                 } else if resp.clicked() {
                     let args = ["diff", &snapshot.tree, "--", &change.path].map(str::to_owned).to_vec();
                     let title = format!("{name} (Agent Changes)");
-                    cmds.push(Command::OpenDiff(title, args));
+                    cmds.push(if self.worktree { Command::OpenDiffIn(snapshot.top.clone(), title, args) } else { Command::OpenDiff(title, args) });
                 }
                 let hunks = hunks.filter(|_| shown > 0.0).map_or(&[][..], Vec::as_slice);
                 for (i, hunk) in hunks.iter().enumerate() {

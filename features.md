@@ -520,6 +520,21 @@ Each of these can be switched off under **Settings > Text Editor**.
   and puts a dot on its tab until you open it. The taskbar button flashes if
   Halo is in the background. Halo reads this from the session's output, so a
   reply that takes under two seconds gives no notice.
+- **Sessions in a worktree:** the **+** menu also starts a CLI **in New
+  Worktree**: a separate copy of the last commit on its own branch, such as
+  `halo/claude-1`. It needs a Git folder with a commit; uncommitted changes and
+  ignored files are not copied. The bar under the tabs has two buttons:
+  - **Merge into Your Checkout** commits what the session left uncommitted
+    and merges its branch into your current branch. If that would conflict, or
+    touch files you have not committed, nothing in your checkout changes and
+    Halo says why.
+  - **Remove Worktree** always asks first and says what is not merged.
+    Unmerged commits stay on the branch.
+
+  Closing the tab keeps the worktree; the **+** menu opens it again, also after
+  a restart. Worktrees live outside the repository, in `halo/worktrees` in your
+  local application data folder (`~/.local/share` on Linux and in WSL). The palette has **AI: New Session in Worktree**, **AI: Merge Session
+  Worktree** and **AI: Remove Session Worktree**.
 - If a CLI is missing, the tab offers **Install <name> CLI**, which runs the
   official installer (Claude's install script, or `npm install -g` for the
   others) in the panel's terminal.

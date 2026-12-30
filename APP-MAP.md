@@ -249,6 +249,8 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 |---|---|---|---|
 | AI panel (agent terminal) | Embedded agent session, notices | `ai.rs` | `AiPanel::ui`, `AiPanel::blocks_ui` |
 | Session tabs and their dots | A dot marks a session that finished or needs an answer | `ai.rs`, `ai_watch.rs` | `AiPanel::watch`, `ui::tab_row` |
+| Worktree bar (under the tabs) | Branch, Merge and Remove buttons | `worktrees.rs` | `Held::bar` |
+| Remove worktree dialog | Modal | `worktrees.rs` | `Held::dialog` |
 | Agent change strip | Changed files review, with single changes under a file | `agent_changes.rs` | `Strip`, `Review::ui`, `hunk_row` |
 | Gemini key dialog | Modal | `ai.rs` | `AiPanel::gemini_dialog` |
 | Block rendering | Prompt/result blocks | `ai_blocks.rs` | module `ai_blocks` |
