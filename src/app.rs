@@ -704,7 +704,7 @@ impl Halo {
             AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline => {
                 self.reveal(View::Ai);
                 let folder = self.session.folder.clone();
-                self.ai.review.exec(&cmd, folder.as_deref(), ctx);
+                self.ai.review().exec(&cmd, folder.as_deref(), ctx);
             }
             AiConfigureMcp => {
                 self.reveal(View::Ai);
@@ -1154,6 +1154,7 @@ impl Halo {
 
     fn saved_files(&mut self, ctx: &egui::Context) {
         let saved = self.editors.take_saved_files();
+        self.ai.saved(&saved, ctx);
         self.remote_saved(&saved, ctx);
         self.watchers.update(&saved, &self.settings, &self.session.workspace, &mut self.tasks, &mut self.bottom, ctx);
     }

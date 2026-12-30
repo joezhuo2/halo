@@ -5,7 +5,7 @@ use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::{self, Align2, CornerRadius, FontId, Id, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -14,6 +14,8 @@ const BASE: &str = "halo-agent-base";
 const CURRENT: &str = "halo-agent-current";
 const POLL: Duration = Duration::from_secs(2);
 const LARGEST: u64 = 5 << 20;
+const MOST_LINES: usize = 2000;
+const BLOB: &str = "halo-agent-blob";
 const NOTE: f32 = 26.0;
 const HEADER: f32 = ui::SECTION;
 const ROW: f32 = 22.0;
@@ -29,6 +31,32 @@ enum Op {
     Refresh,
     Keep(Option<Vec<String>>),
     Undo(Option<Vec<String>>),
+    KeepHunk(String, Hunk),
+    UndoHunk(String, Hunk),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Hunk {
+    old_at: usize,
+    new_at: usize,
+    old: Vec<String>,
+    new: Vec<String>,
+    mine: bool,
+}
+
+impl Hunk {
+    fn same(&self, other: &Hunk) -> bool {
+        self.old == other.old && self.new == other.new
+    }
+
+    fn near(&self, other: &Hunk) -> bool {
+        self.old_at <= other.old_at + other.old.len() && other.old_at <= self.old_at + self.old.len()
+    }
+
+    fn label(&self) -> &str {
+        let lines = if self.new.is_empty() { &self.old } else { &self.new };
+        lines.iter().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("Blank lines")
+    }
 }
 
 #[derive(Debug, Default)]
@@ -36,6 +64,9 @@ struct Snapshot {
     tree: String,
     entries: Vec<(Change, Option<(usize, usize)>)>,
     undone: Vec<PathBuf>,
+    top: PathBuf,
+    hunks: HashMap<String, Vec<Hunk>>,
+    refused: Option<String>,
 }
 
 struct Repo {
@@ -99,11 +130,142 @@ fn snapshot(repo: &Repo) -> Result<Snapshot, String> {
     let diff = |format: &str| repo.git(CURRENT, &["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-color", "-z", format, &tree]);
     let counts = numstat(&diff("--numstat")?);
     let changes = crate::git::parse_name_status(&diff("--name-status")?);
-    let entries = changes.into_iter().map(|c| {
+    let entries: Vec<_> = changes.into_iter().map(|c| {
         let lines = counts.get(&c.path).copied().flatten();
         (c, lines)
+    }).collect();
+    let hunks = hunks(repo, &tree, &entries)?;
+    Ok(Snapshot { tree, entries, hunks, top: repo.top.clone(), ..Default::default() })
+}
+
+fn hunks(repo: &Repo, tree: &str, entries: &[(Change, Option<(usize, usize)>)]) -> Result<HashMap<String, Vec<Hunk>>, String> {
+    let fits = |(change, lines): &&(Change, Option<(usize, usize)>)| {
+        change.state == FileState::Modified
+            && lines.is_some_and(|(a, r)| (1..=MOST_LINES).contains(&(a + r)))
+            && repo.top.join(&change.path).symlink_metadata().is_ok_and(|m| m.is_file())
+    };
+    let paths: Vec<&str> = entries.iter().filter(fits).map(|(c, _)| c.path.as_str()).collect();
+    let mut found = HashMap::new();
+    for chunk in paths.chunks(100) {
+        let head = ["diff", "--cached", "-U0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", tree, "--"];
+        let files = parse_hunks(&repo.git(CURRENT, &[&head[..], chunk].concat())?);
+        if files.len() == chunk.len() {
+            found.extend(chunk.iter().map(|p| p.to_string()).zip(files).filter(|(_, h)| !h.is_empty()));
+        }
+    }
+    Ok(found)
+}
+
+fn parse_hunks(text: &str) -> Vec<Vec<Hunk>> {
+    let mut files: Vec<Vec<Hunk>> = vec![];
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("diff --git ") {
+            files.push(vec![]);
+            continue;
+        }
+        let Some(file) = files.last_mut() else { continue };
+        if let Some(rest) = line.strip_prefix("@@ -") {
+            let mut sides = rest.split([' ', '+']).filter(|s| !s.is_empty()).map(|side| {
+                let (at, count) = side.split_once(',').unwrap_or((side, "1"));
+                let at = at.parse::<usize>().unwrap_or(0);
+                if count == "0" { at } else { at.saturating_sub(1) }
+            });
+            let (old_at, new_at) = (sides.next().unwrap_or(0), sides.next().unwrap_or(0));
+            file.push(Hunk { old_at, new_at, ..Default::default() });
+            continue;
+        }
+        let Some(hunk) = file.last_mut() else { continue };
+        match line.split_at(1) {
+            ("-", text) => hunk.old.push(text.to_owned()),
+            ("+", text) => hunk.new.push(text.to_owned()),
+            ("\\", _) => {
+                let side = if hunk.new.is_empty() { &mut hunk.old } else { &mut hunk.new };
+                if let Some(last) = side.last_mut().filter(|l| l.ends_with('\n')) {
+                    last.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let lossy = |file: &Vec<Hunk>| file.iter().any(|h| h.old.iter().chain(&h.new).any(|l| l.contains('\u{FFFD}')));
+    files.into_iter().map(|file| if lossy(&file) { vec![] } else { file }).collect()
+}
+
+fn swap(lines: &[&str], at: usize, out: &[String], with: &[String]) -> Option<String> {
+    let end = at + out.len();
+    (lines.get(at..end)?.iter().eq(out.iter())).then(|| lines[..at].iter().copied().chain(with.iter().map(String::as_str)).chain(lines[end..].iter().copied()).collect())
+}
+
+fn blob(repo: &Repo, index: &str, path: &str) -> Result<String, String> {
+    repo.git(index, &["cat-file", "blob", &format!(":0:{path}")])
+}
+
+fn keep_hunk(repo: &Repo, path: &str, hunk: &Hunk) -> Result<(), String> {
+    let base = blob(repo, BASE, path)?;
+    let next = swap(&crate::editor::diff::split(&base), hunk.old_at, &hunk.old, &hunk.new).filter(|_| !base.contains('\u{FFFD}')).ok_or_else(|| moved(path, "kept"))?;
+    let entry = repo.git(BASE, &["ls-files", "-s", "--", path])?;
+    let mode = entry.split(' ').next().filter(|m| !m.is_empty()).ok_or_else(|| moved(path, "kept"))?;
+    std::fs::write(repo.local.join(BLOB), next).map_err(|e| format!("Could not save the kept change: {e}"))?;
+    let id = repo.git(BASE, &["hash-object", "-w", "--no-filters", "--", &format!("{}/{BLOB}", repo.git_dir)]);
+    let _ = std::fs::remove_file(repo.local.join(BLOB));
+    repo.git(BASE, &["update-index", "--cacheinfo", mode, id?.trim(), path]).map(drop)
+}
+
+fn undo_hunk(repo: &Repo, path: &str, hunk: &Hunk) -> Result<(), String> {
+    let full = repo.top.join(path);
+    let bytes = std::fs::read(&full).map_err(|e| format!("Could not read {path}: {e}"))?;
+    let seen = blob(repo, CURRENT, path)?;
+    let next = std::str::from_utf8(&bytes).ok().and_then(|disk| restored(disk, &seen, hunk)).ok_or_else(|| moved(path, "undone"))?;
+    if std::fs::read(&full).ok().as_ref() != Some(&bytes) {
+        return Err(moved(path, "undone"));
+    }
+    crate::wsl::write_file(&full, next.as_bytes()).map_err(|e| format!("Could not write {path}: {e}"))
+}
+
+fn restored(disk: &str, seen: &str, hunk: &Hunk) -> Option<String> {
+    let (disk, seen) = (crate::editor::diff::split(disk), crate::editor::diff::split(seen));
+    let bare = |line: &str| line.trim_end_matches(['\r', '\n']).to_owned();
+    if disk.len() != seen.len() || disk.iter().zip(&seen).any(|(d, s)| bare(d) != bare(s)) {
+        return None;
+    }
+    let end = hunk.new_at + hunk.new.len();
+    if !seen.get(hunk.new_at..end)?.iter().eq(hunk.new.iter()) {
+        return None;
+    }
+    let crlf = disk.iter().zip(&seen).any(|(d, s)| d.ends_with("\r\n") && !s.ends_with("\r\n"));
+    let old = hunk.old.iter().map(|line| match line.strip_suffix('\n') {
+        Some(text) if crlf && !text.ends_with('\r') => format!("{text}\r\n"),
+        _ => line.clone(),
     });
-    Ok(Snapshot { tree, entries: entries.collect(), undone: vec![] })
+    let lines = |part: &[&str]| part.concat();
+    Some(lines(&disk[..hunk.new_at]) + &old.collect::<String>() + &lines(&disk[end..]))
+}
+
+fn moved(path: &str, what: &str) -> String {
+    format!("The change in {path} no longer matches the file, so it was not {what}. Look at the updated list and try again.")
+}
+
+fn one_hunk(repo: &Repo, path: &str, hunk: &Hunk, act: fn(&Repo, &str, &Hunk) -> Result<(), String>, what: &str) -> Result<Snapshot, String> {
+    let before = snapshot(repo)?;
+    let found = before.hunks.get(path).and_then(|all| all.iter().find(|h| h.old_at == hunk.old_at && h.same(hunk)));
+    match found.ok_or_else(|| moved(path, what)).and_then(|h| act(repo, path, h)) {
+        Ok(()) => snapshot(repo),
+        Err(error) => Ok(Snapshot { refused: Some(error), ..before }),
+    }
+}
+
+fn claim(before: Option<&Snapshot>, now: &mut Snapshot, saved: &[PathBuf]) {
+    let none = vec![];
+    for (path, hunks) in &mut now.hunks {
+        let known = before.and_then(|b| b.hunks.get(path)).unwrap_or(&none);
+        let touched = saved.iter().any(|p| p.ends_with(path));
+        for hunk in hunks {
+            hunk.mine = match known.iter().filter(|k| k.same(hunk)).min_by_key(|k| k.old_at.abs_diff(hunk.old_at)) {
+                Some(same) => same.mine,
+                None => touched || known.iter().any(|k| k.mine && k.near(hunk)),
+            };
+        }
+    }
 }
 
 fn undo(repo: &Repo, paths: Option<Vec<String>>, remove: fn(&Path) -> Result<(), String>) -> Result<Snapshot, String> {
@@ -127,6 +289,12 @@ fn run(dir: &Path, op: Op, remove: fn(&Path) -> Result<(), String>) -> Result<Sn
         Op::Reset => reset(&repo)?,
         _ if !repo.local.join(BASE).is_file() => return Err("The agent changes baseline is missing. Run Agent Changes: Reset Baseline.".into()),
         Op::Refresh => {}
+        Op::KeepHunk(path, hunk) => return one_hunk(&repo, &path, &hunk, keep_hunk, "kept"),
+        Op::UndoHunk(path, hunk) => {
+            let after = one_hunk(&repo, &path, &hunk, undo_hunk, "undone")?;
+            let undone = if after.refused.is_none() { vec![repo.top.join(&path)] } else { vec![] };
+            return Ok(Snapshot { undone, ..after });
+        }
         Op::Keep(None) => rebase(&repo)?,
         Op::Keep(Some(paths)) => repo.each(BASE, &["add", "-A"], &paths.iter().map(String::as_str).collect::<Vec<_>>())?,
         Op::Undo(paths) => return undo(&repo, paths, remove),
@@ -166,9 +334,26 @@ pub struct Review {
     wait: Duration,
     alive: bool,
     confirm: Option<Option<String>>,
+    open: HashSet<String>,
+    saved: Vec<PathBuf>,
+    checking: Vec<PathBuf>,
+    pub unsaved: Vec<PathBuf>,
 }
 
 impl Review {
+    pub fn saved(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
+        if self.snapshot.is_some() && !paths.is_empty() {
+            self.saved.extend_from_slice(paths);
+            self.run(Op::Refresh, ctx);
+        }
+    }
+
+    fn rows(&self) -> usize {
+        let Some(snapshot) = &self.snapshot else { return 0 };
+        let shown = |path: &String| snapshot.hunks.get(path).filter(|_| self.open.contains(path)).map_or(0, Vec::len);
+        snapshot.entries.iter().map(|(c, _)| 1 + shown(&c.path)).sum()
+    }
+
     fn run(&mut self, op: Op, ctx: &egui::Context) {
         let Some(dir) = self.dir.clone() else {
             self.error = Some(NOT_GIT.into());
@@ -180,6 +365,7 @@ impl Review {
             }
             return;
         }
+        self.checking.append(&mut self.saved);
         self.polled = Some(Instant::now());
         let (tx, rx) = channel();
         let ctx = ctx.clone();
@@ -193,6 +379,8 @@ impl Review {
     fn reset(&mut self, dir: Option<&Path>, ctx: &egui::Context) {
         self.dir = dir.map(Path::to_path_buf);
         (self.snapshot, self.error, self.queued) = (None, None, None);
+        self.saved.clear();
+        self.checking.clear();
         self.run(Op::Reset, ctx);
     }
 
@@ -235,6 +423,12 @@ impl Review {
                     if !undone.is_empty() {
                         cmds.push(Command::RefreshExplorer);
                     }
+                    if let Some(reason) = snapshot.refused.take() {
+                        ui::notify(reason);
+                    }
+                    let saved = std::mem::take(&mut self.checking);
+                    claim(self.snapshot.as_ref(), &mut snapshot, &[&saved[..], &self.saved].concat());
+                    self.open.retain(|p| snapshot.hunks.contains_key(p));
                     (self.snapshot, self.error) = (Some(snapshot), None);
                 }
                 Err(error) => self.error = Some(error),
@@ -260,7 +454,7 @@ impl Review {
         let list = match self.count() {
             0 => 0.0,
             _ if !strip.open => HEADER,
-            rows => strip.size.map_or_else(|| clamp_list(max * 0.45, max).min(HEADER + rows as f32 * ROW + 4.0), |size| clamp_list(size, max)),
+            _ => strip.size.map_or_else(|| clamp_list(max * 0.45, max).min(HEADER + self.rows() as f32 * ROW + 4.0), |size| clamp_list(size, max)),
         };
         self.note() + list
     }
@@ -309,8 +503,14 @@ impl Review {
                 let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
                 let id = Id::new(("agent_change", &change.path));
                 let resp = ui.interact(rect, id, Sense::click());
+                let hunks = snapshot.hunks.get(&change.path);
+                let open = hunks.is_some() && self.open.contains(&change.path);
+                let shown = ui::reveal(ui, id.with("open"), open);
                 let hovered = ui.rect_contains_pointer(rect);
                 ui::row_bg(ui, theme, rect, id, hovered, false);
+                if hunks.is_some() {
+                    ui::caret(ui.painter(), pos2(rect.left() + 12.0, rect.center().y), shown, theme.text_dim);
+                }
                 ui::item(ui, &resp, ui::Role::ListItem, &format!("{}, {:?}", change.path, change.state), false);
                 let (dir, name) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
                 let color = state_color(theme, Some(change.state));
@@ -336,16 +536,38 @@ impl Review {
                     right = drawn.left() - 6.0;
                 }
                 let painter = ui.painter().with_clip_rect(rect.with_max_x(right));
-                let x = rect.left() + 14.0;
+                let x = rect.left() + 22.0;
                 if !crate::icon_theme::paint(&painter, pos2(x + 7.5, y), 15.0, name, crate::icon_theme::Kind::File, 1.0) {
                     let (icon, color) = file_icon(name, theme);
                     painter.text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(ui::LARGE), color);
                 }
                 let drawn = ui::fit(ui, pos2(x + 21.0, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, right - x - 21.0);
                 ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, small, theme.text_dim, right - drawn.right() - 8.0);
-                if resp.clicked() {
+                if hunks.is_some() && resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| p.x < x) {
+                    if !self.open.remove(&change.path) {
+                        self.open.insert(change.path.clone());
+                    }
+                } else if resp.clicked() {
                     let args = ["diff", &snapshot.tree, "--", &change.path].map(str::to_owned).to_vec();
-                    cmds.push(Command::OpenDiff(format!("{name} (Agent Changes)"), args));
+                    let title = format!("{name} (Agent Changes)");
+                    cmds.push(Command::OpenDiff(title, args));
+                }
+                let hunks = hunks.filter(|_| shown > 0.0).map_or(&[][..], Vec::as_slice);
+                for (i, hunk) in hunks.iter().enumerate() {
+                    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW * shown));
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
+                    match hunk_row(ui, theme, rect, id.with(i), hunk, &change.path, busy) {
+                        Some(0) => op = Some(Op::KeepHunk(change.path.clone(), hunk.clone())),
+                        Some(1) if hunk.mine => ui::notify(format!("This change in {} includes your own edits, so it was not undone. Edit the file by hand to change it.", change.path)),
+                        Some(1) if self.unsaved.iter().any(|p| p.ends_with(&change.path)) => {
+                            ui::notify(format!("{} has unsaved edits. Save them, then undo the change.", change.path));
+                        }
+                        Some(1) => op = Some(Op::UndoHunk(change.path.clone(), hunk.clone())),
+                        Some(_) => cmds.extend([Command::OpenPath(snapshot.top.join(&change.path)), Command::GoTo(hunk.new_at + 1, 1)]),
+                        None => {}
+                    }
                 }
             }
         });
@@ -357,9 +579,15 @@ impl Review {
         }
     }
 
+    fn has_own_edits(&self, target: Option<&String>) -> bool {
+        let Some(snapshot) = &self.snapshot else { return false };
+        snapshot.hunks.iter().any(|(path, hunks)| target.is_none_or(|t| t == path) && hunks.iter().any(|h| h.mine))
+    }
+
     pub fn dialog(&mut self, ui: &Ui) {
         let Some(target) = self.confirm.clone() else { return };
         let count = self.count();
+        let own = self.has_own_edits(target.as_ref());
         let mut choice = None;
         let modal = ui::modal(ui.ctx(), "agent_changes_undo", ui::Enter::Primary, |ui, keys| {
             ui::outline(ui);
@@ -370,6 +598,9 @@ impl Review {
                 None => format!("Undo all {count} agent changes?"),
             });
             ui.label("Edited and deleted files get back their content from when the session started. Files the agent created move to the recycle bin.");
+            if own {
+                ui.label("Your own edits to these files since then are undone too. To keep them, undo single changes instead.");
+            }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if keys.primary(ui, "Undo", true) {
@@ -390,6 +621,38 @@ impl Review {
             }
         }
     }
+}
+
+fn hunk_row(ui: &mut Ui, theme: &Theme, rect: Rect, id: Id, hunk: &Hunk, path: &str, busy: bool) -> Option<usize> {
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = ui.rect_contains_pointer(rect);
+    ui::row_bg(ui, theme, rect, id, hovered, false);
+    let line = hunk.new_at + 1;
+    ui::item(ui, &resp, ui::Role::ListItem, &format!("{path} line {line}, {} added, {} removed", hunk.new.len(), hunk.old.len()), false);
+    ui::focus_ring(ui, theme, rect, id);
+    let mut hit = resp.clicked().then_some(2);
+    let y = rect.center().y;
+    let small = FontId::proportional(ui::NOTE);
+    let mut right = rect.right() - 8.0;
+    if hovered {
+        right = rect.right() - 52.0;
+        hit = crate::scm::buttons(ui, theme, rect, !busy, &ONE).or(hit);
+    }
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    if !hovered {
+        for (sign, count, color) in [("−", hunk.old.len(), theme.deleted), ("+", hunk.new.len(), theme.added)] {
+            if count > 0 {
+                right = painter.text(pos2(right, y), Align2::RIGHT_CENTER, format!("{sign}{count}"), small.clone(), color).left() - 6.0;
+            }
+        }
+    }
+    let number = painter.text(pos2(rect.left() + 43.0, y), Align2::LEFT_CENTER, line, small, theme.text_dim);
+    let left = number.right() + 8.0;
+    let text = ui::elide(ui, hunk.label(), FontId::proportional(ui::BODY), theme.text, right - left - 6.0);
+    let at = Align2::LEFT_CENTER.anchor_size(pos2(left, y), text.size());
+    painter.galley(at.min, text.clone(), theme.text);
+    ui::elided_tip(ui, at, &text, hunk.label());
+    hit
 }
 
 #[cfg(test)]
@@ -502,6 +765,73 @@ mod tests {
     }
 
     #[test]
+    fn keeps_and_undoes_single_hunks_around_other_edits() {
+        let dir = std::env::temp_dir().join(format!("halo-agent-hunks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| crate::git::exec(&dir, args).unwrap();
+        let write = |text: &str| std::fs::write(dir.join("a.txt"), text.replace('\n', "\r\n")).unwrap();
+        let read = || std::fs::read_to_string(dir.join("a.txt")).unwrap().replace("\r\n", "\n");
+        git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "true"]);
+        write("one\ntwo\nthree\nfour\nfive\nsix\n");
+        run(&dir, Op::Reset, remove).unwrap();
+        write("ONE\ntwo\nthree\nnew\nfour\nsix\n");
+        let seen = run(&dir, Op::Refresh, remove).unwrap();
+        let hunks = seen.hunks["a.txt"].clone();
+        let shape: Vec<_> = hunks.iter().map(|h| (h.old_at, h.new_at, h.old.concat(), h.new.concat())).collect();
+        assert_eq!(shape, [(0, 0, "one\n".into(), "ONE\n".into()), (3, 3, "".into(), "new\n".into()), (4, 5, "five\n".into(), "".into())]);
+
+        let kept = run(&dir, Op::KeepHunk("a.txt".into(), hunks[1].clone()), remove).unwrap();
+        assert!(kept.refused.is_none() && kept.hunks["a.txt"].len() == 2);
+        assert_eq!(read(), "ONE\ntwo\nthree\nnew\nfour\nsix\n");
+
+        write("ONE\ntwo by me\nthree\nnew\nfour\nsix\n");
+        let last = kept.hunks["a.txt"][1].clone();
+        let undone = run(&dir, Op::UndoHunk("a.txt".into(), last), remove).unwrap();
+        assert_eq!((undone.refused, undone.undone), (None, vec![undone.top.join("a.txt")]));
+        assert_eq!(read(), "ONE\ntwo by me\nthree\nnew\nfour\nfive\nsix\n");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap().matches("\r\n").count(), 7);
+
+        write("ONE edited\ntwo\nthree\nnew\nfour\nfive\nsix\n");
+        let refused = run(&dir, Op::UndoHunk("a.txt".into(), hunks[0].clone()), remove).unwrap();
+        assert!(refused.refused.unwrap().contains("no longer matches") && refused.undone.is_empty());
+        assert!(read().starts_with("ONE edited\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_hunks_with_missing_final_newlines_and_restores_them() {
+        let text = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -2 +2,2 @@ fn a() {\n-b\n\\ No newline at end of file\n+b\n+--c\n\\ No newline at end of file\ndiff --git a/y b/y\nold mode 1\n";
+        let files = parse_hunks(text);
+        assert_eq!(files.len(), 2);
+        assert!(files[1].is_empty());
+        let hunk = &files[0][0];
+        assert_eq!((hunk.old_at, hunk.new_at, hunk.old.concat(), hunk.new.concat()), (1, 1, "b".into(), "b\n--c".into()));
+        assert_eq!(restored("a\nb\n--c", "a\nb\n--c", hunk).unwrap(), "a\nb");
+        assert_eq!(restored("a\nb\n--c\nd", "a\nb\n--c", hunk), None);
+        assert_eq!(swap(&["a\n", "b"], 1, &hunk.old, &hunk.new).unwrap(), "a\nb\n--c");
+        assert_eq!(swap(&["a\n", "x"], 1, &hunk.old, &hunk.new), None);
+    }
+
+    #[test]
+    fn edits_saved_in_the_editor_are_told_apart_from_the_agents() {
+        let hunk = |at: usize, old: &str, new: &str| Hunk { old_at: at, new_at: at, old: vec![old.into()], new: vec![new.into()], mine: false };
+        let snap = |hunks: Vec<Hunk>| Snapshot { hunks: [("src/a.rs".to_owned(), hunks)].into(), ..Default::default() };
+        let mine = |s: &Snapshot| s.hunks["src/a.rs"].iter().map(|h| h.mine).collect::<Vec<_>>();
+        let saved = [PathBuf::from("/repo/src/a.rs")];
+        let first = snap(vec![hunk(1, "a", "A"), hunk(9, "b", "B")]);
+        let mut second = snap(vec![hunk(1, "a", "A by me"), hunk(9, "b", "B"), hunk(20, "c", "C")]);
+        claim(Some(&first), &mut second, &saved);
+        assert_eq!(mine(&second), [true, false, true]);
+        let mut third = snap(vec![hunk(1, "a", "A again"), hunk(9, "b", "B"), hunk(20, "c", "C"), hunk(40, "d", "D")]);
+        claim(Some(&second), &mut third, &[]);
+        assert_eq!(mine(&third), [true, false, true, false]);
+        let review = Review { snapshot: Some(third), ..Default::default() };
+        assert!(review.has_own_edits(None) && !review.has_own_edits(Some(&"b.rs".into())));
+    }
+
+    #[test]
     fn non_git_folders_get_a_note() {
         let dir = std::env::temp_dir().join(format!("halo-agent-changes-plain-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -516,7 +846,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut review = Review::default();
         let change = Change { path: "src/a.rs".into(), state: FileState::Modified };
-        review.snapshot = Some(Snapshot { tree: "abc123".into(), entries: vec![(change, Some((3, 1)))], undone: vec![] });
+        review.snapshot = Some(Snapshot { tree: "abc123".into(), entries: vec![(change, Some((3, 1)))], ..Default::default() });
         assert_eq!(review.height(600.0, &Strip::default()), HEADER + ROW + 4.0);
         let frame = |review: &mut Review, events: Vec<Event>| {
             let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 600.0))), events, focused: true, ..Default::default() };
@@ -544,7 +874,7 @@ mod tests {
     fn strip_collapses_resizes_within_limits_and_round_trips() {
         let mut review = Review::default();
         let rows = (0..30).map(|i| (Change { path: format!("f{i}.rs"), state: FileState::Modified }, None)).collect();
-        review.snapshot = Some(Snapshot { tree: "abc".into(), entries: rows, undone: vec![] });
+        review.snapshot = Some(Snapshot { tree: "abc".into(), entries: rows, ..Default::default() });
         let mut strip = Strip::default();
         assert_eq!(review.height(600.0, &strip), 270.0);
         strip.size = Some(5.0);

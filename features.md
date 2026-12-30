@@ -552,7 +552,11 @@ Each of these can be switched off under **Settings > Text Editor**.
   stashes). Files the agent then adds, edits or deletes are listed at the top
   of the panel with A/M/D badges and line counts. Click one to open its diff,
   and **Keep** or **Undo** it per file or all at once (Undo asks first and
-  sends created files to the recycle bin). Click the section's header to
+  sends created files to the recycle bin). The arrow beside an edited file
+  lists its single changes, each with its own **Keep** and **Undo**; click one
+  to go to it. Undoing one leaves the rest of the file alone, and Halo refuses
+  if the text has changed or the change includes edits you saved in Halo.
+  Files with more than 2,000 changed lines have no such list. Click the section's header to
   collapse it and drag its bottom edge to resize it. The palette has **Agent Changes:
   Keep All**, **Undo All**, **Show** and **Reset Baseline**.
 - **Inline chat** (`Ctrl+I`, also in the editor's right-click menu) opens a

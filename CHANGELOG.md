@@ -8,6 +8,9 @@ All notable changes to Halo are documented here. The format follows
 
 ### Added
 
+- Agent Changes lists the single changes in a file, each with its own Keep and
+  Undo. An undo keeps every other edit in the file, and refuses a change that
+  includes your own edits or no longer matches (#125).
 - Inline and next edit suggestions can come from a local model server such as
   llama.cpp or Ollama instead of the CLIs (#127).
 

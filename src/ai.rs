@@ -150,7 +150,7 @@ pub struct AiPanel {
     found: [Option<bool>; 4],
     login_path: bool,
     focused: bool,
-    pub review: crate::agent_changes::Review,
+    review: crate::agent_changes::Review,
     pub mcp: crate::mcp::Manager,
     pending: Option<(String, f64)>,
     menu: Option<String>,
@@ -198,6 +198,14 @@ impl AiPanel {
     fn start(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
         self.review.started(cwd, ctx);
         self.spawn(launch(CLIS[self.tabs[self.tab].cli].1, cwd, &settings.ai_mcp_servers), cwd, ctx);
+    }
+
+    pub fn review(&mut self) -> &mut crate::agent_changes::Review {
+        &mut self.review
+    }
+
+    pub fn saved(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
+        self.review.saved(paths, ctx);
     }
 
     pub fn attach(&mut self, refs: &[Ref], settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
