@@ -542,6 +542,11 @@ Each of these can be switched off under **Settings > Text Editor**.
   `Tab` again applies it. **Next Edit Suggestions** in Settings asks after
   each edit. Both settings are off by default because every request uses the
   CLI's quota.
+- **Local models:** set **Local Model Server** in Settings (for example
+  `http://localhost:11434` for Ollama or `http://localhost:8080` for
+  llama.cpp) and **Local Model** to get both kinds of suggestions from that
+  server instead of the CLIs. Any server with an OpenAI-compatible
+  `/v1/chat/completions` works. Inline chat still uses the CLIs.
 - **Agent Changes**: when a session starts in a Git folder, Halo notes every
   file's content (untracked files too, without touching your index or
   stashes). Files the agent then adds, edits or deletes are listed at the top

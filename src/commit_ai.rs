@@ -12,6 +12,8 @@ const PROMPT: &str = "Write a git commit message for the changes below. Reply wi
     72 characters in the imperative mood, then, only if the change needs it, a blank line and a short body. No quotes, no code \
     fences, no commentary.\n\n";
 
+pub(crate) const UNTRUSTED: &str = "AI requests are off because this folder is not trusted. Trust it first with Workspaces: Manage Workspace Trust.";
+
 pub struct Job {
     rx: Receiver<Result<String, String>>,
     cancel: Arc<AtomicBool>,
@@ -90,7 +92,7 @@ pub(crate) fn invocation(top: &Path) -> Result<(String, Vec<String>), String> {
 
 pub(crate) fn run(top: &Path, (program, args): (String, Vec<String>), input: &str, cancel: &AtomicBool) -> Result<String, String> {
     if crate::trust::locked(top) {
-        return Err("AI requests are off because this folder is not trusted. Trust it first with Workspaces: Manage Workspace Trust.".into());
+        return Err(UNTRUSTED.into());
     }
     let mut child = crate::terminal::hidden_command(&program)
         .env(crate::trust::NO_PLANTED.0, crate::trust::NO_PLANTED.1)

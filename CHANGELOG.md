@@ -6,6 +6,11 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Inline and next edit suggestions can come from a local model server such as
+  llama.cpp or Ollama instead of the CLIs (#127).
+
 ## [0.2.31] - 2026-12-27
 
 ### Changed

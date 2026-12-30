@@ -16,7 +16,7 @@ Settings, profiles, sync and where Halo keeps its files. Keys are in
 
 | Category | What it sets |
 | --- | --- |
-| Text Editor | Font family, font size, tab size, spaces or tabs, minimap, breadcrumbs, code lens, inlay hints, semantic highlighting, format on save and paste, diagnostics and the status bar counts |
+| Text Editor | Font family, font size, tab size, spaces or tabs, minimap, breadcrumbs, code lens, inlay hints, semantic highlighting, format on save and paste, inline suggestions and the local model server that answers them, diagnostics and the status bar counts |
 | Files | Auto save |
 | Appearance | Dark or light theme, every interface and syntax color for each theme, and the commands in the menus and the editor toolbar |
 | Terminal | Default profile and the list of profiles |
