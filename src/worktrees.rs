@@ -10,6 +10,7 @@ use std::time::Duration;
 pub const BAR: f32 = 32.0;
 const FOLDER: &str = "halo/worktrees";
 const NOT_STASHED: [&str; 2] = ["-c", "merge.autoStash=false"];
+const FORWARD: [&str; 4] = ["merge", "-q", "--ff-only", "--no-overwrite-ignore"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tree {
@@ -100,6 +101,89 @@ fn conflicts(dir: &Path) -> Result<Vec<String>, String> {
     Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect())
 }
 
+fn listed(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
+    Ok(read(root, args)?.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect())
+}
+
+fn is_repo(root: &Path, path: &str) -> bool {
+    root.join(path).join(".git").symlink_metadata().is_ok()
+}
+
+fn refuse(tree: &Tree, repos: &[String]) -> Result<(), String> {
+    if repos.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "The session's worktree holds other Git repositories ({}), which cannot be merged and would be lost with the worktree. Move or delete them in {} first.",
+        named(repos),
+        tree.root.display()
+    ))
+}
+
+fn submodules(root: &Path) -> Vec<String> {
+    let found = read(root, &["config", "-f", ".gitmodules", "-z", "--get-regexp", r"^submodule\..*\.path$"]).unwrap_or_default();
+    found.split('\0').filter_map(|e| e.split_once('\n')).map(|(_, path)| path.to_owned()).collect()
+}
+
+fn unpushed(dir: &Path) -> Result<bool, String> {
+    let changed = !read(dir, &["status", "--porcelain", "--untracked-files=all"])?.trim().is_empty();
+    let commits = read(dir, &["rev-list", "--count", "--ignore-missing", "HEAD", "--branches", "--not", "--remotes", "FETCH_HEAD"])?;
+    Ok(changed || commits.trim() != "0" || !read(dir, &["stash", "list"])?.trim().is_empty())
+}
+
+fn unmergeable(tree: &Tree, head: &str) -> Result<Vec<String>, String> {
+    let root = &tree.root;
+    let base = read(root, &["merge-base", "HEAD", head]).unwrap_or_else(|_| head.to_owned());
+    let mut repos = listed(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    repos.retain(|p| p.ends_with('/'));
+    let changes = listed(root, &["diff", "--raw", "--no-renames", "--ignore-submodules=dirty", "-z", base.trim()])?;
+    let known = submodules(root);
+    let linked = changes.chunks_exact(2).filter(|c| c[0].split(' ').nth(1) == Some("160000") && is_repo(root, &c[1]) && !known.contains(&c[1]));
+    repos.extend(linked.map(|c| c[1].clone()));
+    Ok(repos)
+}
+
+fn removable(tree: &Tree) -> Result<(), String> {
+    let root = &tree.root;
+    let mut repos = listed(root, &["ls-files", "--others", "-z"])?;
+    repos.retain(|p| p.ends_with('/'));
+    let tracked = listed(root, &["ls-files", "-s", "-z"])?;
+    let links = tracked.iter().filter_map(|e| Some(e.strip_prefix("160000 ")?.split_once('\t')?.1)).filter(|path| is_repo(root, path));
+    let known = submodules(root);
+    let mut held = vec![];
+    for path in links {
+        if !known.iter().any(|k| k == path) {
+            repos.push(path.to_owned());
+        } else if unpushed(&root.join(path))? {
+            held.push(path.to_owned());
+        }
+    }
+    refuse(tree, &repos)?;
+    if held.is_empty() {
+        return Ok(());
+    }
+    Err(format!("Submodules in the session's worktree have changes or commits that were not pushed: {}. Push or discard them in {} first.", named(&held), root.display()))
+}
+
+fn in_the_way<'a>(root: &Path, path: &'a str) -> Option<&'a str> {
+    let found = |p: &str| root.join(p).symlink_metadata().ok();
+    let parent = path.match_indices('/').map(|(i, _)| &path[..i]).find(|p| found(p).is_some_and(|m| !m.is_dir()));
+    parent.or_else(|| found(path).map(|_| path))
+}
+
+fn hidden(root: &Path, head: &str, mine: &str) -> Result<Vec<String>, String> {
+    let base = read(root, &["merge-base", mine, head]).unwrap_or_else(|_| mine.to_owned());
+    let written = listed(root, &["diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", base.trim(), head])?;
+    let mut specs: Vec<String> = written.iter().filter_map(|p| in_the_way(root, p)).map(|p| format!(":(icase,literal){p}")).collect();
+    specs.dedup();
+    let mut files = vec![];
+    for chunk in specs.chunks(100) {
+        let args: Vec<&str> = ["ls-files", "--others", "-z", "--"].into_iter().chain(chunk.iter().map(String::as_str)).collect();
+        files.extend(listed(root, &args)?);
+    }
+    Ok(files)
+}
+
 fn named(files: &[String]) -> String {
     let more = files.len().saturating_sub(4);
     let shown = files[..files.len() - more].join(", ");
@@ -121,7 +205,7 @@ fn ready(tree: &Tree) -> Result<String, String> {
 }
 
 fn save(tree: &Tree) -> Result<(), String> {
-    if read(&tree.root, &["status", "--porcelain"])?.trim().is_empty() {
+    if read(&tree.root, &["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty"])?.trim().is_empty() {
         return Ok(());
     }
     exec(&tree.root, &["add", "-A"])?;
@@ -130,6 +214,14 @@ fn save(tree: &Tree) -> Result<(), String> {
 
 fn combine(tree: &Tree, onto: &str, head: &str, mine: &str) -> Result<String, String> {
     let root = &tree.root;
+    let hidden = hidden(root, head, mine)?;
+    if !hidden.is_empty() {
+        return Err(format!(
+            "{onto} has files that Git ignores in the session's worktree: {}. Move or delete them in {} first.",
+            named(&hidden),
+            root.display()
+        ));
+    }
     let tried = exec(root, &[&NOT_STASHED[..], &["merge", "-q", "--no-ff", "--no-commit", head]].concat());
     let made = match tried {
         Ok(_) => exec(root, &["write-tree"]).and_then(|written| {
@@ -152,15 +244,17 @@ fn combine(tree: &Tree, onto: &str, head: &str, mine: &str) -> Result<String, St
 
 fn merge(tree: &Tree) -> Result<usize, String> {
     let onto = ready(tree)?;
+    let head = commit_of(&tree.top)?;
+    refuse(tree, &unmergeable(tree, &head)?)?;
     save(tree).map_err(|e| format!("The session's changes could not be committed: {e}"))?;
-    let (head, mine) = (commit_of(&tree.top)?, commit_of(&tree.root)?);
+    let mine = commit_of(&tree.root)?;
     let count = read(&tree.top, &["rev-list", "--count", &mine, &format!("^{head}")])?.trim().parse().unwrap_or(0);
     if count == 0 {
         return Ok(0);
     }
     let next = if holds(&tree.top, &mine, &head)? { mine } else { combine(tree, &onto, &head, &mine)? };
-    exec(&tree.top, &[&NOT_STASHED[..], &["merge", "-q", "--ff-only", &next]].concat())?;
-    let _ = exec(&tree.root, &["merge", "-q", "--ff-only", &next]);
+    exec(&tree.top, &[&NOT_STASHED[..], &FORWARD, &[&next]].concat())?;
+    let _ = exec(&tree.root, &[&FORWARD[..], &[&next]].concat());
     Ok(count)
 }
 
@@ -168,6 +262,7 @@ fn loss(tree: &Tree) -> Result<Loss, String> {
     if !tree.root.is_dir() {
         return Ok(Loss::default());
     }
+    removable(tree)?;
     let files = read(&tree.root, &["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"])?.split('\0').filter(|l| !l.is_empty()).count();
     let head = commit_of(&tree.top)?;
     let commits = read(&tree.root, &["rev-list", "--count", "HEAD", &format!("^{head}")])?.trim().parse().unwrap_or(0);
@@ -188,9 +283,19 @@ fn free(root: &Path) -> Result<(), String> {
     Err(format!("{} is still in use. Close the programs that use it, then remove it again.", root.display()))
 }
 
+fn held_elsewhere(tree: &Tree) -> bool {
+    let own = format!("refs/heads/{}", tree.branch);
+    read(&tree.top, &["for-each-ref", "--format=%(refname)", "--contains", &own, "refs/heads"]).is_ok_and(|out| out.lines().any(|l| l.trim() != own))
+}
+
 fn remove(tree: &Tree, agreed: Loss) -> Result<(), String> {
+    let root = crate::wsl::shell_path(&tree.root);
+    let delete = || exec(&tree.top, &["worktree", "remove", "--force", "--", &root]).map(drop);
     if !tree.root.is_dir() {
-        return exec(&tree.top, &["worktree", "prune"]).map(drop);
+        return delete().or_else(|error| match ops::worktrees(&tree.top) {
+            Ok(all) if all.iter().all(|w| tidy(w.path.clone()) != tree.root) => Ok(()),
+            _ => Err(error),
+        });
     }
     free(&tree.root)?;
     let now = loss(tree)?;
@@ -200,8 +305,8 @@ fn remove(tree: &Tree, agreed: Loss) -> Result<(), String> {
     if now.commits > 0 && read(&tree.root, &["symbolic-ref", "-q", "HEAD"]).is_err() {
         return Err("The worktree has unmerged commits on no branch, so it was kept. Merge them or create a branch there first.".into());
     }
-    exec(&tree.top, &["worktree", "remove", "--force", "--", &crate::wsl::shell_path(&tree.root)])?;
-    if now.commits == 0 && tree.branch.starts_with("halo/") {
+    delete()?;
+    if now.commits == 0 && tree.branch.starts_with("halo/") && held_elsewhere(tree) {
         let _ = exec(&tree.top, &["branch", "-d", "--", &tree.branch]);
     }
     Ok(())
@@ -452,6 +557,150 @@ mod tests {
         assert!(warning(&clean, Loss::default()).starts_with("Everything in it is merged."));
         remove(&clean, Loss::default()).unwrap();
         assert!(exec(&repo.0, &["rev-parse", "--verify", "-q", "halo/gemini-2"]).is_err());
+    }
+
+    #[test]
+    fn ignored_files_are_never_overwritten_by_a_merge() {
+        let repo = Repo::new("ignored");
+        repo.write(".gitignore", "out/\n.env\n*.key\n");
+        repo.commit("ignore");
+        let tree = create(&repo.0, "claude").unwrap();
+        repo.write(".env", "my secret\n");
+        std::fs::write(tree.root.join(".env"), "agent\n").unwrap();
+        exec(&tree.root, &["add", "-f", ".env"]).unwrap();
+        let head = commit_of(&repo.0);
+        assert!(merge(&tree).unwrap_err().contains(".env"));
+        assert_eq!((repo.text(".env").as_str(), commit_of(&repo.0)), ("my secret\n", head));
+
+        let other = create(&repo.0, "codex").unwrap();
+        std::fs::write(other.root.join("a.txt"), "agent\n").unwrap();
+        std::fs::write(other.root.join("b.key"), "kept\n").unwrap();
+        std::fs::write(other.root.join("out"), "kept\n").unwrap();
+        exec(&other.root, &["config", "core.excludesFile", &repo.0.join("sub/ignore").to_string_lossy()]).unwrap();
+        repo.write("sub/ignore", "out\n");
+        repo.write("b.key", "mine\n");
+        std::fs::create_dir_all(repo.0.join("out")).unwrap();
+        repo.write("out/x.txt", "mine\n");
+        exec(&repo.0, &["add", "-f", "b.key", "out/x.txt"]).unwrap();
+        exec(&repo.0, &["commit", "-q", "-m", "mine"]).unwrap();
+        let error = merge(&other).unwrap_err();
+        assert!(error.contains("b.key") && error.contains("out"), "{error}");
+        let kept = |name: &str| std::fs::read_to_string(other.root.join(name)).unwrap();
+        assert_eq!((kept("b.key").as_str(), kept("out").as_str()), ("kept\n", "kept\n"));
+        std::fs::remove_file(other.root.join("b.key")).unwrap();
+        std::fs::remove_file(other.root.join("out")).unwrap();
+        assert_eq!(merge(&other), Ok(1));
+        assert_eq!((repo.text("a.txt").as_str(), repo.text("b.key").as_str()), ("agent\n", "mine\n"));
+    }
+
+    #[test]
+    fn a_file_the_session_untracked_only_stops_a_merge_that_would_write_it() {
+        let repo = Repo::new("untracked");
+        repo.write(".env", "old\n");
+        repo.commit("env");
+        let tree = create(&repo.0, "claude").unwrap();
+        exec(&tree.root, &["rm", "-q", "--cached", ".env"]).unwrap();
+        std::fs::write(tree.root.join(".gitignore"), "out/\n.env\n").unwrap();
+        std::fs::write(tree.root.join(".env"), "session\n").unwrap();
+        save(&tree).unwrap();
+        let (head, kept) = (commit_of(&repo.0).unwrap(), || std::fs::read_to_string(tree.root.join(".env")).unwrap());
+        repo.write(".env", "changed\n");
+        repo.commit("change env");
+        assert!(merge(&tree).unwrap_err().contains(".env"));
+        assert_eq!(kept(), "session\n");
+        exec(&repo.0, &["reset", "-q", "--hard", &head]).unwrap();
+        repo.write("a.txt", "moved on\n");
+        repo.commit("move on");
+        assert_eq!((merge(&tree), kept().as_str()), (Ok(1), "session\n"));
+    }
+
+    #[test]
+    fn submodules_merge_and_are_removed_once_pushed() {
+        let (lib, repo) = (Repo::new("lib"), Repo::new("submodule"));
+        let local = ["-c", "protocol.file.allow=always", "submodule", "-q"];
+        exec(&repo.0, &[&local[..], &["add", &lib.0.to_string_lossy(), "vendor"]].concat()).unwrap();
+        repo.commit("vendor");
+        let tree = create(&repo.0, "claude").unwrap();
+        exec(&tree.root, &[&local[..], &["update", "--init"]].concat()).unwrap();
+        assert_eq!((merge(&tree), loss(&tree)), (Ok(0), Ok(Loss::default())));
+
+        let vendor = tree.root.join("vendor");
+        std::fs::write(vendor.join("a.txt"), "newer\n").unwrap();
+        assert!(loss(&tree).unwrap_err().contains("vendor"));
+        exec(&vendor, &["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-am", "newer"]).unwrap();
+        assert_eq!(merge(&tree), Ok(1));
+        assert_eq!(exec(&repo.0, &["rev-parse", "HEAD:vendor"]).unwrap().trim(), commit_of(&vendor).unwrap());
+        assert!(remove(&tree, Loss::default()).unwrap_err().contains("not pushed") && vendor.is_dir());
+        exec(&vendor, &["push", "-q", "origin", "HEAD:refs/heads/next"]).unwrap();
+        assert_eq!(loss(&tree), Ok(Loss::default()));
+        remove(&tree, Loss::default()).unwrap();
+        assert!(!tree.root.exists() && exec(&repo.0, &["ls-files", "vendor"]).unwrap() == "vendor\n");
+    }
+
+    #[test]
+    fn repositories_inside_a_worktree_stop_merging_and_removing() {
+        let repo = Repo::new("nested");
+        let tree = create(&repo.0, "claude").unwrap();
+        let start = |name: &str| {
+            let dir = tree.root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            exec(&dir, &["init", "-q"]).unwrap();
+            std::fs::write(dir.join("only.txt"), "only copy\n").unwrap();
+            exec(&dir, &["add", "-A"]).unwrap();
+            exec(&dir, &["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "inner"]).unwrap();
+            dir
+        };
+        let refused = |name: &str| {
+            assert!(merge(&tree).unwrap_err().contains(name) && loss(&tree).unwrap_err().contains(name));
+            assert!(remove(&tree, Loss { files: 99, commits: 99 }).unwrap_err().contains(name));
+            assert!(tree.root.join(name).join("only.txt").is_file() && !repo.0.join(name).exists());
+        };
+        let inner = start("inner");
+        refused("inner");
+        exec(&tree.root, &["add", "-A"]).unwrap();
+        exec(&tree.root, &["commit", "-q", "-m", "gitlink"]).unwrap();
+        refused("inner");
+        std::fs::rename(&inner, repo.0.join("sub/moved")).unwrap();
+
+        std::fs::write(tree.root.join("new.txt"), "new\n").unwrap();
+        let ignored = start("out/cloned");
+        assert!(merge(&tree).is_ok() && repo.text("new.txt") == "new\n" && !repo.0.join("inner").exists());
+        assert!(remove(&tree, Loss::default()).unwrap_err().contains("out/cloned") && ignored.join("only.txt").is_file());
+    }
+
+    #[test]
+    fn a_branch_only_the_checkout_stands_on_is_kept() {
+        let repo = Repo::new("detached");
+        let tree = create(&repo.0, "claude").unwrap();
+        std::fs::write(tree.root.join("a.txt"), "agent\n").unwrap();
+        save(&tree).unwrap();
+        exec(&repo.0, &["checkout", "-q", "--detach", "halo/claude-1"]).unwrap();
+        remove(&tree, loss(&tree).unwrap()).unwrap();
+        exec(&repo.0, &["checkout", "-q", "trunk"]).unwrap();
+        assert_eq!(exec(&repo.0, &["show", "halo/claude-1:a.txt"]).unwrap(), "agent\n");
+    }
+
+    #[test]
+    fn removing_a_missing_worktree_leaves_the_other_missing_ones() {
+        let repo = Repo::new("missing");
+        let (gone, away) = (create(&repo.0, "claude").unwrap(), create(&repo.0, "claude").unwrap());
+        let drive = repo.0.join("sub/away");
+        std::fs::remove_dir_all(&gone.root).unwrap();
+        std::fs::rename(&away.root, &drive).unwrap();
+        remove(&gone, Loss::default()).unwrap();
+        std::fs::rename(&drive, &away.root).unwrap();
+        assert_eq!(list(&repo.0).unwrap(), [away]);
+        assert_eq!(remove(&gone, Loss::default()), Ok(()));
+    }
+
+    #[test]
+    fn new_files_are_saved_when_status_hides_them() {
+        let repo = Repo::new("hidden");
+        exec(&repo.0, &["config", "status.showUntrackedFiles", "no"]).unwrap();
+        let tree = create(&repo.0, "claude").unwrap();
+        std::fs::write(tree.root.join("new.txt"), "new\n").unwrap();
+        assert_eq!(merge(&tree), Ok(1));
+        assert_eq!(repo.text("new.txt"), "new\n");
     }
 
     #[test]

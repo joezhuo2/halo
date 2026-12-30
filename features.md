@@ -526,10 +526,15 @@ Each of these can be switched off under **Settings > Text Editor**.
   ignored files are not copied. The bar under the tabs has two buttons:
   - **Merge into Your Checkout** commits what the session left uncommitted
     and merges its branch into your current branch. If that would conflict, or
-    touch files you have not committed, nothing in your checkout changes and
-    Halo says why.
+    touch files you have not committed or that Git ignores, nothing in your
+    checkout changes and Halo says why.
   - **Remove Worktree** always asks first and says what is not merged.
     Unmerged commits stay on the branch.
+
+  Halo refuses both while the worktree holds another Git repository that would
+  be lost, such as one the session cloned there.
+  Submodules can be merged, but the worktree is not
+  removed while one has changes or commits that were not pushed.
 
   Closing the tab keeps the worktree; the **+** menu opens it again, also after
   a restart. Worktrees live outside the repository, in `halo/worktrees` in your
