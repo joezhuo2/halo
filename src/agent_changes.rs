@@ -43,6 +43,7 @@ struct Hunk {
     old: Vec<String>,
     new: Vec<String>,
     mine: bool,
+    unsure: bool,
 }
 
 impl Hunk {
@@ -255,15 +256,20 @@ fn one_hunk(repo: &Repo, path: &str, hunk: &Hunk, act: fn(&Repo, &str, &Hunk) ->
     }
 }
 
+fn same_file(a: &Path, b: &Path) -> bool {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    a == b || name(a) == name(b) && a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+}
+
 fn claim(before: Option<&Snapshot>, now: &mut Snapshot, saved: &[PathBuf]) {
     let none = vec![];
     for (path, hunks) in &mut now.hunks {
         let known = before.and_then(|b| b.hunks.get(path)).unwrap_or(&none);
-        let touched = saved.iter().any(|p| p.ends_with(path));
+        let touched = saved.iter().any(|p| same_file(p, &now.top.join(path)));
         for hunk in hunks {
-            hunk.mine = match known.iter().filter(|k| k.same(hunk)).min_by_key(|k| k.old_at.abs_diff(hunk.old_at)) {
-                Some(same) => same.mine,
-                None => touched || known.iter().any(|k| k.mine && k.near(hunk)),
+            (hunk.mine, hunk.unsure) = match known.iter().filter(|k| k.same(hunk)).min_by_key(|k| k.old_at.abs_diff(hunk.old_at)) {
+                Some(same) => (same.mine, same.unsure),
+                None => (touched || known.iter().any(|k| k.mine && k.near(hunk)), before.is_none() || known.iter().any(|k| k.unsure && k.near(hunk))),
             };
         }
     }
@@ -336,6 +342,7 @@ pub struct Review {
     wait: Duration,
     alive: bool,
     confirm: Option<Option<String>>,
+    doubt: Option<(String, Hunk)>,
     worktree: bool,
     open: HashSet<String>,
     saved: Vec<PathBuf>,
@@ -357,7 +364,7 @@ impl Review {
     }
 
     pub fn saved(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
-        if self.snapshot.is_some() && !paths.is_empty() {
+        if (self.snapshot.is_some() || self.job.is_some()) && !paths.is_empty() {
             self.saved.extend_from_slice(paths);
             self.run(Op::Refresh, ctx);
         }
@@ -506,7 +513,7 @@ impl Review {
         if busy {
             ui::spinner(ui, pos2(head.right() - 80.0, y), 5.0, theme.text_dim);
         }
-        let (mut op, mut confirm) = (None, None);
+        let (mut op, mut confirm, mut doubt) = (None, None, None);
         match crate::scm::buttons(ui, theme, head, !busy, &ALL) {
             Some(0) => op = Some(Op::Refresh),
             Some(1) => op = Some(Op::Keep(None)),
@@ -579,9 +586,10 @@ impl Review {
                     match hunk_row(ui, theme, rect, id.with(i), hunk, &change.path, busy) {
                         Some(0) => op = Some(Op::KeepHunk(change.path.clone(), hunk.clone())),
                         Some(1) if hunk.mine => ui::notify(format!("This change in {} includes your own edits, so it was not undone. Edit the file by hand to change it.", change.path)),
-                        Some(1) if self.unsaved.iter().any(|p| p.ends_with(&change.path)) => {
+                        Some(1) if self.unsaved.iter().any(|p| same_file(p, &snapshot.top.join(&change.path))) => {
                             ui::notify(format!("{} has unsaved edits. Save them, then undo the change.", change.path));
                         }
+                        Some(1) if hunk.unsure => doubt = Some((change.path.clone(), hunk.clone())),
                         Some(1) => op = Some(Op::UndoHunk(change.path.clone(), hunk.clone())),
                         Some(_) => cmds.extend([Command::OpenPath(snapshot.top.join(&change.path)), Command::GoTo(hunk.new_at + 1, 1)]),
                         None => {}
@@ -595,22 +603,31 @@ impl Review {
         if confirm.is_some() {
             self.confirm = confirm;
         }
+        if doubt.is_some() {
+            self.doubt = doubt;
+        }
     }
 
     fn has_own_edits(&self, target: Option<&String>) -> bool {
         let Some(snapshot) = &self.snapshot else { return false };
-        snapshot.hunks.iter().any(|(path, hunks)| target.is_none_or(|t| t == path) && hunks.iter().any(|h| h.mine))
+        snapshot.hunks.iter().any(|(path, hunks)| target.is_none_or(|t| t == path) && hunks.iter().any(|h| h.mine || h.unsure))
     }
 
     pub fn dialog(&mut self, ui: &Ui) {
+        if let Some((path, hunk)) = self.doubt.clone() {
+            let text = format!("This change in {path} was made before the worktree was opened here, so it may include your own edits. Undo it?");
+            if let Some(confirmed) = ask(ui, "Undo change", |ui| drop(ui.label(text))) {
+                self.doubt = None;
+                if confirmed {
+                    self.run(Op::UndoHunk(path, hunk), ui.ctx());
+                }
+            }
+            return;
+        }
         let Some(target) = self.confirm.clone() else { return };
         let count = self.count();
         let own = self.has_own_edits(target.as_ref());
-        let mut choice = None;
-        let modal = ui::modal(ui.ctx(), "agent_changes_undo", ui::Enter::Primary, |ui, keys| {
-            ui::outline(ui);
-            ui.set_width(360.0);
-            ui.heading("Undo agent changes");
+        let choice = ask(ui, "Undo agent changes", |ui| {
             ui.label(match &target {
                 Some(path) => format!("Undo the agent's changes to {path}?"),
                 None => format!("Undo all {count} agent changes?"),
@@ -619,19 +636,7 @@ impl Review {
             if own {
                 ui.label("Your own edits to these files since then are undone too. To keep them, undo single changes instead.");
             }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if keys.primary(ui, "Undo", true) {
-                    choice = Some(true);
-                }
-                if ui.button("Cancel").clicked() {
-                    choice = Some(false);
-                }
-            });
         });
-        if choice.is_none() && modal.should_close() {
-            choice = Some(false);
-        }
         if let Some(confirmed) = choice {
             self.confirm = None;
             if confirmed {
@@ -639,6 +644,29 @@ impl Review {
             }
         }
     }
+}
+
+fn ask(ui: &Ui, title: &str, body: impl FnOnce(&mut Ui)) -> Option<bool> {
+    let mut choice = None;
+    let modal = ui::modal(ui.ctx(), "agent_changes_undo", ui::Enter::Primary, |ui, keys| {
+        ui::outline(ui);
+        ui.set_width(360.0);
+        ui.heading(title);
+        body(ui);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if keys.primary(ui, "Undo", true) {
+                choice = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                choice = Some(false);
+            }
+        });
+    });
+    if choice.is_none() && modal.should_close() {
+        choice = Some(false);
+    }
+    choice
 }
 
 fn hunk_row(ui: &mut Ui, theme: &Theme, rect: Rect, id: Id, hunk: &Hunk, path: &str, busy: bool) -> Option<usize> {
@@ -834,8 +862,8 @@ mod tests {
 
     #[test]
     fn edits_saved_in_the_editor_are_told_apart_from_the_agents() {
-        let hunk = |at: usize, old: &str, new: &str| Hunk { old_at: at, new_at: at, old: vec![old.into()], new: vec![new.into()], mine: false };
-        let snap = |hunks: Vec<Hunk>| Snapshot { hunks: [("src/a.rs".to_owned(), hunks)].into(), ..Default::default() };
+        let hunk = |at: usize, old: &str, new: &str| Hunk { old_at: at, new_at: at, old: vec![old.into()], new: vec![new.into()], ..Default::default() };
+        let snap = |hunks: Vec<Hunk>| Snapshot { top: "/repo".into(), hunks: [("src/a.rs".to_owned(), hunks)].into(), ..Default::default() };
         let mine = |s: &Snapshot| s.hunks["src/a.rs"].iter().map(|h| h.mine).collect::<Vec<_>>();
         let saved = [PathBuf::from("/repo/src/a.rs")];
         let first = snap(vec![hunk(1, "a", "A"), hunk(9, "b", "B")]);
@@ -845,6 +873,14 @@ mod tests {
         let mut third = snap(vec![hunk(1, "a", "A again"), hunk(9, "b", "B"), hunk(20, "c", "C"), hunk(40, "d", "D")]);
         claim(Some(&second), &mut third, &[]);
         assert_eq!(mine(&third), [true, false, true, false]);
+        let mut elsewhere = snap(vec![hunk(1, "a", "A by the agent")]);
+        claim(Some(&snap(vec![])), &mut elsewhere, &[PathBuf::from("/other/src/a.rs")]);
+        assert_eq!((mine(&elsewhere), elsewhere.hunks["src/a.rs"][0].unsure), (vec![false], false));
+        let mut reopened = snap(vec![hunk(1, "a", "A")]);
+        claim(None, &mut reopened, &[]);
+        let mut later = snap(vec![hunk(1, "a", "A"), hunk(9, "b", "B")]);
+        claim(Some(&reopened), &mut later, &[]);
+        assert_eq!(later.hunks["src/a.rs"].iter().map(|h| (h.mine, h.unsure)).collect::<Vec<_>>(), [(false, true), (false, false)]);
         let review = Review { snapshot: Some(third), ..Default::default() };
         assert!(review.has_own_edits(None) && !review.has_own_edits(Some(&"b.rs".into())));
     }

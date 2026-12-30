@@ -575,7 +575,8 @@ Each of these can be switched off under **Settings > Text Editor**.
   sends created files to the recycle bin). The arrow beside an edited file
   lists its single changes, each with its own **Keep** and **Undo**; click one
   to go to it. Undoing one leaves the rest of the file alone, and Halo refuses
-  if the text has changed or the change includes edits you saved in Halo.
+  if the text has changed or the change includes edits you saved in Halo. In a
+  worktree you opened again, it asks first for changes that were already there.
   Files with more than 2,000 changed lines have no such list. Click the section's header to
   collapse it and drag its bottom edge to resize it. The palette has **Agent Changes:
   Keep All**, **Undo All**, **Show** and **Reset Baseline**.
