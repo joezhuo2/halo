@@ -147,6 +147,11 @@ impl Tab {
             n => format!("{} {n}", CLIS[self.cli].0),
         }
     }
+
+    fn stop(&mut self) {
+        self.session = None;
+        self.watch = Watch::default();
+    }
 }
 
 fn badge_color(theme: &Theme, badge: Badge) -> Color32 {
@@ -458,7 +463,7 @@ impl AiPanel {
             None => {}
         }
         if let Some(agreed) = held.dialog(ui) {
-            tab.session = None;
+            tab.stop();
             held.remove(agreed, ui.ctx());
         }
     }
@@ -522,6 +527,7 @@ impl AiPanel {
         let tab = &mut self.tabs[self.tab];
         match Terminal::spawn_with(TERMINAL_ID + tab.id, &tab.label(), &program, &args, cwd, &env, ctx.clone()) {
             Ok(terminal) => {
+                tab.stop();
                 tab.session = Some(terminal);
                 tab.error = None;
                 tab.booting = true;
@@ -605,7 +611,7 @@ impl AiPanel {
                     }
                     if self.tabs[self.tab].session.is_some() {
                         if ui::icon_button(ui, theme, icons::STOP, 24.0, false, "Stop Session").clicked() {
-                            self.tabs[self.tab].session = None;
+                            self.tabs[self.tab].stop();
                         }
                         start |= ui::icon_button(ui, theme, icons::ARROW_CLOCKWISE, 24.0, false, "Restart Session").clicked();
                     }
@@ -774,6 +780,17 @@ mod tests {
         assert_eq!(panel.tabs[0].session.is_some(), cfg!(windows));
         assert_eq!(install(2).1.last().unwrap().split(' ').next_back(), Some("@google/gemini-cli"));
         assert!(install(3).1.iter().any(|a| a.ends_with("opencode-ai")));
+    }
+
+    #[test]
+    fn a_stopped_session_is_no_longer_working() {
+        let mut panel = AiPanel::default();
+        panel.ensure();
+        let signs = crate::ai_watch::Signs { written: 1, bells: 0, typed: None, entered: true, alive: true };
+        panel.tabs[0].watch.step(Instant::now(), signs, String::new);
+        assert!(panel.tabs[0].watch.working());
+        panel.tabs[0].stop();
+        assert!(!panel.tabs[0].watch.working());
     }
 
     #[test]
