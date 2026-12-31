@@ -240,7 +240,7 @@ fn hidden(name: &str) -> bool {
     name.starts_with('.') && name != ".well-known"
 }
 
-fn decode(text: &str) -> Option<String> {
+pub(crate) fn decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
