@@ -257,13 +257,55 @@ fn shell(command: &str, tree: &Path, tag: &str) -> std::process::Command {
 }
 
 #[cfg(windows)]
-fn unknown(command: &str, tree: &Path, line: &[u8]) -> bool {
-    const NAME: &str = "halo-bisect-missing";
+const NAME: &str = "halo-bisect-missing";
+
+#[cfg(windows)]
+fn said() -> &'static [Vec<u8>; 2] {
     static SAID: std::sync::OnceLock<[Vec<u8>; 2]> = std::sync::OnceLock::new();
-    let [program, folder] = SAID.get_or_init(|| [NAME.to_owned(), format!("{NAME}\\x")].map(|probe| {
+    SAID.get_or_init(|| [NAME.to_owned(), format!("{NAME}\\x")].map(|probe| {
         let said = crate::terminal::hidden_command("cmd.exe").args(["/d", "/c", &probe]).output().map(|o| o.stderr).unwrap_or_default();
         said.split(|b| *b == b'\n').next().unwrap_or_default().trim_ascii().to_vec()
-    }));
+    }))
+}
+
+#[cfg(windows)]
+fn absent(command: &str, tree: &Path) -> Option<String> {
+    const BUILT_IN: [&str; 47] = [
+        "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo", "endlocal", "erase", "exit", "for", "ftype", "goto", "if", "md",
+        "mkdir", "mklink", "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren", "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title",
+        "type", "ver", "verify", "vol", "dpath", "keys", "append", "else",
+    ];
+    let mut rest = command.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '@' | '('));
+    if rest.get(..5).is_some_and(|word| word.eq_ignore_ascii_case("call ")) {
+        rest = rest[5..].trim_start();
+    }
+    let word = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+        None => rest.split([' ', '\t', '&', '|', '<', '>', '(', ')', ',', ';', '=', '/']).next().unwrap_or_default(),
+    };
+    let lower = word.to_ascii_lowercase();
+    let script = [".cmd", ".bat", ".exe", ".com"].iter().any(|end| lower.ends_with(end));
+    let built_in = !script && lower.split(['.', '\\', ':']).next().is_some_and(|stem| BUILT_IN.contains(&stem));
+    if word.is_empty() || word.ends_with(':') || word.contains(['%', '^', '!']) || built_in {
+        return None;
+    }
+    let ends = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+    let holds = |dir: &Path| {
+        std::iter::once("").chain(ends.split(';')).any(|end| std::fs::symlink_metadata(dir.join(format!("{word}{end}"))).is_ok_and(|found| !found.is_dir()))
+    };
+    let path = crate::login_path::get().unwrap_or_default();
+    let found = holds(tree) || (!word.contains(['\\', ':']) && std::env::split_paths(&path).any(|dir| holds(&dir)));
+    (!found).then(|| word.to_owned())
+}
+
+#[cfg(not(windows))]
+fn absent(_: &str, _: &Path) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn unknown(command: &str, tree: &Path, line: &[u8]) -> bool {
+    let [program, folder] = said();
     let line = line.trim_ascii();
     let named = program.windows(NAME.len()).position(|w| w == NAME.as_bytes())
         .and_then(|at| line.strip_prefix(&program[..at])?.strip_suffix(&program[at + NAME.len()..]));
@@ -283,6 +325,12 @@ fn test(command: &str, top: &Path, tree: &Path, control: &Control) -> Result<Opt
     }
     let tag = format!("HALO_BISECT={}", tree.file_name().unwrap_or_default().to_string_lossy());
     let (done, ended) = channel();
+    let local = wsl::parse(tree).is_none();
+    #[cfg(windows)]
+    if local {
+        said();
+    }
+    let absent = if local { absent(command, tree) } else { None };
     let mut child = {
         let mut control = control.0.lock().unwrap();
         if control.0 {
@@ -294,12 +342,12 @@ fn test(command: &str, top: &Path, tree: &Path, control: &Control) -> Result<Opt
     };
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [child.stdout.take().map(|p| Box::new(p) as _), child.stderr.take().map(|p| Box::new(p) as _)];
     let missing = Arc::<AtomicBool>::default();
-    for (errors, pipe) in [false, true].into_iter().zip(pipes).filter_map(|(errors, pipe)| Some((errors, pipe?))) {
+    for pipe in pipes.into_iter().flatten() {
         let (done, missing) = (done.clone(), missing.clone());
-        let (command, tree, local) = (command.to_owned(), tree.to_path_buf(), wsl::parse(tree).is_none());
+        let (command, tree) = (command.to_owned(), tree.to_path_buf());
         std::thread::spawn(move || {
             for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
-                if errors && local && unknown(&command, &tree, &line) {
+                if local && unknown(&command, &tree, &line) {
                     missing.store(true, Ordering::Relaxed);
                 }
                 output::log(CHANNEL, String::from_utf8_lossy(&line).trim_end_matches('\r'));
@@ -316,7 +364,10 @@ fn test(command: &str, top: &Path, tree: &Path, control: &Control) -> Result<Opt
         let _ = ended.recv_timeout(Duration::from_secs(1));
     }
     let code = status?.code();
-    Ok(if code == Some(1) && missing.load(Ordering::Relaxed) { Some(127) } else { code })
+    if let Some(program) = absent.as_ref().filter(|_| code == Some(1)) {
+        output::log(CHANNEL, format!("{program} was not found in this commit or on PATH."));
+    }
+    Ok(if code == Some(1) && (absent.is_some() || missing.load(Ordering::Relaxed)) { Some(127) } else { code })
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -809,13 +860,32 @@ mod tests {
         }
         let command = if cfg!(windows) { ".\\check.cmd" } else { "./check.cmd" };
         let stopped = |state: &State| matches!(&state.stage, Stage::Failed(e) if e.contains("could not be started"));
-        let state = repo.auto(1, 7, command);
+        for errors in ["", " 2>&1", " > log.txt 2>&1"] {
+            let state = repo.auto(1, 7, &format!("{command}{errors}"));
+            assert!(stopped(&state), "{errors}: {:?}", state.stage);
+        }
+        let state = repo.auto(1, 7, if cfg!(windows) { "cd . && .\\check.cmd 2>&1" } else { "cd . && ./check.cmd 2>&1" });
         assert!(stopped(&state), "{:?}", state.stage);
         let state = repo.auto(5, 7, command);
         assert_eq!((state.stage.clone(), state.current.as_ref().unwrap().subject.as_str()), (Stage::Found, "commit 6"));
         let state = repo.auto(5, 7, if cfg!(windows) { "tools\\check.cmd" } else { "tools/check.cmd" });
         assert!(stopped(&state), "{:?}", state.stage);
         repo.clean(&state);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_program_that_is_nowhere_counts_as_absent() {
+        let dir = std::env::temp_dir().join(format!("halo-bisect-absent-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("my tools")).unwrap();
+        std::fs::write(dir.join("my tools").join("check.cmd"), "").unwrap();
+        for command in ["", "exit 1", "echo.x", "cd..", "@if exist a b", "(findstr x y)", "cmd /c x", "%TOOL% x", "\"my tools\\check.cmd\" x", "call \"my tools\\check\""] {
+            assert_eq!(absent(command, &dir), None, "{command}");
+        }
+        for (command, program) in [(".\\check.cmd > log.txt 2>&1", ".\\check.cmd"), ("call no-such-tool x", "no-such-tool"), ("start.cmd>log.txt", "start.cmd"), ("\"my tools\\no.cmd\" x", "my tools\\no.cmd")] {
+            assert_eq!(absent(command, &dir).as_deref(), Some(program), "{command}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
