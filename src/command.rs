@@ -1069,7 +1069,8 @@ pub fn all() -> Vec<Command> {
     ];
     let at = commands.iter().position(|c| *c == ShowDocker).unwrap_or_default() + 1;
     commands.splice(at..at, crate::docker::OPS.map(Docker));
-    commands.extend((1..=crate::editor::hotkey_files::SLOTS as u8).map(OpenHotkeyFile));
+    let at = commands.iter().position(|c| *c == EditHotkeyFiles).unwrap_or_default() + 1;
+    commands.splice(at..at, (1..=crate::editor::hotkey_files::SLOTS as u8).map(OpenHotkeyFile));
     commands.extend(GitCommand::ALL.iter().copied().map(Git));
     commands.extend([LiveShareStart, LiveShareStop, LiveShareJoin, LiveShareCopyCode, LiveShareFollow]);
     commands.extend(std::iter::once(ShowDatabase).chain(crate::database::Op::PALETTE.iter().copied().map(Database)));

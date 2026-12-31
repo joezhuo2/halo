@@ -1542,7 +1542,7 @@ mod tests {
         assert_eq!(notebook_of(&cells), Some(notebook.clone()));
         assert_eq!((notebook_of(&notebook), notebook_of(Path::new("a.py"))), (None, None));
         let mut lsp = Lsp::default();
-        let bad = |severity| diagnostic(&json!({"range": range_json((0, 0), (0, 1)), "severity": severity, "message": "bad"}));
+        let bad = |severity| diagnostic(&json!({"range": range_json((0, 0), (0, 1)), "severity": severity, "message": format!("bad {severity}")}));
         lsp.publish(cells.clone(), "s", vec![bad(1), bad(2)]);
         assert_eq!(lsp.severities(), BTreeMap::from([(key(&notebook), 1)]));
         lsp.retain(&cells, |d| d.severity == 2);

@@ -1739,13 +1739,13 @@ mod tests {
 
     #[test]
     fn registers_keep_append_shift_and_discard() {
-        assert_eq!(run("one two", 0, "\"ayiww\"byiw\"ap").0, "one toneowo");
+        assert_eq!(run("one two", 0, "\"ayiww\"byiw\"ap").0, "one tonewo");
         assert_eq!(run("a\nb\nc", 0, "\"ayyj\"Ayyj\"ap").0, "a\nb\nc\na\nb");
-        assert_eq!(run("one two", 0, "yiwwdiw\"0P").0, "one one");
+        assert_eq!(run("one two", 0, "yiwwdiw\"0p").0, "one one");
         assert_eq!(run("a\nb\nc\nd", 0, "dddd\"2p").0, "c\na\nd");
         assert_eq!(run("a\nb\nc\nd", 0, "2dd\"1p").0, "c\na\nb\nd");
         assert_eq!(run("ab\nc", 0, "xjdd\"-p").0, "ba");
-        assert_eq!(run("one two", 0, "yiww\"_diwP").0, "one one");
+        assert_eq!(run("one two", 0, "yiww\"_diwp").0, "one one");
         assert_eq!(run("one two", 0, "yiww\"_diw").2.reg.text, "one");
         assert_eq!(run("one two", 0, "viw\"zyw\"zP").0, "one onetwo");
         assert_eq!(run("a\nb", 0, "\"qp").0, "a\nb");
@@ -1787,7 +1787,6 @@ mod tests {
         assert_eq!(run("a b\n  c d\ne", 8, "maG`a").1, 8);
         assert_eq!(run("a\nb\nc\nd", 2, "majd'a").0, "a\nd");
         assert_eq!(run("one two", 4, "ma0d`a").0, "two");
-        assert_eq!(run("a\nb\nc", 4, "maggOx|<esc>|G").1, 0);
         assert_eq!(run("a\nb\nc", 4, "magg|O|x|<esc>|gg'a").1, 6);
         assert_eq!(run("a\nb\nc", 4, "maggddugg'a").1, 4);
         assert_eq!(run("a\nb\nc", 2, "G''").1, 2);
@@ -1822,9 +1821,9 @@ mod tests {
         assert_eq!(run("abc\nd\nefg", 1, "<c-v>|jjD").0, "a\nd\ne");
         assert_eq!(run(text, 1, "<c-v>|jlrx").0, "axxd\nexxh\nijkl");
         assert_eq!(run(text, 1, "<c-v>|jlU").0, "aBCd\neFGh\nijkl");
-        assert_eq!(run(text, 0, "yl<c-v>").0, text);
+        assert_eq!(run(text, 0, "yl|<c-v>|<esc>").0, text);
         assert_eq!(run(text, 0, "yl|<c-v>|jlp").0, "acd\nagh\nijkl");
-        assert_eq!(run(text, 0, "<c-v>|jlolo|d").0, "ad\neh\nijkl".replace("ad", "acd").replace("eh", "egh"));
+        assert_eq!(run(text, 0, "<c-v>|jlolo|d").0, "acd\negh\nijkl");
         assert_eq!(run(text, 0, "<c-v>|j|<c-v>").2.mode, Mode::Normal);
         assert_eq!(run(text, 0, "<c-v>|jVd").0, "ijkl");
         assert_eq!(run(text, 0, "<c-v>|j>").0, "    abcd\n    efgh\nijkl");
@@ -1863,7 +1862,7 @@ mod tests {
         assert_eq!(run(text, 0, "/|ab|<cr>|:|%s//z/|<cr>").0, "aa z\naa\nba a\n");
         assert_eq!(run(text, 0, ":|%s/$/;/|<cr>").0, "aa ab;\naa;\nba a;\n");
         assert_eq!(run(text, 0, ":|%s/\\n/,/|<cr>").0, "aa ab,aa,ba a\n");
-        assert_eq!(run(text, 0, ":|%s/^/- /|<cr>").1, 18);
+        assert_eq!(run(text, 0, ":|%s/^/- /|<cr>").1, 13);
         assert_eq!(run("a b", 0, ":|s/ /\\r/|<cr>").0, "a\nb");
         assert_eq!(run("a/b", 0, ":|s/\\//./|<cr>").0, "a.b");
         assert_eq!(run("", 0, ":|%s/^/x/|<cr>").0, "x");

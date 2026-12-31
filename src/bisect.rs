@@ -286,7 +286,8 @@ fn absent(command: &str, tree: &Path) -> Option<String> {
     let lower = word.to_ascii_lowercase();
     let script = [".cmd", ".bat", ".exe", ".com"].iter().any(|end| lower.ends_with(end));
     let built_in = !script && lower.split(['.', '\\', ':']).next().is_some_and(|stem| BUILT_IN.contains(&stem));
-    if word.is_empty() || word.ends_with(':') || word.contains(['%', '^', '!']) || built_in {
+    let redirected = word.bytes().all(|b| b.is_ascii_digit()) && rest[word.len()..].starts_with(['<', '>']);
+    if word.is_empty() || word.ends_with(':') || word.contains(['%', '^', '!', '"']) || built_in || redirected {
         return None;
     }
     let ends = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
@@ -879,7 +880,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("halo-bisect-absent-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("my tools")).unwrap();
         std::fs::write(dir.join("my tools").join("check.cmd"), "").unwrap();
-        for command in ["", "exit 1", "echo.x", "cd..", "@if exist a b", "(findstr x y)", "cmd /c x", "%TOOL% x", "\"my tools\\check.cmd\" x", "call \"my tools\\check\""] {
+        for command in ["", "exit 1", "echo.x", "cd..", "@if exist a b", "(findstr x y)", "cmd /c x", "%TOOL% x", "2>nul .\\check.cmd", ".\\\"my tools\"\\check.cmd x", "\"my tools\\check.cmd\" x", "call \"my tools\\check\""] {
             assert_eq!(absent(command, &dir), None, "{command}");
         }
         for (command, program) in [(".\\check.cmd > log.txt 2>&1", ".\\check.cmd"), ("call no-such-tool x", "no-such-tool"), ("start.cmd>log.txt", "start.cmd"), ("\"my tools\\no.cmd\" x", "my tools\\no.cmd")] {

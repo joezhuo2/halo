@@ -277,10 +277,7 @@ pub fn split(raw: &Map<String, Value>) -> (Map<String, Value>, BTreeMap<String, 
 }
 
 fn defaults() -> Map<String, Value> {
-    match serde_json::to_value(Settings::default()) {
-        Ok(Value::Object(map)) => map,
-        _ => Map::new(),
-    }
+    serde_json::to_string(&Settings::default()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
 pub fn is_default(key: &str, value: &Value) -> bool {
