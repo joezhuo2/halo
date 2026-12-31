@@ -410,8 +410,27 @@ pub(super) enum Wrote {
     Open { disk: String },
 }
 
+const CHANGED: &str = " changed after the search, so it was left as it is. Your edits are still in the results.";
+
 fn changed(name: &str) -> String {
-    format!("{name} changed after the search, so it was left as it is. Your edits are still in the results.")
+    format!("{name}{CHANGED}")
+}
+
+fn grouped(failed: Vec<String>) -> Vec<String> {
+    let (skipped, mut out): (Vec<String>, Vec<String>) = failed.into_iter().partition(|text| text.ends_with(CHANGED));
+    if skipped.len() < 2 {
+        out.extend(skipped);
+        return out;
+    }
+    let mut text = format!("{} files changed after the search, so they were left as they are. Your edits are still in the results.", skipped.len());
+    for name in skipped.iter().take(6) {
+        text += &format!("\n{}", name.trim_end_matches(CHANGED));
+    }
+    if skipped.len() > 6 {
+        text += &format!("\n... and {} more.", skipped.len() - 6);
+    }
+    out.push(text);
+    out
 }
 
 fn old_breaks(name: &str) -> String {
@@ -687,7 +706,8 @@ impl Editors {
     }
 }
 
-fn report(count: usize, waiting: usize, mut failed: Vec<String>) {
+fn report(count: usize, waiting: usize, failed: Vec<String>) {
+    let mut failed = grouped(failed);
     if count > 0 {
         let waits = match waiting {
             0 => String::new(),
@@ -805,6 +825,14 @@ mod tests {
         let run = |text: &str| plan(&text.split('\n').map(str::to_owned).collect::<Vec<_>>(), &files);
         let dropped = run(&one);
         assert_eq!((dropped.edits.len(), dropped.failed.len()), (1, 0), "removing a whole block only takes that file out of the results");
+    }
+
+    #[test]
+    fn files_that_changed_share_one_message() {
+        assert_eq!(grouped(vec![changed("a"), "b is gone.".into()]), ["b is gone.".to_owned(), changed("a")]);
+        let many = grouped((0..8).map(|n| changed(&format!("f{n}.txt"))).chain(["b is gone.".to_owned()]).collect());
+        assert_eq!(many[0], "b is gone.");
+        assert!(many.len() == 2 && many[1].starts_with("8 files changed") && many[1].ends_with("\nf4.txt\nf5.txt\n... and 2 more."), "{many:?}");
     }
 
     #[test]
@@ -1035,18 +1063,21 @@ mod tests {
     #[test]
     fn a_typed_line_does_not_show_the_secrets_below_it() {
         let mut bench = Bench::new("masked", &[(".env", b"A_foo=hunter2hunter2\nB_foo=hunter3hunter3\n"), ("b.txt", b"foo\n")]);
-        let masked = |bench: &Bench, text: &str| {
-            let buf = &bench.editors.docs[&bench.id].buf;
+        let hidden = |buf: &Document, text: &str| {
             let mut sources = super::super::search_editor::Sources::default();
             sources.update(buf);
             let line = (0..buf.lines()).find(|line| buf.line_text(*line).contains(text)).unwrap();
             super::super::search_editor::Marks::of(buf).unwrap().masked(buf, line, &sources).is_some()
         };
+        let masked = |bench: &Bench, text: &str| hidden(&bench.editors.docs[&bench.id].buf, text);
         assert!(masked(&bench, "B_foo") && !masked(&bench, "  1: foo"));
         for typed in ["X=1", "X:", "note"] {
             bench.change("  2: B_foo", &format!("{typed}\n  2: B_foo"));
             assert!(masked(&bench, "B_foo") && !masked(&bench, "  1: foo"), "{typed}");
         }
+        let restored = Document::from_text(&bench.text().replace(".env:\n", ".env:\nX=1\n"), "Search: foo".into());
+        assert!(restored.results().is_none() && restored.line_text(0).starts_with("# Query"));
+        assert!(hidden(&restored, "A_foo") && hidden(&restored, "B_foo") && !hidden(&restored, "  1: foo"));
     }
 
     #[test]

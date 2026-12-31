@@ -138,6 +138,7 @@ fn file_name_of<'a>(buf: &Document, names: Option<&HashSet<&str>>, line: usize, 
     let name = text.strip_suffix(':').filter(|name| !name.is_empty() && !name.starts_with(' '))?;
     let real = match names {
         Some(names) => names.contains(name),
+        None if crate::secrets::kind(std::path::Path::new(name)).is_some() => true,
         None => line > 0 && buf.line_len(line - 1) == 0 && (line + 1 >= buf.lines() || numbered(&buf.line_text(line + 1)).is_some()),
     };
     real.then_some(name)
