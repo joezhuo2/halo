@@ -177,6 +177,9 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   gutter), `Ctrl+Alt+L` and `Ctrl+Alt+J` jump to the next and previous one
   across files, Bookmarks: Label names one and Bookmarks: List picks one.
   They follow edits and come back with the folder.
+- **File hotkeys:** `Ctrl+Alt+P` pins the current file, `Alt+1` to `Alt+9`
+  open the pinned files, and `Alt+0` lists them to reorder (`Alt+Up`,
+  `Alt+Down`) or remove (`Delete`). Each folder keeps its own files.
 - **Jump to a visible word** (`Alt+J`): every word on screen gets a
   two-letter label; type it to move the cursor there, `Esc` cancels.
 - **Clipboard history** (`Ctrl+K Ctrl+V`): pick one of the last 20 things
@@ -257,15 +260,28 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   archives and fonts have their own coloured icon in the Explorer, tabs,
   Quick Open and Source Control.
 - **Vim mode** (off by default; Toggle Vim Mode, or Settings > Text Editor):
-  normal, insert, visual and visual line modes with counts, the motions
+  normal, insert, visual, visual line and visual block (`Ctrl+V`) modes with
+  counts, the motions
   `hjkl w b e W B E 0 ^ $ gg G f t F T ; , { } % n N * #` and
   `]f [f ]c [c ]a [a` (next and previous function, class and argument in
-  files with a built-in grammar), the text objects `af if ac ic aa ia` for
-  operators and visual mode, the operators
+  files with a built-in grammar), text objects for operators and visual mode
+  (`iw aw iW aW`, quotes, brackets, `it at`, `ip ap` and
+  `af if ac ic aa ia`), the operators
   `d c y > <` (doubled for whole lines), `x X D C s S Y p P r J ~ u .`,
   `/` and `?` search, and `:w`, `:q`, `:wq`, `:wa` and `:<line>`. The status
-  bar shows the mode. Yanks also go to the clipboard; redo stays on
+  bar shows the mode. Redo stays on
   `Ctrl+Y` because `Ctrl+R` opens recent files.
+  - **Registers:** `"a` to `"z` (`"A` adds to `"a`), `"0` to `"9`, `"-`, the
+    clipboard as `"+` or `"*`, and `"_`. Without a register, yanks and
+    deletes also go to the clipboard.
+  - **Marks:** `m` sets one, `'` jumps to its line and `` ` `` to its exact
+    place. `a` to `z` belong to a file and `A` to `Z` work across files;
+    `''`, `'<`, `'>` and `'.` work too. Marks last until Halo closes.
+  - **Visual block:** `I`, `A`, `c`, `d`, `y`, `p`, `r`, `~`, `u`, `U`, `$`,
+    `o` and `O`. Columns count characters.
+  - **Substitute:** `:s/old/new/` with Vim patterns, a range (`%`, line
+    numbers, `.`, `$`, marks, or the visual selection) and the flags `g`,
+    `i`, `I`, `c` (asks `y/n/a/l/q` in the status bar), `n` and `e`.
 - **Images** (png, jpg, gif, webp, bmp, ico, svg) open in a viewer with zoom
   and pan. Binary files show a notice instead of text, and files over 20 MB
   open in a light mode without highlighting or language servers.
@@ -320,7 +336,8 @@ file extension.
 > the distro for a WSL folder).
 
 - **Diagnostics:** errors and warnings are underlined in the text and marked
-  in the minimap, listed in the **Problems** panel (`Ctrl+Shift+M`) and
+  in the minimap, with the worst one of each line as text at its end (Inline
+  Problems in Settings), listed in the **Problems** panel (`Ctrl+Shift+M`) and
   counted in the status bar. Click a problem to go to it. The panel filters
   by text, by severity and to the active file.
 - **Completion** as you type or with `Ctrl+Space`, **signature help** inside

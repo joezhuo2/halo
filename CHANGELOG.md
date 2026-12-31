@@ -6,6 +6,19 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The worst error or warning of a line is shown as text at the end of the
+  line, cut short with an ellipsis when it does not fit. Settings > Problems >
+  Inline Problems turns it off. (#117)
+- Vim mode has text objects for words, quotes, brackets, tags and paragraphs,
+  registers, marks, visual block mode (`Ctrl+V`) and `:s` with ranges and the
+  flags `g`, `i`, `I`, `c`, `n` and `e`. `.` also repeats visual mode
+  changes, and one undo takes back a whole `c` change. (#123)
+- Files can be pinned to hotkeys: `Ctrl+Alt+P` pins the current file, `Alt+1`
+  to `Alt+9` open the pinned files, and `Alt+0` shows the list to reorder or
+  remove them. Each folder keeps its own list. (#134)
+
 ## [0.2.31] - 2026-12-27
 
 ### Changed

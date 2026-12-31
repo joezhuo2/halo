@@ -143,10 +143,12 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Font/ligatures/letter spacing | Text shaping | `editor/typography.rs` | `FontStyle` |
 | Inlay hints, code lens rows | Extra rows/sections | `editor/intel.rs` | `lens_rows`, `row_of`, `display` |
 | Diagnostics squiggles | Wavy underline | `editor/intel.rs` | `squiggle` |
+| Inline problem text | Worst error or warning at the end of the line | `editor/line_errors.rs`, `editor/mod.rs` | `line_errors::worst`; drawn in `Editors::view` |
 | Live Share remote cursors | Other participants' carets, selections and name labels in shared documents | `editor/mod.rs`, `editor/share.rs` | drawn in `Editors::view` from `Editors::peers`; shared buffers in `editor/share.rs` |
 | Editor context menu: dictionary and changed-line entries | Add or remove the clicked word; stage, commit, revert or unstage the selected lines, shown only where they apply | `editor/mod.rs`, `editor/spell.rs`, `editor/diff_view.rs` | `spell::menu_entry`, `diff_view::line_commands` |
 | Spell-check dotted underline, hover and Quick Fix | Dotted underline under unknown words, "Unknown word" hover, suggestions in the code-actions list | `editor/spell.rs`, `editor/mod.rs` | `spell::Cache`, `Editors::spell_exec`, `Editors::run_spell`, `hover_block`; drawn in `Editors::view` |
 | Colour swatches + picker | Inline colour boxes, picker popup | `editor/decor.rs` | `swatches`, `paint_swatch`, `Editors::picker_ui` |
+| File hotkeys list (Alt+0) | Pinned files with key, name, folder, move and remove buttons | `editor/hotkey_files.rs` | `Editors::hotkey_dialog` |
 | Bookmarks | Bookmark mark and name dialog | `editor/bookmarks.rs`, `editor/mod.rs` | `Editors::bookmark_dialog` |
 | Blame card / inline blame | Hover commit card | `blame.rs` | `Blame::card`; `Editors::blame_card` in `editor/mod.rs` |
 | Inline AI chat box | Prompt box + diff preview rows | `editor/chat.rs` | `Editors::chat_ui`, `chat_pads` |

@@ -52,7 +52,7 @@ impl Halo {
                         self.cmds.push(Command::SwitchProfile);
                     }
 
-                    if self.settings.vim && item(ui, &theme, &self.editors.vim.status(), self.editors.vim.line.is_some(), "Vim mode (click to turn off)").clicked() {
+                    if self.settings.vim && item(ui, &theme, &self.editors.vim.status(), self.editors.vim.asking(), "Vim mode (click to turn off)").clicked() {
                         self.cmds.push(Command::ToggleVimMode);
                     }
 

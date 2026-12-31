@@ -76,6 +76,12 @@ pub(super) struct Shown {
     busy: bool,
 }
 
+impl Shown {
+    pub fn points_from(&self, line: usize) -> bool {
+        line == self.cursor_line && self.arrow.is_some()
+    }
+}
+
 fn start_job(dir: PathBuf, prompt: String, ctx: &egui::Context) -> (Receiver<Result<String, String>>, Arc<AtomicBool>) {
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));

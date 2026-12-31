@@ -124,6 +124,7 @@ pub const SETTINGS: &[Meta] = &[
     m("inline_edits", 0, ED, "Next Edit Suggestions", "After you edit and pause, ask the AI for the next likely edit in the file. Tab jumps to it and Tab again applies it. Each request uses the CLI's quota.", Kind::Toggle),
     m("ai_mcp_servers", 0, ED, "AI MCP Servers", "MCP servers given to every AI CLI in every folder. Edit them with AI: Configure MCP Servers; a folder's own servers are in its .mcp.json.", Kind::Custom),
     m("diagnostics", 0, PROBLEMS, "Diagnostics", "Underline errors and warnings, and list them in the Problems panel.", Kind::Toggle),
+    m("inline_diagnostics", 0, PROBLEMS, "Inline Problems", "Show the worst error or warning of a line as text at the end of the line.", Kind::Toggle),
     m("status_problems", 0, PROBLEMS, "Status Bar Counts", "Show the number of errors and warnings in the status bar.", Kind::Toggle),
     m("markdown_validate", 0, PROBLEMS, "Validate Markdown Links", "Warn about links in Markdown files to files, headings and link definitions that do not exist.", Kind::Toggle),
     m("auto_save", 1, FILES, "Auto Save", "When changed files are saved.", Kind::Choice(&[("off", "Off"), ("afterDelay", "After a delay"), ("onFocusChange", "When the editor loses focus"), ("onWindowChange", "When the window loses focus")])),

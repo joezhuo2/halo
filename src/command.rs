@@ -330,6 +330,9 @@ pub enum Command {
     ListBookmarks,
     ClearBookmarks,
     GoToBookmark(PathBuf, usize),
+    PinFileToHotkey,
+    EditHotkeyFiles,
+    OpenHotkeyFile(u8),
     JumpToVisible,
     ShowTodos,
     SetWindowColor,
@@ -701,6 +704,7 @@ fn defaults() -> Vec<Binding> {
     let t = |m, k, c| bind(key(C, Key::Semicolon), Some(key(m, k)), Scope::Global, c);
     let sa = Modifiers::SHIFT | Modifiers::ALT;
     let csa = cs | Modifiers::ALT;
+    let slot = if cfg!(target_os = "macos") { ca } else { Modifiers::ALT };
     let mut list = vec![
         g(csa, Key::ArrowLeft, CursorColumnSelectLeft),
         g(csa, Key::ArrowRight, CursorColumnSelectRight),
@@ -870,6 +874,8 @@ fn defaults() -> Vec<Binding> {
         e(ca, Key::R, RestRequest),
         e(ca, Key::L, NextBookmark),
         e(ca, Key::J, PrevBookmark),
+        g(ca, Key::P, PinFileToHotkey),
+        g(slot, Key::Num0, EditHotkeyFiles),
         e(Modifiers::ALT, Key::J, JumpToVisible),
         k(C, Key::V, PasteFromHistory),
         k(C, Key::R, ToggleMacroRecording),
@@ -888,7 +894,12 @@ fn defaults() -> Vec<Binding> {
         e(C, Key::I, MarkdownToggleItalic),
         g(Modifiers::ALT, Key::S, MarkdownToggleStrikethrough),
     ];
+    let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+    list.extend((1..).zip(digits).map(|(n, digit)| g(slot, digit, OpenHotkeyFile(n))));
     let shell = crate::when::parse(SEND_TO_SHELL).ok().map(Arc::new);
+    for b in list.iter_mut().filter(|b| matches!(b.command, PinFileToHotkey | EditHotkeyFiles | OpenHotkeyFile(_))) {
+        (b.when, b.cond) = (SEND_TO_SHELL.to_owned(), shell.clone());
+    }
     for b in list.iter_mut().filter(|b| b.scope == Scope::Global && b.shortcut.modifiers == C) {
         if [Key::K, Key::B, Key::J, Key::W, Key::N, Key::O, Key::S].contains(&b.shortcut.logical_key) {
             (b.when, b.cond) = (SEND_TO_SHELL.to_owned(), shell.clone());
@@ -1013,7 +1024,7 @@ pub fn all() -> Vec<Command> {
         GoToFile, ShowCommands, FindInFiles, NewSearchEditor, OpenSearchEditor, RerunSearchEditorSearch, ToggleSearchEditorContextLines,
         ToggleSearchEditorCaseSensitive, ToggleSearchEditorWholeWord, ToggleSearchEditorRegex, GoToSymbol, GoToLine, GoToBracket, NextEditor, PrevEditor, GoBack, GoForward, GoToLastEditLocation,
         GoToNextFunction, GoToPrevFunction, GoToNextClass, GoToPrevClass, GoToNextParameter, GoToPrevParameter, GoToNextComment, GoToPrevComment,
-        ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, JumpToVisible, ShowTodos, ReopenClosed,
+        ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, PinFileToHotkey, EditHotkeyFiles, JumpToVisible, ShowTodos, ReopenClosed,
         KeepEditor, FindInFolder(None), CountLines(None), ShowAllEditors, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
         GoToWorkspaceSymbol, ShowCallHierarchy, ShowTypeHierarchy, CursorWordPartLeft, CursorWordPartRight,
         ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers, SelectPythonInterpreter,
@@ -1033,6 +1044,7 @@ pub fn all() -> Vec<Command> {
     ];
     let at = commands.iter().position(|c| *c == ShowDocker).unwrap_or_default() + 1;
     commands.splice(at..at, crate::docker::OPS.map(Docker));
+    commands.extend((1..=crate::editor::hotkey_files::SLOTS as u8).map(OpenHotkeyFile));
     commands.extend(GitCommand::ALL.iter().copied().map(Git));
     commands.extend([LiveShareStart, LiveShareStop, LiveShareJoin, LiveShareCopyCode, LiveShareFollow]);
     commands.extend(std::iter::once(ShowDatabase).chain(crate::database::Op::PALETTE.iter().copied().map(Database)));
@@ -1233,6 +1245,7 @@ impl Command {
             Self::RestRequest => return "rest-client.request".into(),
             Self::RestRerun => return "rest-client.rerun-last-request".into(),
             Self::RestCancel => return "rest-client.cancel-request".into(),
+            Self::OpenHotkeyFile(slot) => return format!("halo.openHotkeyFile{slot}"),
             Self::FoldLevel(level) => return format!("foldLevel{level}"),
             Self::InlineChat => return "inlineChat.start".into(),
             Self::CloseEditorsToTheRight => return "workbench.action.closeEditorsToTheRight".into(),
@@ -1308,7 +1321,7 @@ impl Command {
             | OpenLayout(_) | RemoveLayout(_) | ToggleOpenEditorsTree | CloseEditorsToTheRight | CloseSavedEditors | QuickOpenView | ShowView(_) => "View",
             GoToFile | ShowCommands | FindInFiles | GoToSymbol | GoToLine | CursorWordPartLeft | CursorWordPartRight | GoToBracket | GoTo(..) | NextEditor | PrevEditor | GoBack
             | GoForward | GoToLastEditLocation | ToggleBookmark | LabelBookmark | NextBookmark | PrevBookmark | ListBookmarks | ClearBookmarks
-            | GoToBookmark(..) | JumpToVisible | ShowTodos | ReopenClosed | KeepEditor | NextChange | PrevChange | ShowNextChange | ShowPrevChange | AccessibleDiffViewerNext | AccessibleDiffViewerPrev | GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition
+            | GoToBookmark(..) | PinFileToHotkey | EditHotkeyFiles | OpenHotkeyFile(_) | JumpToVisible | ShowTodos | ReopenClosed | KeepEditor | NextChange | PrevChange | ShowNextChange | ShowPrevChange | AccessibleDiffViewerNext | AccessibleDiffViewerPrev | GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition
             | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy | FindInFolder(_) | CountLines(_) | ShowAllEditors
             | GoToNextFunction | GoToPrevFunction | GoToNextClass | GoToPrevClass | GoToNextParameter | GoToPrevParameter | GoToNextComment | GoToPrevComment => "Go",
             NewSearchEditor | OpenSearchEditor | RerunSearchEditorSearch | ToggleSearchEditorContextLines | ToggleSearchEditorCaseSensitive
@@ -1660,6 +1673,19 @@ impl Command {
             ListBookmarks => "Bookmarks: List...",
             ClearBookmarks => "Bookmarks: Clear All",
             GoToBookmark(..) => "Bookmarks: Jump",
+            PinFileToHotkey => "File Hotkeys: Pin Current File",
+            EditHotkeyFiles => "File Hotkeys: Edit List...",
+            OpenHotkeyFile(slot) => match slot {
+                1 => "File Hotkeys: Open File 1",
+                2 => "File Hotkeys: Open File 2",
+                3 => "File Hotkeys: Open File 3",
+                4 => "File Hotkeys: Open File 4",
+                5 => "File Hotkeys: Open File 5",
+                6 => "File Hotkeys: Open File 6",
+                7 => "File Hotkeys: Open File 7",
+                8 => "File Hotkeys: Open File 8",
+                _ => "File Hotkeys: Open File 9",
+            },
             JumpToVisible => "Jump to Visible Word",
             ShowTodos => "Search: Find TODO and FIXME Comments",
             SetWindowColor => "Window: Set Color...",

@@ -15,6 +15,7 @@ mod folding;
 mod grid;
 mod guess;
 mod highlight;
+pub mod hotkey_files;
 mod hex_view;
 mod image_hover;
 mod image_view;
@@ -54,6 +55,7 @@ mod snippet;
 mod spell;
 mod ssr;
 mod syntax;
+mod line_errors;
 mod linked;
 mod typography;
 pub mod vim;
@@ -374,6 +376,7 @@ pub struct Editors {
     pub style_marks: mark_style::Files,
     http: crate::http_client::Client,
     pub bookmarks: bookmarks::Bookmarks,
+    pub hotkey_files: hotkey_files::HotkeyFiles,
     pub layouts: layouts::Layouts,
     jump: Option<(u64, String, Vec<usize>)>,
     pub tests: crate::testing::Marks,
@@ -787,6 +790,7 @@ impl Editors {
             style_marks: Default::default(),
             http: Default::default(),
             bookmarks: Default::default(),
+            hotkey_files: Default::default(),
             layouts: Default::default(),
             jump: None,
             vim: vim::Vim::default(),
@@ -965,6 +969,7 @@ impl Editors {
     fn drop_doc(&mut self, doc: u64) {
         if self.references(doc) == 0 {
             self.terminals.remove(&doc);
+            self.vim.forget(doc);
         }
         if self.references(doc) == 0
             && let Some(path) = self.docs.remove(&doc).inspect(|d| if self.config.persistent_undo { d.buf.write_undo() }).and_then(|d| d.buf.path)
@@ -1382,7 +1387,7 @@ impl Editors {
                 self.bookmarks.files.clear();
                 return true;
             }
-            _ if self.grid_exec(cmd) || self.layout_exec(cmd) || self.search_exec(cmd, settings, ctx) || self.spell_exec(cmd, settings) => return true,
+            _ if self.hotkey_exec(cmd, ctx) || self.grid_exec(cmd) || self.layout_exec(cmd) || self.search_exec(cmd, settings, ctx) || self.spell_exec(cmd, settings) => return true,
             _ if self.ai_exec(cmd, ctx) => return true,
             _ => {}
         }
@@ -2125,6 +2130,7 @@ impl Editors {
             }
         }
         self.bookmarks.path_changed(old, new);
+        self.hotkey_files.path_changed(old, new);
         if let Some(new) = new {
             for id in self.lsp.will_rename(old, new) {
                 self.intel.wants.push((id, intel::Want::FileRename { old: old.to_path_buf(), new: new.to_path_buf() }));
@@ -2207,6 +2213,7 @@ impl Editors {
         }
         self.merge_dialog(ui.ctx());
         self.bookmark_dialog(ui);
+        self.hotkey_dialog(ui, theme);
         self.layout_dialog(ui);
         self.close_empty_groups();
     }
@@ -2764,16 +2771,20 @@ impl Editors {
             self.popup_keys(&mut events, doc_id, buf, tab);
             self.ai_keys(&mut events, doc_id, buf, tab);
             self.peek_escape(&mut events, doc_id);
-            let vim_idle = !settings.vim || diffed || (self.vim.mode == vim::Mode::Normal && self.vim.keys.is_empty() && self.vim.line.is_none());
+            let vim_idle = !settings.vim || diffed || self.vim.idle();
             if settings.vim && !diffed {
+                self.vim.place(doc_id, ui.input(|i| i.modifiers.ctrl && !i.modifiers.shift && !i.modifiers.alt));
                 let out = self.vim.keys(&mut events, buf, syntax, &mut tab.sels, &unit, settings.tab_size);
                 pending.extend(out.cmds);
                 if let Some(text) = out.copy {
                     ctx.copy_text(text);
                 }
+                if out.paste {
+                    ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                }
                 if out.moved {
                     self.last_input = now;
-                    tab.reveal = tab.sels.last().map(|s| s.head);
+                    tab.reveal = self.vim.reveal(&tab.sels);
                 }
             }
             let release = |e: &Event| matches!(e, Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.matches_exact(egui::Modifiers::COMMAND));
@@ -3711,6 +3722,18 @@ impl Editors {
                                 if wrap_cols.is_none() {
                                     ui.expand_to_include_x(after.x);
                                 }
+                            }
+                        }
+                        if settings.inline_diagnostics && !diffed && secret.is_none() && ai.as_ref().is_none_or(|s| !s.points_from(line))
+                            && let Some((severity, message)) = line_errors::worst(problems, line)
+                        {
+                            if folded.iter().any(|f| f.0 == line) {
+                                after.x += char_w;
+                            }
+                            let room = clip.right() - after.x - char_w;
+                            if room > char_w * 6.0 {
+                                let drawn = ui::fit(ui, after, Align2::LEFT_CENTER, &message, FontId::proportional(settings.font_size), intel::severity_color(theme, severity), room);
+                                after.x = drawn.right() + char_w * 3.0;
                             }
                         }
                         if is_active && settings.inline_blame && !buf_ref.large && buf_ref.line_of(tab.sels[0].head) == line
