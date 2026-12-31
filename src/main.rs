@@ -179,6 +179,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     );
+    editor::asm::finish();
     if let Err(error) = &ended {
         windows::conceal(false);
         windows::uncover();

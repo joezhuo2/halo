@@ -10,15 +10,17 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Once};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Once};
 use std::time::{Duration, SystemTime};
 
 const BAR: f32 = 28.0;
 const LARGEST: usize = 64 << 20;
 const TEMP: &str = "halo-asm-";
 const LEFT_BEHIND: Duration = Duration::from_secs(60 * 60);
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+static CLOSING: AtomicBool = AtomicBool::new(false);
 const METADATA: [&str; 14] = [
     ".debug", ".zdebug", ".note", ".comment", ".eh_frame", ".drectve", ".xdata", ".pdata", ".llvm", ".llvmbc", ".llvmcmd", "__dwarf", "__llvm", "__ld",
 ];
@@ -480,13 +482,29 @@ impl Folder {
         let temp = std::env::temp_dir();
         SWEPT.call_once(|| sweep(&temp, LEFT_BEHIND));
         let path = temp.join(format!("{TEMP}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&path).map(|()| Self(path))
+        std::fs::create_dir_all(&path)?;
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        Ok(Self(path))
     }
 }
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn finish() {
+    CLOSING.store(true, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    while RUNNING.load(Ordering::SeqCst) > 0 && started.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -533,7 +551,7 @@ fn run(plan: &Plan, lang: Lang, source: &Path, control: &Control) -> Option<Resu
     let printed = reader(child.stdout.take().map(|p| Box::new(p) as _));
     let errors = reader(child.stderr.take().map(|p| Box::new(p) as _));
     let status = loop {
-        if control.cancelled() {
+        if control.cancelled() || CLOSING.load(Ordering::SeqCst) {
             drop(stdin);
             stop(&mut child);
             return None;
@@ -1047,6 +1065,16 @@ Linfo_string0:
         }
         let asm = "\t.section\t.text.add_note,\"ax\",@progbits\nadd_note:\n\tret\n\t.section\t.note.GNU-stack,\"\",@progbits\nhidden:\n\t.long 1\n";
         assert_eq!(lines(&listing(asm, "a.c", "")), [("add_note:", None), ("    ret", None)]);
+    }
+
+    #[test]
+    fn a_compile_leaves_no_files_behind() {
+        let folder = Folder::new().unwrap();
+        let path = folder.0.clone();
+        std::fs::write(path.join("out.s"), "x").unwrap();
+        std::fs::write(path.join("a.gcno"), "x").unwrap();
+        drop(folder);
+        assert!(!path.exists());
     }
 
     #[test]

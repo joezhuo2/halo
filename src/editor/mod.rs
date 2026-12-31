@@ -1,5 +1,5 @@
 mod ai_inline;
-mod asm;
+pub mod asm;
 pub mod bookmarks;
 pub mod mark_style;
 mod elastic;
