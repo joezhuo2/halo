@@ -1782,6 +1782,7 @@ mod tests {
         assert_eq!(run("one", 0, "O|foo|<esc>|u").0, "one");
         assert_eq!(run("one", 0, "o|foo|<esc>|.u").0, "one\nfoo");
         assert_eq!(run("one", 0, "i|a|\n|b|<esc>|u").0, "one");
+        assert_eq!(run("one", 0, "A|foo|<esc>|A|bar|<esc>|u").0, "onefoo");
     }
 
     #[test]

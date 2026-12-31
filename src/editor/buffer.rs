@@ -942,6 +942,9 @@ impl Document {
     }
 
     pub fn squash(&mut self, (base, len): (usize, usize)) {
+        if self.cur != base && self.cur != 0 {
+            self.nodes[self.cur].t.kind = Kind::Other;
+        }
         let chain = self.cur + 1 == self.nodes.len() && self.nodes.len() > len + 1 && self.nodes[len].parent == base && (len + 1..self.nodes.len()).all(|i| self.nodes[i].parent == i - 1);
         if !chain {
             return;
