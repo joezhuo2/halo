@@ -194,6 +194,10 @@ pub fn read(dir: &Path, args: &[&str]) -> Result<String, String> {
     command_within("git", dir, args, Some(READ_LIMIT), &[])
 }
 
+pub fn read_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    bytes_within("git", dir, args, Some(READ_LIMIT), &[])
+}
+
 pub fn exec_all<const N: usize>(dir: &Path, all: [&[&str]; N]) -> [Result<String, String>; N] {
     std::thread::scope(|s| all.map(|args| s.spawn(move || read(dir, args))).map(|h| h.join().unwrap_or_else(|_| Err("Git stopped unexpectedly.".into()))))
 }
@@ -297,6 +301,10 @@ fn quiet(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn command_within(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> Result<String, String> {
+    bytes_within(program, dir, args, limit, env).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn bytes_within(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> Result<Vec<u8>, String> {
     let started = std::time::Instant::now();
     let (shown, output) = output(program, dir, args, limit, env);
     let program = shown.split(' ').next().unwrap_or_default();
@@ -311,13 +319,12 @@ fn command_within(program: &str, dir: &Path, args: &[&str], limit: Option<Durati
     };
     let exit = output.status.code().map_or("none".to_owned(), |code| code.to_string());
     crate::output::log("Git", format!("$ {shown} ({} ms) exit {exit}", started.elapsed().as_millis()));
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
-        return Ok(stdout);
+        return Ok(output.stdout);
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     crate::output::log("Git", &stderr);
-    Err(if stderr.is_empty() { stdout.trim().to_owned() } else { stderr })
+    Err(if stderr.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_owned() } else { stderr })
 }
 
 fn unmarked(top: &Path, files: &[&str]) -> Result<String, String> {
