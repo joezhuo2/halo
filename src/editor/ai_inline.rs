@@ -77,6 +77,12 @@ pub(super) struct Shown {
     busy: bool,
 }
 
+impl Shown {
+    pub fn points_from(&self, line: usize) -> bool {
+        line == self.cursor_line && self.arrow.is_some()
+    }
+}
+
 fn endpoint(url: &str) -> String {
     let url = url.trim().trim_end_matches('/');
     let url = if url.contains("://") { url.to_owned() } else { format!("http://{url}") };

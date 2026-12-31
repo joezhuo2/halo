@@ -371,6 +371,7 @@ impl Halo {
         crate::debug::store(&mut self.session, &self.editors.marks);
         self.session.style_marks.clone_from(&self.editors.style_marks);
         self.editors.bookmarks.store(&mut self.session.bookmarks);
+        self.editors.hotkey_files.store(&mut self.session.hotkey_files);
         self.editors.layouts.store(&mut self.session.layouts);
         if let Some(remembered) = workspace.file.clone().or_else(|| folder.clone().filter(|_| !workspace.is_multi())) {
             self.session.remember(&remembered);
@@ -391,6 +392,7 @@ impl Halo {
         self.session.workspace = workspace;
         crate::debug::restore(&self.session, &mut self.editors.marks);
         self.editors.bookmarks.restore(&self.session.bookmarks, self.session.folder.clone());
+        self.editors.hotkey_files.restore(&self.session.hotkey_files, self.session.folder.clone());
         self.editors.layouts.restore(&self.session.layouts, self.session.folder.clone());
     }
 
@@ -500,6 +502,7 @@ impl Halo {
         crate::debug::store(&mut self.session, &self.editors.marks);
         self.session.style_marks.clone_from(&self.editors.style_marks);
         self.editors.bookmarks.store(&mut self.session.bookmarks);
+        self.editors.hotkey_files.store(&mut self.session.hotkey_files);
         self.editors.layouts.store(&mut self.session.layouts);
         self.session.save();
         crate::terminal_restore::save(&self.bottom, &self.editors, &self.settings, self.session.folder.as_deref());
