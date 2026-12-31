@@ -279,8 +279,9 @@ fn absent(command: &str, tree: &Path) -> Option<String> {
     if rest.get(..5).is_some_and(|word| word.eq_ignore_ascii_case("call ")) {
         rest = rest[5..].trim_start();
     }
-    let word = match rest.strip_prefix('"') {
-        Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+    let word = match rest.strip_prefix('"').map(|quoted| quoted.split_once('"').unwrap_or((quoted, ""))) {
+        Some((word, after)) if after.is_empty() || after.starts_with([' ', '\t', '&', '|', '<', '>', '(', ')', ',', ';', '=']) => word,
+        Some(_) => return None,
         None => rest.split([' ', '\t', '&', '|', '<', '>', '(', ')', ',', ';', '=', '/']).next().unwrap_or_default(),
     };
     let lower = word.to_ascii_lowercase();
@@ -880,10 +881,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("halo-bisect-absent-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("my tools")).unwrap();
         std::fs::write(dir.join("my tools").join("check.cmd"), "").unwrap();
-        for command in ["", "exit 1", "echo.x", "cd..", "@if exist a b", "(findstr x y)", "cmd /c x", "%TOOL% x", "2>nul .\\check.cmd", ".\\\"my tools\"\\check.cmd x", "\"my tools\\check.cmd\" x", "call \"my tools\\check\""] {
+        for command in ["", "exit 1", "echo.x", "cd..", "@if exist a b", "(findstr x y)", "cmd /c x", "%TOOL% x", "2>nul .\\check.cmd", ".\\\"my tools\"\\check.cmd x", "\"my tools\\check.cmd\" x", "call \"my tools\\check\"", "\"my tools\"\\check.cmd x"] {
             assert_eq!(absent(command, &dir), None, "{command}");
         }
-        for (command, program) in [(".\\check.cmd > log.txt 2>&1", ".\\check.cmd"), ("call no-such-tool x", "no-such-tool"), ("start.cmd>log.txt", "start.cmd"), ("\"my tools\\no.cmd\" x", "my tools\\no.cmd")] {
+        for (command, program) in [(".\\check.cmd > log.txt 2>&1", ".\\check.cmd"), ("call no-such-tool x", "no-such-tool"), ("start.cmd>log.txt", "start.cmd"), ("\"my tools\\no.cmd\" x", "my tools\\no.cmd"), ("\"no.cmd\">log.txt", "no.cmd")] {
             assert_eq!(absent(command, &dir).as_deref(), Some(program), "{command}");
         }
         let _ = std::fs::remove_dir_all(&dir);
