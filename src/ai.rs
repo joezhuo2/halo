@@ -463,8 +463,8 @@ impl AiPanel {
             None => {}
         }
         if let Some(agreed) = held.dialog(ui) {
-            tab.stop();
             held.remove(agreed, ui.ctx());
+            tab.stop();
         }
     }
 

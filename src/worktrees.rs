@@ -138,7 +138,7 @@ fn unmergeable(tree: &Tree, head: &str) -> Result<Vec<String>, String> {
     repos.retain(|p| p.ends_with('/'));
     let changes = listed(root, &["diff", "--raw", "--no-renames", "--ignore-submodules=dirty", "-z", base.trim()])?;
     let known = submodules(root);
-    let linked = changes.chunks_exact(2).filter(|c| c[0].split(' ').nth(1) == Some("160000") && is_repo(root, &c[1]) && !known.contains(&c[1]));
+    let linked = changes.as_chunks::<2>().0.iter().filter(|c| c[0].split(' ').nth(1) == Some("160000") && is_repo(root, &c[1]) && !known.contains(&c[1]));
     repos.extend(linked.map(|c| c[1].clone()));
     Ok(repos)
 }

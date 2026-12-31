@@ -3048,7 +3048,7 @@ impl Editors {
         let stopped = path.as_deref().and_then(|p| self.marks.stopped_line(p));
         let heat = self.profile.lines(path.as_deref(), buf).to_vec();
         let band = self.marks.band.as_ref().filter(|b| path.is_none() && buf.read_only && b.0 == buf.title).map(|b| b.1);
-        let (linking, linked, mut linked_over) = (self.asm.on, std::mem::take(&mut self.asm.now), None);
+        let (linking, paired, mut linked_over) = (self.asm.on, std::mem::take(&mut self.asm.now), None);
         let (mut bp_action, bp_w) = (None, glyph_w * 2.2 + 2.0);
         let (test_marks, mut test_click) = (path.as_deref().and_then(|p| self.tests.of(p)).cloned(), None);
         let test_at = |line: usize| test_marks.as_ref()?.tests.iter().find(|t| t.0 == line && !marks.as_ref().is_some_and(|m| m.0.iter().any(|b| b.line == line)));
@@ -3665,7 +3665,7 @@ impl Editors {
                             let band = Rect::from_min_max(pos2(clip.left(), y), pos2(clip.right(), bottom));
                             painter.rect_filled(band, CornerRadius::ZERO, ui::with_alpha(theme.warning, 0.14));
                         }
-                        if linked.binary_search(&line).is_ok() {
+                        if paired.binary_search(&line).is_ok() {
                             let band = Rect::from_min_max(pos2(clip.left(), y), pos2(clip.right(), bottom));
                             painter.rect_filled(band, CornerRadius::ZERO, ui::with_alpha(theme.accent, 0.16));
                         }
