@@ -1373,7 +1373,10 @@ impl Debug {
                 live.watch.insert(expression, if success { Ok(body["result"].as_str().unwrap_or_default().to_owned()) } else { Err(message) });
             }
             Want::Repl => match success {
-                true => env.bottom.console.tagged(&tag, "repl", &format!("{}\n", body["result"].as_str().unwrap_or_default())),
+                true => {
+                    live.epoch += 1;
+                    env.bottom.console.tagged(&tag, "repl", &format!("{}\n", body["result"].as_str().unwrap_or_default()));
+                }
                 false => env.bottom.console.tagged(&tag, "stderr", &format!("{message}\n")),
             },
             Want::Hover(word) if success && index == self.focus => {
