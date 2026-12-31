@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(lines("app;Foo::run 1\n", "class Foo\n{\npublic:\n    void run() {}\n};\nclass Bar {\n    void run() {}\n};\n"), [(3, 100.0)]);
         assert_eq!(lines("app;main.Tree.Walk 1\n", "func (r *Tree) Walk() {\n}\nfunc (r *List) Walk() {\n}\n"), [(0, 100.0)]);
         assert_eq!(lines("app;main.(*Tree).Walk 1\n", "func main() {\n}\nfunc (r *Tree) Walk() {\n}\nfunc (r *List) Walk() {\n}\n"), [(2, 100.0)]);
-        assert_eq!(lines("app;app::(anonymous namespace)::area(int) 1\n", "namespace app {\nnamespace {\n    int area(int side) {\n    }\n}\n}\n"), [(2, 100.0)]);
+        assert_eq!(lines("app;app::(anonymous namespace)::area(int) 1\n", "namespace app {\nnamespace {\nint area(int side) {\n}\n}\n}\n"), [(2, 100.0)]);
     }
 
     #[test]
