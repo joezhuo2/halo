@@ -1,6 +1,7 @@
 use super::buffer::{Document, Sel};
 use super::highlight::Highlighter;
 use super::{Doc, Editors, Tab, layout};
+use crate::bisect::{Control, Job};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -9,13 +10,29 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Once};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const BAR: f32 = 28.0;
 const LARGEST: usize = 64 << 20;
+const TEMP: &str = "halo-asm-";
+const LEFT_BEHIND: Duration = Duration::from_secs(60 * 60);
+const METADATA: [&str; 14] = [
+    ".debug", ".zdebug", ".note", ".comment", ".eh_frame", ".drectve", ".xdata", ".pdata", ".llvm", ".llvmbc", ".llvmcmd", "__dwarf", "__llvm", "__ld",
+];
+const WITH_VALUE: [&str; 19] = [
+    "-o", "-MF", "-MT", "-MQ", "-MJ", "--output-file", "-odir", "--output-directory", "-keep-dir", "--keep-dir", "-dumpdir", "-dumpbase", "-dumpbase-ext",
+    "-serialize-diagnostics", "--serialize-diagnostics", "-index-store-path", "-Xassembler", "-Xlinker", "-Xnvlink",
+];
+const WRITES: [&str; 39] = [
+    "-M", "-o", "-save-temps", "--save-temps", "-keep", "--keep", "-time", "--time", "-ftime-trace", "-gsplit-dwarf", "--coverage", "-coverage", "-ftest-coverage",
+    "-fcoverage-mapping", "-fprofile-arcs", "-fprofile-dir", "-fprofile-generate", "-fprofile-instr-generate", "-fcs-profile-generate", "-fdump", "-fsave-optimization-record",
+    "-foptimization-record-file", "-fopt-info", "-fstack-usage", "-fcallgraph-info", "-fcrash-diagnostics", "-fmodule-output", "-fmodules-cache-path",
+    "-fdiagnostics-add-output", "-fdiagnostics-set-output", "-fdiagnostics-format", "-dump", "-serialize-diagnostics", "--serialize-diagnostics", "-index-store",
+    "-emit-", "-flto", "-Wa,", "-Wl,",
+];
 const REFUSED: &str = "The assembly view is off in Restricted Mode, because compiling can run programs the folder names. Trust the folder (Manage Workspace Trust), then compile again.";
 const IN_WSL: &str = r#"IFS='
 '
@@ -26,9 +43,9 @@ unset IFS
 d=$(mktemp -d) || exit 1
 trap 'rm -rf "$d"' EXIT
 exec 3<&0
-"$c" "$@" -o "$d/out" </dev/null >&2 &
+$(command -v setsid) "$c" "$@" -o "$d/out" </dev/null >&2 &
 p=$!
-(cat <&3; kill "$p") >/dev/null 2>&1 &
+(cat <&3; kill -TERM "-$p" || kill "$p") >/dev/null 2>&1 &
 w=$!
 wait "$p"
 r=$?
@@ -157,6 +174,11 @@ fn is_data(line: &str) -> bool {
     )
 }
 
+fn metadata(section: &str) -> bool {
+    let name = section.trim_matches('"').to_ascii_lowercase();
+    METADATA.iter().any(|m| name.strip_prefix(m).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric)))
+}
+
 fn label_of(line: &str) -> Option<(&str, &str)> {
     let end = match line.strip_prefix('"') {
         Some(rest) => rest.find('"')? + 2,
@@ -238,8 +260,7 @@ fn listing(asm: &str, source: &str, dir: &str) -> Vec<Row> {
         let mut words = line.split(|c: char| c.is_whitespace() || c == ',');
         match words.next().unwrap_or_default() {
             ".section" | ".pushsection" => {
-                let name = words.find(|w| !w.is_empty()).unwrap_or_default().to_ascii_lowercase();
-                hidden = ["debug", "note", "eh_frame", "comment", "drectve", "xdata", "pdata", "llvm", "dwarf"].iter().any(|part| name.contains(part));
+                hidden = metadata(words.find(|w| !w.is_empty()).unwrap_or_default());
             }
             ".text" | ".data" | ".bss" | ".popsection" => hidden = false,
             _ if !hidden && is_data(line) => items.push(Item::Data(line)),
@@ -324,11 +345,15 @@ fn stem(program: &str) -> String {
     name.strip_suffix(".exe").unwrap_or(&name).to_owned()
 }
 
+fn writes(flag: &str) -> bool {
+    WRITES.iter().any(|w| flag.starts_with(w)) && flag != "-optf"
+}
+
 fn flags(args: &[String], source: &str, dir: &str) -> (Option<String>, Vec<String>) {
     let mut args = args.iter().skip_while(|a| matches!(stem(a).as_str(), "ccache" | "sccache" | "distcc"));
     let compiler = args.next().cloned();
     let name = compiler.as_deref().map(stem).unwrap_or_default();
-    let (microsoft, nvcc) = (matches!(name.as_str(), "cl" | "clang-cl"), name == "nvcc");
+    let (microsoft, nvcc) = (name == "cl" || name.starts_with("clang-cl"), name == "nvcc");
     let (wanted, mut out, mut arch) = (normal(source, ""), vec![], false);
     while let Some(arg) = args.next() {
         if microsoft {
@@ -350,10 +375,21 @@ fn flags(args: &[String], source: &str, dir: &str) -> (Option<String>, Vec<Strin
             }
             continue;
         }
+        if let Some(parts) = arg.strip_prefix("-Wp,") {
+            out.extend(parts.split(',').filter(|p| p.starts_with("-D") || p.starts_with("-U")).map(str::to_owned));
+            continue;
+        }
+        if let Some(rest) = ["-Xcompiler", "--compiler-options"].iter().find_map(|x| arg.strip_prefix(x)).filter(|_| nvcc) {
+            let value = if rest.is_empty() { args.next().map_or("", String::as_str) } else { rest.trim_start_matches('=') };
+            let harmless = value.split(',').filter(|part| !writes(part)).collect::<Vec<_>>().join(",");
+            out.extend((!harmless.is_empty()).then(|| format!("-Xcompiler={harmless}")));
+            continue;
+        }
         match arg.as_str() {
-            "-o" | "-MF" | "-MT" | "-MQ" | "-MJ" | "--output-file" => drop(args.next()),
-            "-c" | "-S" | "-E" | "-M" | "-MM" | "-MD" | "-MMD" | "-MP" | "-MG" | "-dc" | "-dw" | "--compile" | "--device-c" | "--" => {}
-            _ if arg.starts_with("-flto") || arg.starts_with("-save-temps") => {}
+            flag if WITH_VALUE.contains(&flag) => drop(args.next()),
+            "-Xpreprocessor" => out.extend(args.next().filter(|v| v.starts_with("-D") || v.starts_with("-U")).cloned()),
+            "-c" | "-S" | "-E" | "-dc" | "-dw" | "--compile" | "--device-c" | "-fsyntax-only" | "--" => {}
+            flag if writes(flag) => {}
             _ if !arg.starts_with('-') && normal(arg, dir) == wanted => {}
             _ => out.push(arg.clone()),
         }
@@ -368,7 +404,7 @@ struct Plan {
     args: Vec<String>,
 }
 
-fn plan(lang: Lang, source: &str, found: Option<(String, Vec<String>)>, edition: &str) -> Plan {
+fn plan(lang: Lang, source: &str, found: Option<(String, Vec<String>)>, rust: &[String]) -> Plan {
     let folder = source.rfind(['/', '\\']).map_or("", |i| &source[..i.max(1)]).to_owned();
     let own = |lang: Lang| lang.compilers().iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
     let (dir, compilers, mut args) = match found {
@@ -379,12 +415,13 @@ fn plan(lang: Lang, source: &str, found: Option<(String, Vec<String>)>, edition:
         None => (folder, own(lang), if matches!(lang, Lang::C | Lang::Cpp) { vec!["-O2".to_owned()] } else { vec![] }),
     };
     let more: &[&str] = match lang {
-        Lang::Rust => &["--emit=asm", "-Cdebuginfo=1", "-Copt-level=2", "--crate-type=lib", "--crate-name=halo_asm", edition],
+        Lang::Rust => &["--emit=asm", "-Cdebuginfo=1", "-Copt-level=2", "--crate-name=halo_asm"],
         Lang::Cuda if stem(&compilers[0]) == "nvcc" => &["--ptx", "--generate-line-info"],
         Lang::Cuda => &["-S", "-g1", "--cuda-device-only"],
         _ => &["-S", "-g1"],
     };
     args.extend(more.iter().map(|a| (*a).to_owned()));
+    args.extend_from_slice(rust);
     args.push(source.to_owned());
     Plan { dir, compilers, args }
 }
@@ -393,6 +430,11 @@ fn database(source: &Path, root: Option<&Path>) -> Option<PathBuf> {
     let root = root?;
     let near = |dir: &Path| [dir.join("compile_commands.json"), dir.join("build").join("compile_commands.json")].into_iter().find(|p| p.is_file());
     source.parent()?.ancestors().take_while(|dir| dir.starts_with(root)).find_map(near)
+}
+
+fn crate_type(source: &str) -> String {
+    let main = source.lines().any(|l| ["fn main(", "pub fn main(", "async fn main(", "pub async fn main("].iter().any(|m| l.starts_with(m)));
+    format!("--crate-type={}", if main { "bin" } else { "lib" })
 }
 
 fn edition(source: &Path) -> String {
@@ -415,10 +457,46 @@ pub(super) fn stop(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn run(plan: &Plan, lang: Lang, source: &Path, cancel: &AtomicBool) -> Option<Result<String, String>> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+fn absent(plan: &Plan, lang: Lang) -> String {
+    match plan.compilers.as_slice() {
+        [named] if lang != Lang::Rust => format!("{named}, the compiler named in compile_commands.json, was not found. Install it or create compile_commands.json again, then compile again."),
+        _ => lang.missing().into(),
+    }
+}
+
+fn sweep(temp: &Path, age: Duration) {
+    let old = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|d| d >= age));
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(TEMP) && old(e)) {
+        let _ = std::fs::remove_dir_all(entry.path());
+    }
+}
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        static SWEPT: Once = Once::new();
+        let temp = std::env::temp_dir();
+        SWEPT.call_once(|| sweep(&temp, LEFT_BEHIND));
+        let path = temp.join(format!("{TEMP}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&path).map(|()| Self(path))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(plan: &Plan, lang: Lang, source: &Path, control: &Control) -> Option<Result<String, String>> {
     let wsl = crate::wsl::parse(source).is_some();
-    let out = std::env::temp_dir().join(format!("halo-asm-{}-{}.s", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let folder = match Folder::new() {
+        Ok(folder) => folder,
+        Err(error) => return Some(Err(format!("A temporary folder could not be made: {error}"))),
+    };
+    let out = folder.0.join("out.s");
     let mut command = if wsl {
         let args: Vec<String> = ["-lc".to_owned(), IN_WSL.to_owned(), plan.compilers.join("\n")].into_iter().chain(plan.args.iter().cloned()).collect();
         let dir = crate::wsl::local(source, &plan.dir);
@@ -428,7 +506,7 @@ fn run(plan: &Plan, lang: Lang, source: &Path, cancel: &AtomicBool) -> Option<Re
         command
     } else {
         let find = |name: &String| crate::lsp::find_program(name).or_else(|| Some(Path::new(&plan.dir).join(name)).filter(|p| name.contains(['/', '\\']) && p.is_file()));
-        let Some(program) = plan.compilers.iter().find_map(find) else { return Some(Err(lang.missing().into())) };
+        let Some(program) = plan.compilers.iter().find_map(find) else { return Some(Err(absent(plan, lang))) };
         let mut command = crate::terminal::hidden_command(&program.to_string_lossy());
         command.args(&plan.args).arg("-o").arg(&out).current_dir(&plan.dir);
         command
@@ -436,11 +514,12 @@ fn run(plan: &Plan, lang: Lang, source: &Path, cancel: &AtomicBool) -> Option<Re
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command.env(crate::trust::NO_PLANTED.0, crate::trust::NO_PLANTED.1);
-    let spawned = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-    let mut child = match spawned {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Some(Err(format!("The compiler could not be started: {error}"))),
     };
+    control.hold(Some(Job::new(&child, None)));
     let stdin = child.stdin.take().filter(|_| wsl);
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
@@ -454,10 +533,9 @@ fn run(plan: &Plan, lang: Lang, source: &Path, cancel: &AtomicBool) -> Option<Re
     let printed = reader(child.stdout.take().map(|p| Box::new(p) as _));
     let errors = reader(child.stderr.take().map(|p| Box::new(p) as _));
     let status = loop {
-        if cancel.load(Ordering::Relaxed) {
+        if control.cancelled() {
             drop(stdin);
             stop(&mut child);
-            let _ = std::fs::remove_file(&out);
             return None;
         }
         match child.try_wait() {
@@ -467,11 +545,11 @@ fn run(plan: &Plan, lang: Lang, source: &Path, cancel: &AtomicBool) -> Option<Re
         }
     };
     drop(stdin);
+    control.hold(None);
     let (printed, errors) = (printed.join().unwrap_or_default(), errors.join().unwrap_or_default());
     let text = if wsl { Ok(printed.clone()) } else { std::fs::read(&out).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) };
-    let _ = std::fs::remove_file(&out);
     Some(match text {
-        _ if wsl && status.code() == Some(127) && errors.trim().is_empty() => Err(lang.missing().into()),
+        _ if wsl && status.code() == Some(127) && errors.trim().is_empty() => Err(absent(plan, lang)),
         Ok(text) if status.success() && text.len() > LARGEST => Err("The assembly is larger than 64 MB, so it is not shown.".into()),
         Ok(text) if status.success() => Ok(text),
         Err(error) if status.success() => Err(format!("The compiler's output could not be read: {error}")),
@@ -482,7 +560,7 @@ fn run(plan: &Plan, lang: Lang, source: &Path, cancel: &AtomicBool) -> Option<Re
     })
 }
 
-fn compile(source: &Path, root: Option<&Path>, cancel: &AtomicBool) -> Option<Outcome> {
+fn compile(source: &Path, root: Option<&Path>, control: &Control) -> Option<Outcome> {
     let lang = Lang::of(source)?;
     let wsl = crate::wsl::parse(source).is_some();
     let shown = crate::wsl::shell_path(source);
@@ -499,18 +577,21 @@ fn compile(source: &Path, root: Option<&Path>, cancel: &AtomicBool) -> Option<Ou
         }
     }
     let from = if found.is_some() { "compile_commands.json" } else { "" };
-    let edition = if lang == Lang::Rust { edition(source) } else { String::new() };
-    let plan = plan(lang, &shown, found, &edition);
+    let rust = match lang {
+        Lang::Rust => vec![edition(source), crate_type(&std::fs::read_to_string(source).unwrap_or_default())],
+        _ => vec![],
+    };
+    let plan = plan(lang, &shown, found, &rust);
     let words = plan.args[..plan.args.len() - 1].join(" ");
     let note = format!("{} {words}{}{from}", stem(&plan.compilers[0]), if from.is_empty() { "" } else { "  ·  " });
-    let result = run(&plan, lang, source, cancel)?.map(|asm| listing(&asm, &shown, &plan.dir));
+    let result = run(&plan, lang, source, control)?.map(|asm| listing(&asm, &shown, &plan.dir));
     Some(Outcome { note, result })
 }
 
 pub(super) struct View {
     pub source: PathBuf,
     rx: Option<Receiver<Outcome>>,
-    cancel: Arc<AtomicBool>,
+    control: Arc<Control>,
     pub stale: bool,
     lines: Vec<Option<usize>>,
     colors: HashMap<usize, Vec<(usize, usize, u8)>>,
@@ -522,29 +603,35 @@ pub(super) struct View {
 
 impl Drop for View {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.stop();
     }
 }
 
 impl View {
+    fn stop(&self) {
+        if let Some(job) = self.control.stop() {
+            job.kill(false);
+        }
+    }
+
     fn new(source: PathBuf) -> Self {
-        Self { source, rx: None, cancel: Arc::default(), stale: true, lines: vec![], colors: HashMap::new(), note: String::new(), failed: false, followed: None, led: None }
+        Self { source, rx: None, control: Arc::default(), stale: true, lines: vec![], colors: HashMap::new(), note: String::new(), failed: false, followed: None, led: None }
     }
 
     fn start(&mut self, ctx: &egui::Context) {
         self.stale = false;
-        self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::default();
+        self.stop();
+        self.control = Arc::default();
         let (tx, rx) = channel();
         self.rx = Some(rx);
         if self.source.parent().is_some_and(crate::trust::locked) {
             let _ = tx.send(Outcome { note: String::new(), result: Err(REFUSED.into()) });
             return;
         }
-        let (source, cancel, ctx) = (self.source.clone(), self.cancel.clone(), ctx.clone());
+        let (source, control, ctx) = (self.source.clone(), self.control.clone(), ctx.clone());
         let root = crate::workspace::current().owner_path(&source);
         std::thread::spawn(move || {
-            if let Some(outcome) = compile(&source, root.as_deref(), &cancel) {
+            if let Some(outcome) = compile(&source, root.as_deref(), &control) {
                 let _ = tx.send(outcome);
             }
             ctx.request_repaint();
@@ -889,7 +976,7 @@ Linfo_string0:
         ]"#;
         let found = entry(database, "/w/src/a.cpp", false).unwrap();
         assert_eq!(found.as_ref().unwrap().0, "/w/build");
-        let plan = plan(Lang::Cpp, "/w/src/a.cpp", found, "");
+        let plan = plan(Lang::Cpp, "/w/src/a.cpp", found, &[]);
         assert_eq!(plan.compilers, ["/usr/bin/g++"]);
         assert_eq!(plan.args, ["-DNAME=\"x\"", "-I../inc", "-O3", "-S", "-g1", "/w/src/a.cpp"]);
         assert_eq!(entry(database, "/w/src/c.cpp", false), Ok(None));
@@ -900,7 +987,7 @@ Linfo_string0:
     fn turns_nvcc_and_msvc_commands_into_ones_that_print_assembly() {
         let words = |text: &str| split(text, true);
         let nvcc = words("nvcc -std=c++17 --generate-code=arch=compute_80,code=[compute_80,sm_80] -gencode arch=compute_90,code=sm_90 -x cu -dc a.cu -o a.o");
-        let made = plan(Lang::Cuda, r"C:\w\a.cu", Some((r"C:\w".into(), nvcc)), "");
+        let made = plan(Lang::Cuda, r"C:\w\a.cu", Some((r"C:\w".into(), nvcc)), &[]);
         assert_eq!(made.args, ["-std=c++17", "-arch=compute_80", "-x", "cu", "--ptx", "--generate-line-info", r"C:\w\a.cu"]);
         let (compiler, args) = flags(&words(r#""C:\VS\cl.exe" /nologo /IC:\inc /D X=1 /std:c++20 /O2 /Foa.obj /c a.cpp"#), r"C:\w\a.cpp", r"C:\w");
         assert_eq!((compiler, args), (None, vec![r"-IC:\inc".into(), "-DX=1".into(), "-std=c++20".into(), "-O2".into()]));
@@ -910,13 +997,70 @@ Linfo_string0:
     fn a_running_compile_stops_when_it_is_cancelled() {
         let dir = std::env::temp_dir().join(format!("halo-asm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (program, args) = if cfg!(windows) { ("ping", vec!["-n", "30", "127.0.0.1"]) } else { ("sleep", vec!["30"]) };
+        let (program, args) = if cfg!(windows) { ("cmd", vec!["/c", "ping", "-n", "30", "127.0.0.1", ">nul", "&", "rem"]) } else { ("sh", vec!["-c", "sleep 30"]) };
         let plan = Plan { dir: dir.to_string_lossy().into_owned(), compilers: vec![program.into()], args: args.into_iter().map(str::to_owned).collect() };
         let started = std::time::Instant::now();
-        assert!(run(&plan, Lang::Cpp, &dir.join("a.cpp"), &AtomicBool::new(true)).is_none());
+        let control = Arc::<Control>::default();
+        let other = control.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            if let Some(job) = other.stop() {
+                job.kill(false);
+            }
+        });
+        assert!(run(&plan, Lang::Cpp, &dir.join("a.cpp"), &control).is_none());
+        stopper.join().unwrap();
+        assert!(run(&plan, Lang::Cpp, &dir.join("a.cpp"), &control).is_none(), "a compile cancelled before it starts ends at once");
         assert!(started.elapsed() < Duration::from_secs(10));
         let missing = Plan { compilers: vec!["halo-no-such-compiler".into()], ..plan };
-        assert_eq!(run(&missing, Lang::Cuda, &dir.join("a.cu"), &AtomicBool::new(false)), Some(Err(Lang::Cuda.missing().into())));
+        let error = run(&missing, Lang::Cuda, &dir.join("a.cu"), &Control::default()).unwrap().unwrap_err();
+        assert!(error.starts_with("halo-no-such-compiler, the compiler named in compile_commands.json, was not found"), "{error}");
+        assert_eq!(absent(&super::plan(Lang::Cuda, "/a.cu", None, &[]), Lang::Cuda), Lang::Cuda.missing());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn flags_that_write_files_are_dropped() {
+        let kept = |command: &str| flags(&split(command, false), "/w/a.cpp", "/w").1;
+        let writing = "g++ -Wp,-MMD,wp.d -Wp,-D_FORTIFY_SOURCE=2 -oobj.o -MFdep.d -MTx -MF d -save-temps=obj -ftime-trace=t.json -gsplit-dwarf --coverage -fprofile-arcs -fdump-tree-all -dumpdir x -Wa,-al=l.txt -Xlinker -Map=m -Iinc -fopenmp -march=native a.cpp";
+        assert_eq!(kept(writing), ["-D_FORTIFY_SOURCE=2", "-Iinc", "-fopenmp", "-march=native"]);
+        assert_eq!(kept("nvcc --keep --keep-dir k -Xcompiler -Wall,-save-temps -Xcompiler=-MD -optf a.rsp -O3 a.cpp"), ["-Xcompiler=-Wall", "-optf", "a.rsp", "-O3"]);
+        assert_eq!(kept("clang-cl-18 /Foa.obj /Fdx.pdb /DX /c a.cpp"), ["-DX"]);
+    }
+
+    #[test]
+    fn a_rust_file_with_a_main_function_is_a_program() {
+        assert_eq!(crate_type("use std::fmt;\n\nfn main() {\n}\n"), "--crate-type=bin");
+        assert_eq!(crate_type("#[tokio::main]\nasync fn main() {}"), "--crate-type=bin");
+        assert_eq!(crate_type("mod a {\n    fn main() {}\n}\npub fn mainly() {}"), "--crate-type=lib");
+        let args = plan(Lang::Rust, "/w/main.rs", None, &["--edition=2024".into(), "--crate-type=bin".into()]).args;
+        assert!(args.contains(&"--emit=asm".to_owned()) && args.ends_with(&["--crate-type=bin".to_owned(), "/w/main.rs".to_owned()]));
+    }
+
+    #[test]
+    fn only_metadata_sections_are_hidden() {
+        for name in [".note.GNU-stack", "\".note.gnu.property\"", ".debug_info", ".debug$S", ".comment", ".eh_frame", ".xdata$f", ".llvm_addrsig", ".llvmbc", "__DWARF"] {
+            assert!(metadata(name), "{name}");
+        }
+        for name in [".text.add_note", ".text._ZN4demo5debug17h0E", ".text$comment", ".rodata.llvm_names", ".notebook", "__TEXT"] {
+            assert!(!metadata(name), "{name}");
+        }
+        let asm = "\t.section\t.text.add_note,\"ax\",@progbits\nadd_note:\n\tret\n\t.section\t.note.GNU-stack,\"\",@progbits\nhidden:\n\t.long 1\n";
+        assert_eq!(lines(&listing(asm, "a.c", "")), [("add_note:", None), ("    ret", None)]);
+    }
+
+    #[test]
+    fn files_of_an_interrupted_compile_are_swept_later() {
+        let temp = std::env::temp_dir().join(format!("halo-asmsweep-{}", std::process::id()));
+        let left = temp.join(format!("{TEMP}1-0"));
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("out.s"), "x").unwrap();
+        std::fs::write(temp.join("other.s"), "x").unwrap();
+        sweep(&temp, LEFT_BEHIND);
+        assert!(left.exists(), "a compile that may still run keeps its folder");
+        std::thread::sleep(Duration::from_millis(50));
+        sweep(&temp, Duration::ZERO);
+        assert!(!left.exists() && temp.join("other.s").exists());
+        std::fs::remove_dir_all(&temp).unwrap();
     }
 }

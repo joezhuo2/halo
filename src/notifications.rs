@@ -191,6 +191,10 @@ pub fn push(severity: Severity, text: String, actions: Vec<(String, Command)>) -
     id
 }
 
+pub fn toasting(id: u64) -> bool {
+    lock(&STORE).items.iter().any(|n| n.id == id && n.toast)
+}
+
 pub fn exec(cmd: &Command) {
     lock(&STORE).exec(cmd);
     touch();

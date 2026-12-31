@@ -560,6 +560,14 @@ mod tests {
         let marks = &view(&mut editors, id).marks;
         assert_eq!((marks.len(), marks[&last][0].0, marks[&last][0].1), (1, 0, 7));
 
+        let beside = dir.join("a.ipynb.py");
+        std::fs::write(&beside, "real = 1\n").unwrap();
+        editors.open(&beside);
+        editors.finish_loads();
+        frame(&ctx, &mut editors, &settings, vec![], 1.55);
+        assert_eq!(editors.active_path(), Some(beside.clone()), "a real file with a similar name opens itself");
+        assert_ne!(lsp::key(&beside), lsp::key(&cells));
+
         editors.docs.get_mut(&id).unwrap().nb = Slot::Off;
         frame(&ctx, &mut editors, &settings, vec![], 1.6);
         assert_eq!(editors.lsp.counts(), (0, 0), "closing the notebook closes its document");

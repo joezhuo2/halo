@@ -156,16 +156,17 @@ pub fn path_of(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(if cfg!(windows) { text.replace('/', "\\") } else { text }))
 }
 
+const CELLS: &str = "<cells>.py";
+
 pub fn cells_path(notebook: &Path) -> PathBuf {
     let mut path = notebook.as_os_str().to_owned();
-    path.push(".py");
+    path.push(CELLS);
     path.into()
 }
 
 pub fn notebook_of(path: &Path) -> Option<PathBuf> {
-    let notebook = path.with_extension("");
-    let cells = path.extension().is_some_and(|e| e == "py") && notebook.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"));
-    cells.then_some(notebook)
+    let name = path.file_name()?.to_str()?.strip_suffix(CELLS)?;
+    name.to_ascii_lowercase().ends_with(".ipynb").then(|| path.with_file_name(name))
 }
 
 pub fn language_id(path: &Path) -> String {
@@ -852,7 +853,7 @@ impl Drop for Server {
     }
 }
 
-fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 'static, ctx: &egui::Context, distro: Option<String>, newest: Newest) -> (Sender<String>, Receiver<Value>, Sender<Value>) {
+fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 'static, ctx: &egui::Context, distro: Option<String>, newest: Newest, errors: Receiver<()>) -> (Sender<String>, Receiver<Value>, Sender<Value>) {
     let (tx, out_rx) = channel::<String>();
     let (in_tx, rx) = channel::<Value>();
     std::thread::spawn(move || {
@@ -885,6 +886,7 @@ fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 's
             }
             repaint.request_repaint_after(std::time::Duration::from_millis(if quiet { 100 } else { 0 }));
         }
+        let _ = errors.recv_timeout(std::time::Duration::from_millis(500));
         let _ = messages.send(json!({"method": "$/exit"}));
         repaint.request_repaint();
     });
@@ -893,6 +895,15 @@ fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 's
 
 pub(crate) const LINUX_PATH_ONLY: &str =
     r#"PATH=$PATH:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.dotnet/tools; p=$(command -v "$0") || { printf 'Content-Length: 22\r\n\r\n{"method":"$/missing"}'; exit 127; }; k=; IFS=:; for d in $PATH; do case $d in /mnt/*) ;; *) k=${k:+$k:}$d ;; esac; done; unset IFS; export PATH="$k"; exec "$p" "$@""#;
+
+fn program_name(command: &str) -> String {
+    let name = split_command(command).into_iter().next().unwrap_or_default();
+    Path::new(&name).file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn lacks_component(line: &str) -> bool {
+    line.contains("'rust-analyzer") && (line.contains("Unknown binary") || line.contains("is not installed for the"))
+}
 
 fn split_command(command: &str) -> Vec<String> {
     let command = command.trim();
@@ -946,13 +957,15 @@ fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, Stri
         _ => return Err("its pipes could not be opened".into()),
     };
     let newest = Newest::default();
-    let (tx, rx, in_tx) = connect(stdin, stdout, ctx, wsl.clone(), newest.clone());
+    let (alive, errors) = channel();
+    let (tx, rx, in_tx) = connect(stdin, stdout, ctx, wsl.clone(), newest.clone(), errors);
     std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             if in_tx.send(json!({"method": "$/stderr", "params": line})).is_err() {
                 break;
             }
         }
+        drop(alive);
     });
     Ok(Server {
         newest,
@@ -994,6 +1007,7 @@ pub struct Lsp {
     pub settled: u64,
     pub missing: Vec<(String, Option<PathBuf>)>,
     asked: HashSet<String>,
+    pub offered: Option<u64>,
     pub installing: Vec<(u64, String)>,
     installed: HashSet<String>,
 }
@@ -1005,6 +1019,10 @@ impl Lsp {
         } else if self.asked.insert(program.clone()) {
             self.missing.push((program, folder));
         }
+    }
+
+    pub fn program_for(&self, path: &Path) -> Option<String> {
+        self.config.1.get(&path.extension()?.to_string_lossy().to_lowercase()).map(|command| program_name(command))
     }
 
     pub fn installed(&mut self, program: &str) {
@@ -1120,8 +1138,7 @@ impl Lsp {
                         self.note(format!("{command} did not start: {error}"));
                         self.failed.insert(command);
                         if error.ends_with(NOT_FOUND) {
-                            let name = split_command(&program).into_iter().next().unwrap_or_default();
-                            self.is_missing(Path::new(&name).file_stem().unwrap_or_default().to_string_lossy().into_owned(), None);
+                            self.is_missing(program_name(&program), None);
                         }
                         return false;
                     }
@@ -1349,7 +1366,11 @@ impl Lsp {
             }
         }
         if self.servers.iter().any(|s| s.dead) {
-            let absent: Vec<(String, PathBuf)> = self.servers.iter().filter(|s| s.dead && s.missing).filter_map(|s| Some((s.name.clone(), crate::wsl::to_windows(s.wsl.as_deref()?, "/")))).collect();
+            let place = |s: &Server| {
+                let mut folders = s.open.values().filter(|_| s.name == "rust-analyzer").filter_map(|o| Some(path_of(&o.0)?.parent()?.to_path_buf()));
+                folders.find(|f| crate::wsl::parse(f).map(|w| w.0) == s.wsl).or_else(|| Some(crate::wsl::to_windows(s.wsl.as_deref()?, "/")))
+            };
+            let absent: Vec<(String, Option<PathBuf>)> = self.servers.iter().filter(|s| s.dead && s.missing).map(|s| (s.name.clone(), place(s))).collect();
             for server in self.servers.iter().filter(|s| s.dead) {
                 self.failed.insert(server.command.clone());
                 self.problems.retain(|_, p| p.server != server.command);
@@ -1358,7 +1379,7 @@ impl Lsp {
                 }
             }
             for (program, folder) in absent {
-                self.is_missing(program, Some(folder));
+                self.is_missing(program, folder);
             }
             self.servers.retain(|s| !s.dead);
             self.epoch += 1;
@@ -1374,7 +1395,7 @@ impl Lsp {
         let (client_reads, mut server_writes) = std::io::pipe().unwrap();
         let (server_reads, client_writes) = std::io::pipe().unwrap();
         let newest = Newest::default();
-        let (tx, rx, _) = connect(client_writes, client_reads, ctx, None, newest.clone());
+        let (tx, rx, _) = connect(client_writes, client_reads, ctx, None, newest.clone(), channel().1);
         let ((seen_tx, seen), (go, go_rx)) = (channel(), channel::<()>());
         std::thread::spawn(move || {
             let mut reader = BufReader::new(server_reads);
@@ -1458,7 +1479,11 @@ impl Lsp {
             ("window/logMessage" | "window/showMessage", None) => {
                 self.note(format!("[{name}] {}", params["message"].as_str().unwrap_or_default()));
             }
-            ("$/stderr", None) => self.note(format!("[{name}] {}", params.as_str().unwrap_or_default())),
+            ("$/stderr", None) => {
+                let line = params.as_str().unwrap_or_default();
+                self.servers[index].missing |= lacks_component(line);
+                self.note(format!("[{name}] {line}"));
+            }
             ("$/progress", None) => {
                 let (token, value) = (params["token"].to_string(), &params["value"]);
                 let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
@@ -1486,7 +1511,7 @@ impl Lsp {
             ("$/exit", None) => {
                 self.servers[index].dead = true;
                 self.note(match self.servers[index].missing {
-                    true => format!("[{name}] was not found in the WSL distribution"),
+                    true => format!("[{name}] is not installed"),
                     false => format!("[{name}] the server exited"),
                 });
             }
@@ -1536,11 +1561,33 @@ mod tests {
     }
 
     #[test]
+    fn the_rustup_stand_in_without_its_component_counts_as_missing() {
+        assert!(lacks_component("error: Unknown binary 'rust-analyzer.exe' in official toolchain 'stable-x86_64-pc-windows-gnu'."));
+        assert!(lacks_component("error: 'rust-analyzer' is not installed for the toolchain 'nightly-x86_64-unknown-linux-gnu'."));
+        assert!(!lacks_component("error: could not load 'rust-analyzer.toml'"));
+        let (mut lsp, path) = (Lsp::default(), std::env::temp_dir().join("a.rs"));
+        let mut fail = |line: &str| {
+            let (_out, back) = lsp.fake(&path, Value::Null);
+            lsp.servers[0].name = "rust-analyzer".into();
+            back.send(json!({"method": "$/stderr", "params": line})).unwrap();
+            back.send(json!({"method": "$/exit"})).unwrap();
+            lsp.poll();
+            std::mem::take(&mut lsp.missing)
+        };
+        assert!(fail("thread 'main' panicked").is_empty());
+        let found = fail("error: Unknown binary 'rust-analyzer' in official toolchain 'stable'.");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].0.as_str(), found[0].1.as_deref().map(key)), ("rust-analyzer", path.parent().map(key)), "rustup must run where the toolchain is chosen");
+    }
+
+    #[test]
     fn notebook_cells_count_for_their_notebook() {
         let notebook = std::env::temp_dir().join("a.ipynb");
         let cells = cells_path(&notebook);
         assert_eq!(notebook_of(&cells), Some(notebook.clone()));
-        assert_eq!((notebook_of(&notebook), notebook_of(Path::new("a.py"))), (None, None));
+        assert_eq!((notebook_of(&notebook), notebook_of(Path::new("a.py")), notebook_of(Path::new("a.ipynb.py"))), (None, None, None));
+        assert_eq!((cells.parent(), language_id(&cells).as_str()), (notebook.parent(), "python"));
+        assert_eq!(path_of(&uri(&cells)).map(|p| key(&p)), Some(key(&cells)));
         let mut lsp = Lsp::default();
         let bad = |severity| diagnostic(&json!({"range": range_json((0, 0), (0, 1)), "severity": severity, "message": format!("bad {severity}")}));
         lsp.publish(cells.clone(), "s", vec![bad(1), bad(2)]);

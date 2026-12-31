@@ -125,7 +125,7 @@ impl State {
     }
 }
 
-struct Job {
+pub(crate) struct Job {
     pid: u32,
     wsl: Option<(PathBuf, String)>,
     #[cfg(windows)]
@@ -136,7 +136,7 @@ struct Job {
 unsafe impl Send for Job {}
 
 impl Job {
-    fn new(child: &std::process::Child, wsl: Option<(PathBuf, String)>) -> Self {
+    pub(crate) fn new(child: &std::process::Child, wsl: Option<(PathBuf, String)>) -> Self {
         Self {
             pid: child.id(),
             wsl,
@@ -145,7 +145,7 @@ impl Job {
         }
     }
 
-    fn kill(&self, alive: bool) {
+    pub(crate) fn kill(&self, alive: bool) {
         if let Some((top, tag)) = &self.wsl {
             let sweep = format!("for n in 1 2; do for p in /proc/[0-9]*; do grep -qs '{tag}' \"$p/environ\" && kill -9 \"${{p#/proc/}}\"; done; done; true");
             if let Err(error) = crate::git::command("sh", top, &["-c", &sweep]) {
@@ -200,20 +200,25 @@ fn group(child: &std::process::Child) -> Option<windows::Win32::Foundation::HAND
 }
 
 #[derive(Default)]
-struct Control(Mutex<(bool, Option<Job>)>);
+pub(crate) struct Control(Mutex<(bool, Option<Job>)>);
 
 impl Control {
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.0.lock().unwrap().0
     }
 
+    pub(crate) fn stop(&self) -> Option<Job> {
+        let mut control = self.0.lock().unwrap();
+        control.0 = true;
+        control.1.take()
+    }
+
+    pub(crate) fn hold(&self, job: Option<Job>) {
+        self.0.lock().unwrap().1 = job;
+    }
+
     fn cancel(&self) {
-        let job = {
-            let mut control = self.0.lock().unwrap();
-            control.0 = true;
-            control.1.take()
-        };
-        if let Some(job) = job {
+        if let Some(job) = self.stop() {
             job.kill(true);
         }
     }

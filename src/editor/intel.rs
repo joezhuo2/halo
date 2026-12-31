@@ -803,7 +803,12 @@ impl Editors {
             sync(&mut self.lsp, &doc.buf, &mut doc.lang, ctx);
         }
         self.sync_cells(ctx);
-        crate::lsp_install::offer_missing(&mut self.lsp, settings);
+        if !self.lsp.missing.is_empty()
+            && let Some(front) = self.active_path()
+        {
+            let front = if super::notebook::is_notebook(&front) { lsp::cells_path(&front) } else { front };
+            crate::lsp_install::offer_missing(&mut self.lsp, settings, &front);
+        }
         let checked = std::mem::take(&mut self.lsp.checked);
         self.drop_false_problems(&checked);
         self.ask_checked(&checked, now);
