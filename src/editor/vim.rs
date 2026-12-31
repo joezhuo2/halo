@@ -133,7 +133,7 @@ pub struct Vim {
     wide: usize,
     to_end: bool,
     shown: Vec<(usize, usize)>,
-    search: Option<(String, bool)>,
+    search: Option<Search>,
     pattern: Option<String>,
     sub: Option<substitute::Sub>,
     confirm: Option<Confirm>,
@@ -175,6 +175,39 @@ fn class(c: char, big: bool) -> u8 {
 }
 
 const MAX_COUNT: usize = 1_000_000;
+const MAX_PUT: usize = 64 << 20;
+
+#[derive(Clone, Default)]
+struct Search {
+    text: String,
+    back: bool,
+    whole: bool,
+}
+
+fn steps(k: usize, from: usize, step: impl Fn(usize) -> usize) -> usize {
+    let mut at = from;
+    for _ in 0..k {
+        let next = step(at);
+        if next == at {
+            break;
+        }
+        at = next;
+    }
+    at
+}
+
+fn put_fits(reg: &Reg, k: usize, rows: usize) -> bool {
+    let size = match reg.shape {
+        Shape::Block => (reg.text.split('\n').map(str::len).max().unwrap_or(0) + 1) * reg.text.split('\n').count(),
+        _ => reg.text.len(),
+    };
+    let times = k.saturating_mul(rows);
+    let fits = times <= 1 || size.saturating_mul(times) <= MAX_PUT;
+    if !fits {
+        crate::ui::notify("The text is too long to put that many times.");
+    }
+    fits
+}
 
 fn count(s: &str) -> (Option<usize>, &str) {
     let digits = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
@@ -310,19 +343,30 @@ impl Ctx<'_> {
         })
     }
 
-    fn search(&self, head: usize, text: &str, back: bool) -> Option<usize> {
+    fn search(&self, head: usize, search: &Search, k: usize) -> Option<usize> {
+        let text = search.text.as_str();
         if text.is_empty() {
             return None;
         }
         let hay = self.buf.rope.to_string();
-        let at = self.buf.rope.char_to_byte(head.min(self.buf.len()));
-        let step = hay[at..].chars().next().map_or(0, char::len_utf8);
-        let from = (at + step).min(hay.len());
-        let hit = match back {
-            false => hay[from..].find(text).map(|i| i + from).or_else(|| hay.find(text)),
-            true => hay[..at].rfind(text).or_else(|| hay.rfind(text)),
-        }?;
-        Some(self.buf.rope.byte_to_char(hit))
+        let fits = |i: &usize| !search.whole || !(hay[..*i].ends_with(is_word) || hay[i + text.len()..].starts_with(is_word));
+        let next = |at: usize| match search.back {
+            false => {
+                let from = at + hay[at..].chars().next().map_or(0, char::len_utf8);
+                hay[from..].match_indices(text).map(|m| m.0 + from).find(fits).or_else(|| hay.match_indices(text).map(|m| m.0).find(fits))
+            }
+            true => hay[..at].rmatch_indices(text).map(|m| m.0).find(fits).or_else(|| hay.rmatch_indices(text).map(|m| m.0).find(fits)),
+        };
+        let first = next(self.buf.rope.char_to_byte(head.min(self.buf.len())))?;
+        let (mut at, mut left, mut done) = (first, k - 1, 0);
+        while left > 0 {
+            at = next(at)?;
+            (left, done) = (left - 1, done + 1);
+            if at == first {
+                left %= done;
+            }
+        }
+        Some(self.buf.rope.byte_to_char(at))
     }
 
     fn node(&mut self, head: usize, target: Target, forward: bool) -> Option<usize> {
@@ -713,7 +757,7 @@ impl Vim {
         self.follow(cx.buf);
         if kind != ":" {
             self.pattern = Some(substitute::literal(body));
-            self.search = Some((body.to_owned(), kind == "?"));
+            self.search = Some(Search { text: body.to_owned(), back: kind == "?", whole: false });
             self.feed('n', cx, out);
             return;
         }
@@ -723,8 +767,8 @@ impl Vim {
             "wq" | "x" => out.cmds.extend([Command::Save, Command::CloseEditor]),
             "wa" => out.cmds.push(Command::SaveAll),
             "" | "noh" | "nohlsearch" => {}
-            other => {
-                if let Err(message) = self.ex(other, cx, out) {
+            _ => {
+                if let Err(message) = self.ex(body, cx, out) {
                     crate::ui::notify(message);
                 }
             }
@@ -733,7 +777,7 @@ impl Vim {
 
     fn ex(&mut self, body: &str, cx: &mut Ctx, out: &mut Out) -> Result<(), String> {
         let (range, rest) = self.lines(body, cx)?;
-        let rest = rest.trim();
+        let rest = rest.trim_start();
         if let (Some((_, line)), true) = (range, rest.is_empty()) {
             self.mark('\'', cx.sels[0].head, cx.buf);
             cx.set(cx.first_nonblank(line));
@@ -742,13 +786,13 @@ impl Vim {
         }
         let args = rest.strip_prefix("substitute").or_else(|| rest.strip_prefix('s'));
         let args = args.map(str::trim_start).filter(|a| !a.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '"' | '\\' | '|')));
-        let Some(args) = args else { return Err(format!("Not an editor command: {body}")) };
+        let Some(args) = args else { return Err(format!("Not an editor command: {}", body.trim())) };
         let here = cx.buf.line_of(cx.sels[0].head);
         self.substitute(range.unwrap_or((here, here)), args, cx, out)
     }
 
     fn lines<'a>(&self, body: &'a str, cx: &Ctx) -> Parsed<'a, (usize, usize)> {
-        if let Some(rest) = body.strip_prefix('%') {
+        if let Some(rest) = body.trim_start().strip_prefix('%') {
             return Ok((Some((0, cx.last_line())), rest));
         }
         let here = cx.buf.line_of(cx.sels[0].head);
@@ -919,9 +963,9 @@ impl Vim {
                 let target = if m == 'j' { line + k } else { line.saturating_sub(k) };
                 span(cx.line_at(target, head), true, false)
             }
-            'w' | 'W' => span((0..k).fold(head, |p, _| cx.next_word(p, m == 'W')), false, false),
-            'b' | 'B' => span((0..k).fold(head, |p, _| cx.prev_word(p, m == 'B')), false, false),
-            'e' | 'E' => span((0..k).fold(head, |p, _| cx.word_end(p, m == 'E')), false, true),
+            'w' | 'W' => span(steps(k, head, |p| cx.next_word(p, m == 'W')), false, false),
+            'b' | 'B' => span(steps(k, head, |p| cx.prev_word(p, m == 'B')), false, false),
+            'e' | 'E' => span(steps(k, head, |p| cx.word_end(p, m == 'E')), false, true),
             '0' => span(cx.buf.line_start(line), false, false),
             '^' => span(cx.first_nonblank(line), false, false),
             '$' => span(cx.buf.line_end((line + k - 1).min(cx.buf.lines() - 1)), false, false),
@@ -971,24 +1015,28 @@ impl Vim {
                 cx.find_char(head, kind, target, k).map_or(Step::Bad, |to| span(to, false, matches!(kind, 'f' | 't')))
             }
             'n' | 'N' | '*' | '#' => {
+                let mut from = head;
                 if matches!(m, '*' | '#') {
-                    let (a, b) = cx.buf.word_at(head);
-                    self.search = Some((cx.buf.text_of(a, b), m == '#'));
-                    self.pattern = Some(substitute::literal(&cx.buf.text_of(a, b)));
+                    let ahead = |min: u8| (head..cx.buf.line_end(line)).find(|&p| class(cx.ch(p), false) == min);
+                    let Some(at) = ahead(1).or_else(|| ahead(2)) else {
+                        crate::ui::notify("No word under the cursor.");
+                        return Step::Bad;
+                    };
+                    let (a, b) = cx.buf.word_at(at);
+                    let (text, whole) = (cx.buf.text_of(a, b), class(cx.ch(at), false) == 1);
+                    self.pattern = Some(if whole { format!("\\V\\<{text}\\>") } else { substitute::literal(&text) });
+                    self.search = Some(Search { text, back: m == '#', whole });
+                    from = a;
                 }
-                let Some((text, back)) = self.search.clone() else { return Step::Bad };
-                let back = back != (m == 'N');
-                let mut at = head;
-                for _ in 0..k {
-                    match cx.search(at, &text, back) {
-                        Some(next) => at = next,
-                        None => {
-                            crate::ui::notify(format!("Pattern not found: {text}"));
-                            return Step::Bad;
-                        }
+                let Some(mut search) = self.search.clone() else { return Step::Bad };
+                search.back ^= m == 'N';
+                match cx.search(from, &search, k) {
+                    Some(at) => span(at, false, false),
+                    None => {
+                        crate::ui::notify(format!("Pattern not found: {}", search.text));
+                        Step::Bad
                     }
                 }
-                span(at, false, false)
             }
             _ => Step::Bad,
         }
@@ -1176,6 +1224,9 @@ impl Vim {
         let mode = self.mode;
         let block = self.block(cx);
         let rows = self.rows(&block, cx);
+        if !put_fits(&reg, k, if mode == Mode::VisualBlock && reg.shape == Shape::Chars { rows.len() } else { 1 }) {
+            return;
+        }
         self.leave_visual(cx);
         match (mode, reg.shape) {
             (Mode::VisualBlock, Shape::Chars) if !reg.text.contains('\n') => {
@@ -1213,6 +1264,9 @@ impl Vim {
     }
 
     fn put(&mut self, c: char, reg: Reg, k: usize, cx: &mut Ctx) {
+        if !put_fits(&reg, k, 1) {
+            return;
+        }
         let head = cx.sels.first().map_or(0, |s| s.head);
         let line = cx.buf.line_of(head);
         let after = if c == 'p' { (head + 1).min(cx.buf.line_end(line)) } else { head };
@@ -1453,7 +1507,9 @@ impl Vim {
             }
             'u' => {
                 for _ in 0..k {
-                    cx.buf.undo(cx.sels);
+                    if !cx.buf.undo(cx.sels) {
+                        break;
+                    }
                     self.follow(cx.buf);
                 }
                 if let Some(s) = cx.sels.first().copied() {
@@ -1532,7 +1588,7 @@ impl Vim {
         let (n2, motion) = count(&motion);
         let n = match (n, n2) {
             (None, None) => None,
-            (a, b) => Some(a.unwrap_or(1) * b.unwrap_or(1)),
+            (a, b) => Some((a.unwrap_or(1) * b.unwrap_or(1)).min(MAX_COUNT)),
         };
         let k = n.unwrap_or(1);
         let range = match motion.chars().next() {
@@ -1552,13 +1608,17 @@ impl Vim {
                 let big = motion.starts_with('W');
                 let change = op == 'c' && motion.starts_with(['w', 'W']) && cx.buf.len() > head && class(cx.ch(head), big) != 0;
                 let mut span = match self.motion(motion, n, cx, head) {
-                    _ if change => Span { to: (1..k).fold(cx.word_end_at(head, big), |p, _| cx.word_end(p, big)), lines: false, incl: true },
+                    _ if change => Span { to: steps(k - 1, cx.word_end_at(head, big), |p| cx.word_end(p, big)), lines: false, incl: true },
                     Step::Got(span) => span,
                     Step::Wait => return Step::Wait,
                     Step::Bad => return Step::Bad,
                 };
-                if !change && motion.starts_with(['w', 'W']) && cx.buf.line_of(span.to) > line && head < cx.buf.line_end(line) {
-                    span.to = cx.buf.line_end(line);
+                if !change && motion.starts_with(['w', 'W']) {
+                    let last = steps(k - 1, head, |p| cx.next_word(p, big));
+                    let end = cx.buf.line_end(cx.buf.line_of(last));
+                    if last < end && end < span.to {
+                        span.to = end;
+                    }
                 }
                 self.far = motion.starts_with(['%', '`', 'n', 'N', '{', '}']);
                 self.range(cx, head, span)
@@ -1840,6 +1900,56 @@ mod tests {
         assert_eq!(run("a\nxyz", 0, "yyjlvp").0, "a\nx\na\nz");
         assert_eq!(run("abc", 0, "vlrx").0, "xxc");
         assert_eq!(run("one two", 0, "ciw|x|<esc>|u").0, "one two");
+    }
+
+    #[test]
+    fn star_takes_whole_words_and_keeps_the_pattern_without_one() {
+        assert_eq!(run("id width id", 0, "*").1, 9);
+        assert_eq!(run("id width id", 0, "*|:|%s//key/g|<cr>").0, "key width key");
+        assert_eq!(run("id x id", 6, "#").1, 0);
+        assert_eq!(run("id width id", 0, "*n").1, 0);
+        assert_eq!(run("  id, id", 0, "*").1, 6);
+        assert_eq!(run("ab\n\nab", 0, "/|ab|<cr>|gg|j*|:|%s//x/|<cr>").0, "x\n\nx");
+        assert_eq!(run("a b a b a", 0, "*999998n").1, 0);
+    }
+
+    #[test]
+    fn a_missing_last_slash_keeps_spaces() {
+        assert_eq!(run("a,b", 0, ":|s/,/, |<cr>").0, "a, b");
+        assert_eq!(run("a,b", 0, ":|s/,/;/g |<cr>").0, "a;b");
+        assert_eq!(run("a b", 0, ":|s/ |<cr>").0, "ab");
+        assert_eq!(run("a\nb\nc", 0, ":| 2 |<cr>").1, 2);
+    }
+
+    #[test]
+    fn huge_counts_end_at_once() {
+        let start = std::time::Instant::now();
+        assert_eq!(run("a b c", 0, "999999d999999w").0, "");
+        assert_eq!(run("a b c", 4, "999999d999999b").0, "c");
+        assert_eq!(run("a b c", 0, "999999d999999e").0, "");
+        let text = format!("{}\n", "x".repeat(200));
+        for keys in ["yy999999p", "yy999999P", "yiw999999p", "yyV999999p", "yiwv999999p", "<c-v>|y999999999p"] {
+            let (out, _, _) = run(&text, 0, keys);
+            assert!(out.len() <= MAX_PUT + text.len(), "{keys}");
+        }
+        assert_eq!(run(&text, 0, "yy999999p").0, text);
+        assert_eq!(run("ab", 0, "yl3p").0, "aaaab");
+        assert!(start.elapsed().as_secs() < 20);
+    }
+
+    #[test]
+    fn dw_stops_at_the_line_end_only_for_its_last_word() {
+        assert_eq!(run("a b\nc d", 0, "d3w").0, "d");
+        assert_eq!(run("a b\nc d", 0, "d2w").0, "\nc d");
+        assert_eq!(run("a b\nc d", 2, "dw").0, "a \nc d");
+        assert_eq!(run("a b\nc d\ne", 0, "2d2w").0, "\ne");
+    }
+
+    #[test]
+    fn whole_word_patterns_work_in_large_files() {
+        let text = format!("{}word", "some other words\n".repeat(150_000));
+        let out = run(&text, 0, ":|%s/\\<word\\>/x/|<cr>").0;
+        assert!(out.ends_with("words\nx"));
     }
 
     #[test]

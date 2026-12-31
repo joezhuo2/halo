@@ -67,6 +67,12 @@ All notable changes to Halo are documented here. The format follows
   squiggles from the Python language server; IPython magics are not reported as
   errors (#124).
 
+### Fixed
+
+- Bookmarks set in a second Halo window are kept when it closes.
+- In Vim mode, `d3w` runs on into the next line when the first one has too few
+  words (#123).
+
 ## [0.2.31] - 2026-12-27
 
 ### Changed
