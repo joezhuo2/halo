@@ -6,6 +6,13 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
+### Changed
+
+- The Windows program and installer are code-signed, so Windows shows who
+  published them.
+
 ## [0.2.32] - 2026-12-31
 
 ### Added
