@@ -33,8 +33,10 @@ release=true`. [release.yml](.github/workflows/release.yml) builds every
 platform and, only if every build passes, creates a draft GitHub release for
 `vx.y.z` with the files attached and that changelog section as its notes.
 Review the draft and publish it; publishing creates the tag. Run it without
-`release=true` to build without releasing. The run fails if the tag already
-exists or `CHANGELOG.md` has no section for the version.
+`release=true` to build without releasing. The Windows build waits for approval
+of the `release` environment, then signs the program and the installer with
+Azure Artifact Signing. The run fails if signing fails, if the tag already
+exists or if `CHANGELOG.md` has no section for the version.
 
 ## Tests
 

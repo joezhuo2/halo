@@ -3,14 +3,29 @@
 Bug reports, ideas and pull requests are welcome. By taking part you agree to
 the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Reporting a bug
+## Reporting a problem
 
-Open a [bug report](https://github.com/joezhuo2/halo/issues/new/choose) with
-your operating system, the Halo version from **Help > About Halo**, and the
-steps that lead to the problem. For a problem with diagnostics, completion or
-navigation, add the language server and the text of the **Output** panel.
+Search [the open issues](https://github.com/joezhuo2/halo/issues) first. If
+yours is already there, a thumbs-up on it helps decide what gets fixed first.
 
-Security problems go through [SECURITY.md](SECURITY.md), not public issues.
+- **Bugs:** open a
+  [bug report](https://github.com/joezhuo2/halo/issues/new?template=bug_report.yml)
+  with the Halo version (**Help > About Halo**, or `halo --version`), your
+  operating system, and the steps that make it happen. A screenshot or a short
+  recording helps with anything on screen. For a problem with diagnostics,
+  completion or navigation, add the language server and the text of the
+  **Output** panel.
+- **Crashes:** Halo saves a crash log and offers to open it the next time it
+  starts. Attach it to the bug report. The logs are in
+  `%APPDATA%\halo\crashes` on Windows, `~/.config/halo/crashes` on Linux and
+  `~/Library/Application Support/halo/crashes` on macOS.
+- **Feature requests:** open a
+  [feature request](https://github.com/joezhuo2/halo/issues/new?template=feature_request.yml)
+  that says what you are trying to do, and how VS Code or another editor
+  handles it, if one does.
+
+> [!IMPORTANT]
+> Security problems go through [SECURITY.md](SECURITY.md), not public issues.
 
 ## Building
 

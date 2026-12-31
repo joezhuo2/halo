@@ -20,11 +20,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64, environment: release }
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x64 }
           - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
           - { os: macos-latest, target: x86_64-apple-darwin, name: macos-x64 }
     runs-on: ${{ matrix.os }}
+    environment: ${{ matrix.environment }}
+    permissions:
+      contents: read
+      id-token: write
     timeout-minutes: 45
     defaults:
       run:
@@ -48,31 +52,20 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Signing configuration (Windows)
+      - name: Azure login
         if: runner.os == 'Windows'
-        env:
-          TENANT: ${{ secrets.AZURE_TENANT_ID }}
-          CLIENT: ${{ secrets.AZURE_CLIENT_ID }}
-          SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
-        run: |
-          if [ -n "$TENANT" ] && [ -n "$CLIENT" ] && [ -n "$SECRET" ] && [ -n "$ENDPOINT" ] && [ -n "$ACCOUNT" ] && [ -n "$PROFILE" ]; then
-            echo "SIGN=true" >> "$GITHUB_ENV"
-          else
-            echo "::notice::Azure signing is not configured; the Windows files are not signed"
-          fi
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Sign halo-ide.exe
-        if: env.SIGN == 'true'
+        if: runner.os == 'Windows'
         uses: azure/artifact-signing-action@v2
         with:
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: CrystalFlux
+          certificate-profile-name: CrystalFlux
           files: ${{ github.workspace }}\target\${{ matrix.target }}\release\halo-ide.exe
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -83,16 +76,22 @@ jobs:
           choco install innosetup --no-progress -y
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$($env:VERSION)" "/DExe=..\target\${{ matrix.target }}\release\halo-ide.exe" installer\halo.iss
       - name: Sign the installer
-        if: env.SIGN == 'true'
+        if: runner.os == 'Windows'
         uses: azure/artifact-signing-action@v2
         with:
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: CrystalFlux
+          certificate-profile-name: CrystalFlux
           files: ${{ github.workspace }}\dist\halo-${{ env.VERSION }}-${{ matrix.name }}-setup.exe
+      - name: Check the signatures
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($file in Get-ChildItem dist\*.exe) {
+            $signature = Get-AuthenticodeSignature $file.FullName
+            "$($file.Name): $($signature.Status), $($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) { throw "$($file.Name) is not signed and timestamped" }
+          }
       - name: Package (Unix)
         if: runner.os != 'Windows'
         run: |
