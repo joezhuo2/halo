@@ -120,10 +120,13 @@ pub const SETTINGS: &[Meta] = &[
     m("format_on_paste", 0, ED, "Format On Paste", "Format pasted text with the language server.", Kind::Toggle),
     m("format_on_type", 0, ED, "Format On Type", "Let the language server reformat the line after you type characters it reacts to, such as a semicolon or a closing brace.", Kind::Toggle),
     m("linked_editing", 0, ED, "Linked Editing", "Rename the matching HTML, XML or JSX tag while you edit a tag name.", Kind::Toggle),
-    m("inline_suggest", 0, ED, "Inline Suggestions", "Show an AI completion as dimmed text after the cursor when you pause typing. Tab accepts it. Each request runs the Claude or Codex CLI and uses its quota.", Kind::Toggle),
-    m("inline_edits", 0, ED, "Next Edit Suggestions", "After you edit and pause, ask the AI for the next likely edit in the file. Tab jumps to it and Tab again applies it. Each request uses the CLI's quota.", Kind::Toggle),
+    m("inline_suggest", 0, ED, "Inline Suggestions", "Show an AI completion as dimmed text after the cursor when you pause typing. Tab accepts it. Each request goes to the local model server if one is set, otherwise to the Claude or Codex CLI, which uses its quota.", Kind::Toggle),
+    m("inline_edits", 0, ED, "Next Edit Suggestions", "After you edit and pause, ask the AI for the next likely edit in the file. Tab jumps to it and Tab again applies it. Each request goes to the local model server if one is set, otherwise to the CLI, which uses its quota.", Kind::Toggle),
+    m("inline_local_url", 0, ED, "Local Model Server", "Address of a llama.cpp, Ollama or other OpenAI-compatible server that answers inline and next edit suggestions instead of the CLIs. Leave it empty to use the CLIs.", Kind::Custom),
+    m("inline_local_model", 0, ED, "Local Model", "The model name sent to the local model server. Ollama needs one; llama.cpp uses the model it was started with.", Kind::Custom),
     m("ai_mcp_servers", 0, ED, "AI MCP Servers", "MCP servers given to every AI CLI in every folder. Edit them with AI: Configure MCP Servers; a folder's own servers are in its .mcp.json.", Kind::Custom),
     m("diagnostics", 0, PROBLEMS, "Diagnostics", "Underline errors and warnings, and list them in the Problems panel.", Kind::Toggle),
+    m("inline_diagnostics", 0, PROBLEMS, "Inline Problems", "Show the worst error or warning of a line as text at the end of the line.", Kind::Toggle),
     m("status_problems", 0, PROBLEMS, "Status Bar Counts", "Show the number of errors and warnings in the status bar.", Kind::Toggle),
     m("markdown_validate", 0, PROBLEMS, "Validate Markdown Links", "Warn about links in Markdown files to files, headings and link definitions that do not exist.", Kind::Toggle),
     m("auto_save", 1, FILES, "Auto Save", "When changed files are saved.", Kind::Choice(&[("off", "Off"), ("afterDelay", "After a delay"), ("onFocusChange", "When the editor loses focus"), ("onWindowChange", "When the window loses focus")])),
@@ -219,6 +222,8 @@ pub const SETTINGS: &[Meta] = &[
     m("markdown_toc_update_on_save", 5, "Markdown", "Update Table of Contents on Save", "Rewrite an existing table of contents when a Markdown file is saved.", Kind::Toggle),
     m("markdown_toc_levels", 5, "Markdown", "Table of Contents Levels", "The heading levels a table of contents lists.", Kind::Choice(&[("1..6", "All headings"), ("2..6", "Levels 2 to 6"), ("1..3", "Levels 1 to 3"), ("2..3", "Levels 2 to 3"), ("1..2", "Levels 1 and 2")])),
     m("lsp", 5, "Language Servers", "Enabled", "Start the language server of a file for diagnostics, completion, hover, navigation, rename and formatting.", Kind::Toggle),
+    m("offer_language_servers", 5, "Language Servers", "Offer to Install", "When a file opens and its language server is not installed, offer to install it. Asked once per language server until Halo restarts.", Kind::Toggle),
+    m("declined_servers", 5, "Language Servers", "Do Not Offer", "Language servers Halo no longer offers to install. Remove one to be asked again.", Kind::Custom),
     m("servers", 5, "Language Servers", "Commands", "The command that starts the server for each file extension. It must be on PATH and speak LSP over standard input and output.", Kind::Custom),
     m("python_default_interpreter", 5, "Python", "Default Interpreter Path", "The Python interpreter used when none is selected with Python: Select Interpreter. ${workspaceFolder} is replaced by the folder.", Kind::Custom),
     m("python_activate_environment", 5, "Python", "Activate Environment in Terminals", "Start new terminals with the selected virtual or conda environment active.", Kind::Toggle),
@@ -636,7 +641,10 @@ fn row(ui: &mut Ui, theme: &Theme, meta: &Meta, view: &View, query: &[String], v
     match meta.kind {
         Kind::Toggle => {
             let mut on = value.as_bool().unwrap_or(false);
-            if ui::checkbox(ui, theme, &mut on, highlight(meta.about, query, theme.text_dim, theme.accent, 13.0)).changed() {
+            let mut about = highlight(meta.about, query, theme.text_dim, theme.accent, 13.0);
+            about.wrap.max_width = ui.available_width() - 24.0;
+            let about = ui.painter().layout_job(about);
+            if ui::checkbox(ui, theme, &mut on, about).changed() {
                 *value = json!(on);
             }
         }
@@ -687,6 +695,8 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
         "rulers" => rulers(ui, s),
         "word_separators" => drop(field(ui, &mut s.word_separators, 320.0, "separators")),
         "python_default_interpreter" => drop(field(ui, &mut s.python_default_interpreter, 320.0, "python")),
+        "inline_local_url" => drop(field(ui, &mut s.inline_local_url, 320.0, "http://localhost:11434")),
+        "inline_local_model" => drop(field(ui, &mut s.inline_local_model, 320.0, "qwen2.5-coder:7b")),
         "live_host" => drop(field(ui, &mut s.live_host, 240.0, "127.0.0.1")),
         "live_ignore_files" => exclude_editor(ui, theme, &mut s.live_ignore_files, &mut page.new_live_ignore),
         "colors" => colors(ui, theme, s),
@@ -725,10 +735,31 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
         "grammars" => grammars(ui, s),
         "associations" => map_editor(ui, theme, "settings_associations", &mut s.associations, &mut page.new_association, "language"),
         "servers" => map_editor(ui, theme, "settings_servers", &mut s.servers, &mut page.new_server, "command"),
+        "declined_servers" => declined(ui, theme, &mut s.declined_servers),
         "debug_adapters" => map_editor(ui, theme, "settings_adapters", &mut s.debug_adapters, &mut page.new_adapter, "command"),
         "code_actions_on_save" => map_editor(ui, theme, "settings_save_actions", &mut s.code_actions_on_save, &mut page.new_save_action, "explicit, always or never"),
         "file_nesting_patterns" => map_editor(ui, theme, "settings_nesting", &mut s.file_nesting_patterns, &mut page.new_nesting, "child patterns"),
         _ => {}
+    }
+}
+
+fn declined(ui: &mut Ui, theme: &Theme, list: &mut Vec<String>) {
+    if list.is_empty() {
+        ui.label(RichText::new("None").color(theme.text_dim));
+        return;
+    }
+    let mut remove = None;
+    grid(ui, "settings_declined_servers", 2, |ui| {
+        for (at, name) in list.iter().enumerate() {
+            ui.label(RichText::new(name).color(theme.text));
+            if remove_button(ui, theme) {
+                remove = Some(at);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(at) = remove {
+        list.remove(at);
     }
 }
 

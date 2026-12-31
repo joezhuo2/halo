@@ -695,6 +695,8 @@ fn of_kind(action: &Value, kind: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Intel {
     pub wants: Vec<(u64, Want)>,
+    pub cells: Vec<PathBuf>,
+    pub cell_jump: Option<u64>,
     epoch: u64,
     suggest: Option<Suggest>,
     typing: Option<(u64, usize, bool)>,
@@ -723,6 +725,16 @@ pub(super) struct Intel {
 impl Intel {
     pub fn suggesting(&self) -> bool {
         self.suggest.is_some()
+    }
+
+    pub fn over_popup(&self, pos: Pos2) -> bool {
+        self.last_rects.iter().any(|r| r.contains(pos))
+    }
+
+    pub fn leave(&mut self, doc: u64) {
+        let _ = self.suggest.take_if(|s| s.doc == doc);
+        let _ = self.typing.take_if(|t| t.0 == doc);
+        let _ = self.signature.take_if(|s| s.0 == doc);
     }
 
     pub fn dismiss(&mut self) {
@@ -779,8 +791,7 @@ impl Editors {
             self.intel.epoch = self.lsp.epoch;
             self.intel.wants.clear();
             for doc in self.docs.values_mut() {
-                doc.lang = Lang::default();
-                doc.ranges.0 = None;
+                doc.forget_server();
             }
             for saving in std::mem::take(&mut self.intel.saving) {
                 self.finish_save(saving);
@@ -791,7 +802,15 @@ impl Editors {
         for doc in self.docs.values_mut() {
             sync(&mut self.lsp, &doc.buf, &mut doc.lang, ctx);
         }
+        self.sync_cells(ctx);
+        if !self.lsp.missing.is_empty()
+            && let Some(front) = self.active_path()
+        {
+            let front = if super::notebook::is_notebook(&front) { lsp::cells_path(&front) } else { front };
+            crate::lsp_install::offer_missing(&mut self.lsp, settings, &front);
+        }
         let checked = std::mem::take(&mut self.lsp.checked);
+        self.drop_false_problems(&checked);
         self.ask_checked(&checked, now);
         for edit in std::mem::take(&mut self.lsp.edits) {
             self.apply_workspace_edit(lsp::workspace_edit(&edit));
@@ -1108,11 +1127,11 @@ impl Editors {
                     return;
                 }
                 let (mut items, incomplete) = lsp::completions(&value);
-                if incomplete && self.docs.get(&doc).is_some_and(|d| d.buf.version != version) && self.ask_again(doc, start, dot) {
+                if incomplete && self.docs.get(&doc).is_some_and(|d| d.code().0.version != version) && self.ask_again(doc, start, dot) {
                     return;
                 }
                 if let Some(d) = self.docs.get(&doc).filter(|_| !dot) {
-                    items.extend(local_items(&d.buf, start, items.is_empty()));
+                    items.extend(local_items(d.code().0, start, items.is_empty()));
                 }
                 let paths = path_popup(&self.intel.suggest, doc);
                 if let Some(popup) = self.intel.suggest.as_mut().filter(|p| paths && p.start == start) {
@@ -1355,6 +1374,11 @@ impl Editors {
     fn jump(&mut self, path: &Path, at: Pos, record: bool) {
         if record {
             self.remember();
+        }
+        if let Some(id) = self.cells_doc(path) {
+            self.show_doc(id, false);
+            self.goto_cell(id, at);
+            return;
         }
         self.show_path(path);
         if !self.pend_place(Place::Lsp(at)) {
@@ -1762,7 +1786,7 @@ impl Editors {
 
     fn ask_checked(&mut self, checked: &[PathBuf], now: f64) {
         let Some((id, start, dot)) = self.intel.typing.filter(|_| !checked.is_empty() && now - self.last_input < 5.0) else { return };
-        let fresh = self.docs.get(&id).and_then(|d| d.buf.path.as_deref()).is_some_and(|path| checked.iter().any(|c| lsp::key(c) == lsp::key(path)));
+        let fresh = self.docs.get(&id).and_then(|d| d.code().0.path.as_deref()).is_some_and(|path| checked.iter().any(|c| lsp::key(c) == lsp::key(path)));
         let waiting = self.intel.wants.iter().any(|(_, w)| matches!(w, Want::Completion { doc, .. } if *doc == id));
         if fresh && !waiting && !self.ask_again(id, start, dot) {
             self.intel.typing = None;
@@ -1773,8 +1797,8 @@ impl Editors {
         let Some(head) = self.active_tab().map(|(g, t)| &self.groups[g].tabs[t]).filter(|tab| tab.doc == doc && tab.sels.len() == 1 && tab.snippet.is_none()).map(|tab| tab.sels[0].head) else {
             return false;
         };
-        let Some(d) = self.docs.get(&doc).filter(|d| d.lang.attached) else { return false };
-        let buf = &d.buf;
+        let Some(d) = self.docs.get(&doc).filter(|d| d.code().1.attached) else { return false };
+        let (buf, head) = (d.code().0, d.code_caret().unwrap_or(head));
         let Some(path) = buf.path.as_deref() else { return false };
         if head < start || buf.line_of(start) != buf.line_of(head) || !buf.text_of(start, head).chars().all(is_word) {
             return false;

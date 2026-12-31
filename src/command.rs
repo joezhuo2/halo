@@ -13,6 +13,7 @@ pub enum Command {
     OpenRecent,
     OpenPath(PathBuf),
     OpenDiff(String, Vec<String>),
+    OpenDiffIn(PathBuf, String, Vec<String>),
     CompareFile,
     CompareClipboard,
     CompareSaved,
@@ -24,6 +25,7 @@ pub enum Command {
     CompareFoldersAgain,
     ToggleInlineBlame,
     ShowLineHistory,
+    OpenFileHistory,
     OpenLineChanges,
     OpenLineCommitOnRemote,
     OpenAllChanges,
@@ -74,6 +76,7 @@ pub enum Command {
     ManageWorkspaceTrust,
     SetFolderTrust(PathBuf, bool),
     ImportTheme,
+    ImportVsCode,
     BrowseThemes,
     SelectTheme,
     ImportThemeFile(PathBuf),
@@ -195,6 +198,10 @@ pub enum Command {
     AiApplyCode(String),
     AiInsertCode(String),
     AiNewFile(String),
+    AiNewWorktreeSession,
+    AiMergeWorktree,
+    AiRemoveWorktree,
+    AiShowSession(u64),
     SplitEditor,
     SplitEditorDown,
     SplitEditorLeft,
@@ -330,6 +337,9 @@ pub enum Command {
     ListBookmarks,
     ClearBookmarks,
     GoToBookmark(PathBuf, usize),
+    PinFileToHotkey,
+    EditHotkeyFiles,
+    OpenHotkeyFile(u8),
     JumpToVisible,
     ShowTodos,
     SetWindowColor,
@@ -426,6 +436,10 @@ pub enum Command {
     InlineChat,
     ShowProblems,
     RestartLanguageServers,
+    InstallLanguageServer,
+    InstallServer(String, Option<PathBuf>),
+    DeclineServer(String),
+    ShowAssembly,
     SelectPythonInterpreter,
     SetPythonInterpreter(Option<PathBuf>),
     BrowsePythonInterpreter,
@@ -490,6 +504,9 @@ pub enum Command {
     ToggleOpenEditorsTree,
     OpenDisassembly,
     OpenMemory,
+    OpenArrayView,
+    OpenProfile,
+    ClearProfile,
     AttachProcess(u32),
     RunAllTests,
     RunFailedTests,
@@ -589,6 +606,11 @@ pub enum GitCommand {
     InteractiveRebase,
     Compare,
     GenerateMessage,
+    Bisect,
+    BisectGood,
+    BisectBad,
+    BisectSkip,
+    BisectStop,
 }
 
 impl GitCommand {
@@ -599,7 +621,7 @@ impl GitCommand {
         Self::RemoteUrl, Self::Fetch, Self::FetchPrune, Self::FetchAll, Self::Pull, Self::Push, Self::Clone,
         Self::Init, Self::Worktrees, Self::AddWorktree, Self::RemoveWorktree, Self::OpenWorktree,
         Self::Stash, Self::ApplyStash, Self::PopStash, Self::DropStash, Self::ShowStash, Self::GenerateMessage,
-        Self::InteractiveRebase, Self::Compare,
+        Self::InteractiveRebase, Self::Compare, Self::Bisect, Self::BisectGood, Self::BisectBad, Self::BisectSkip, Self::BisectStop,
     ];
 
     pub fn label(self) -> &'static str {
@@ -642,6 +664,11 @@ impl GitCommand {
             Self::InteractiveRebase => "Git: Interactive Rebase...",
             Self::Compare => "Git: Compare References...",
             Self::GenerateMessage => "Git: Generate Commit Message",
+            Self::Bisect => "Git: Find the Commit That Broke It (Bisect)...",
+            Self::BisectGood => "Git: Bisect: Mark as Good",
+            Self::BisectBad => "Git: Bisect: Mark as Bad",
+            Self::BisectSkip => "Git: Bisect: Skip Commit",
+            Self::BisectStop => "Git: Bisect: Stop",
         }
     }
 }
@@ -687,7 +714,7 @@ pub const SEND_TO_SHELL: &str = "!terminalFocus || !config.terminal.integrated.s
 const NOT_TEXT: &str = "!editorTextFocus";
 const TEXT: &str = "editorTextFocus";
 
-fn defaults() -> Vec<Binding> {
+pub(crate) fn defaults() -> Vec<Binding> {
     use Command::*;
     const C: Modifiers = Modifiers::COMMAND;
     const NONE: Modifiers = Modifiers::NONE;
@@ -701,6 +728,7 @@ fn defaults() -> Vec<Binding> {
     let t = |m, k, c| bind(key(C, Key::Semicolon), Some(key(m, k)), Scope::Global, c);
     let sa = Modifiers::SHIFT | Modifiers::ALT;
     let csa = cs | Modifiers::ALT;
+    let slot = if cfg!(target_os = "macos") { ca } else { Modifiers::ALT };
     let mut list = vec![
         g(csa, Key::ArrowLeft, CursorColumnSelectLeft),
         g(csa, Key::ArrowRight, CursorColumnSelectRight),
@@ -870,6 +898,8 @@ fn defaults() -> Vec<Binding> {
         e(ca, Key::R, RestRequest),
         e(ca, Key::L, NextBookmark),
         e(ca, Key::J, PrevBookmark),
+        g(ca, Key::P, PinFileToHotkey),
+        g(slot, Key::Num0, EditHotkeyFiles),
         e(Modifiers::ALT, Key::J, JumpToVisible),
         k(C, Key::V, PasteFromHistory),
         k(C, Key::R, ToggleMacroRecording),
@@ -888,7 +918,12 @@ fn defaults() -> Vec<Binding> {
         e(C, Key::I, MarkdownToggleItalic),
         g(Modifiers::ALT, Key::S, MarkdownToggleStrikethrough),
     ];
+    let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+    list.extend((1..).zip(digits).map(|(n, digit)| g(slot, digit, OpenHotkeyFile(n))));
     let shell = crate::when::parse(SEND_TO_SHELL).ok().map(Arc::new);
+    for b in list.iter_mut().filter(|b| matches!(b.command, PinFileToHotkey | EditHotkeyFiles | OpenHotkeyFile(_))) {
+        (b.when, b.cond) = (SEND_TO_SHELL.to_owned(), shell.clone());
+    }
     for b in list.iter_mut().filter(|b| b.scope == Scope::Global && b.shortcut.modifiers == C) {
         if [Key::K, Key::B, Key::J, Key::W, Key::N, Key::O, Key::S].contains(&b.shortcut.logical_key) {
             (b.when, b.cond) = (SEND_TO_SHELL.to_owned(), shell.clone());
@@ -982,7 +1017,7 @@ pub fn all() -> Vec<Command> {
         AddFolderToWorkspace, RemoveFolderFromWorkspace, SaveWorkspaceAs, OpenWorkspaceFromFile, CloseWorkspace, OpenSettings, OpenSettingsJson,
         OpenKeybindings, CustomizeMenus, ConfigureWatchers, OpenSnippets, OpenUserDictionary, SwitchProfile, NewProfile, DeleteProfile, SyncUpload, SyncDownload, StoreEditSession, ResumeEditSession, ManageWorkspaceTrust, CompareFile, CompareClipboard, CompareSaved, SelectForCompare, CompareWithSelected, CompareFolders, CompareFoldersAgain,
         NewScratch, OpenScratch,
-        SelectTheme, ImportTheme, BrowseThemes, SelectIconTheme, ImportIconTheme, BrowseIconThemes, CutFiles, CopyFiles, PasteFiles, CloseAllEditors, CopyActivePath, CopyActiveRelativePath, RevealActiveFile, Exit,
+        SelectTheme, ImportTheme, ImportVsCode, BrowseThemes, SelectIconTheme, ImportIconTheme, BrowseIconThemes, CutFiles, CopyFiles, PasteFiles, CloseAllEditors, CopyActivePath, CopyActiveRelativePath, RevealActiveFile, Exit,
         Undo, Redo, UndoTree, Cut, Copy, Paste, Find, Replace, ToggleComment, RewrapComment, ToggleBlockComment, EmmetExpand, MoveLineUp, MoveLineDown,
         CopyLineUp, CopyLineDown, DeleteLine, JoinLines, InsertLineAbove, InsertLineBelow, Fold, Unfold, FoldAll, UnfoldAll,
         FoldRecursively, UnfoldRecursively, FoldAllBlockComments, FoldLevel(1), FoldLevel(2), FoldLevel(3), FoldLevel(4), FoldLevel(5),
@@ -1005,6 +1040,7 @@ pub fn all() -> Vec<Command> {
         CopyEditorToNewWindow, MoveEditorToMainWindow,
         AgentChangesKeepAll, AgentChangesUndoAll, AgentChangesShow, AgentChangesResetBaseline,
         AiConfigureMcp, AiWriteMcpGemini, AiAddFileToChat, AiAddSelectionToChat, AiApplyCodeBlock, AiInsertCodeBlock,
+        AiNewWorktreeSession, AiMergeWorktree, AiRemoveWorktree,
         ToggleTheme, ZoomIn, ZoomOut, ZoomReset, ShowProblems, RefreshExplorer, ToggleInlineDiff, ToggleUnchangedRegions, ToggleIgnoreTrimWhitespace, FilterExplorer, ToggleFileNesting, FocusOpenEditors,
         MarkdownPreview, MarkdownPreviewSide, OpenInLogViewer, ReopenInHexEditor, ToggleTableView, ToggleFullScreen, ToggleZenMode, ToggleScreencastMode, ToggleCenteredLayout, ToggleSidebarPosition, ToggleSecondarySidebar,
         MovePanelLeft, MovePanelRight, MovePanelBottom, MovePanelTop, TogglePanelPosition, ToggleMaximizedPanel, AlignPanelCenter, AlignPanelJustify,
@@ -1013,19 +1049,19 @@ pub fn all() -> Vec<Command> {
         GoToFile, ShowCommands, FindInFiles, NewSearchEditor, OpenSearchEditor, RerunSearchEditorSearch, ToggleSearchEditorContextLines,
         ToggleSearchEditorCaseSensitive, ToggleSearchEditorWholeWord, ToggleSearchEditorRegex, GoToSymbol, GoToLine, GoToBracket, NextEditor, PrevEditor, GoBack, GoForward, GoToLastEditLocation,
         GoToNextFunction, GoToPrevFunction, GoToNextClass, GoToPrevClass, GoToNextParameter, GoToPrevParameter, GoToNextComment, GoToPrevComment,
-        ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, JumpToVisible, ShowTodos, ReopenClosed,
+        ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, PinFileToHotkey, EditHotkeyFiles, JumpToVisible, ShowTodos, ReopenClosed,
         KeepEditor, FindInFolder(None), CountLines(None), ShowAllEditors, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
         GoToWorkspaceSymbol, ShowCallHierarchy, ShowTypeHierarchy, CursorWordPartLeft, CursorWordPartRight,
-        ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers, SelectPythonInterpreter,
+        ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers, InstallLanguageServer, ShowAssembly, SelectPythonInterpreter,
         TriggerInlineSuggestion, SuggestNextEdit,
         RunFile, StartDebugging, RunWithoutDebugging, StopDebugging, RestartDebugging, PauseDebugging, StepOver, StepInto, StepOut, RunToCursor, JumpToCursor,
         ToggleBreakpoint, EditBreakpoint, AddFunctionBreakpoint, BreakOnValueChange, RemoveAllBreakpoints, AddWatch, AddConfiguration,
-        EditLaunchForm, OpenDisassembly, OpenMemory, SelectAndStartDebugging,
+        EditLaunchForm, OpenDisassembly, OpenMemory, OpenArrayView, OpenProfile, ClearProfile, SelectAndStartDebugging,
         RunTaskPicker, RunBuildTask, RunTestTask, RerunLastTask, RestRequest, RestRerun, RestCancel, TerminateTask, ShowRunningTasks, ConfigureDefaultBuildTask,
         EditTaskForm, OpenTasksJson, RunAllTests, RunFailedTests, RunTestAtCursor, DebugTestAtCursor, RerunLastTestRun, CancelTestRun, RefreshTests,
         ShowTestOutput, RunAllTestsWithCoverage, ToggleCoverageDisplay, OpenWithLiveServer, StopLiveServer, NewTerminal, SplitTerminal, KillTerminal, ScrollToPrevMark, ScrollToNextMark, RunRecentLine,
         CopyLastCommandOutput, RenameTerminal, ChangeTerminalColor, NewTerminalInEditor, MoveTerminalToEditor, MoveTerminalToPanel, ClearRestoredHistory, OpenInTerminal(None), QuickOpenTerminal,
-        GitSync, ToggleInlineBlame, ShowLineHistory, OpenLineChanges, OpenLineCommitOnRemote, OpenAllChanges, OpenRemoteRepository,
+        GitSync, ToggleInlineBlame, ShowLineHistory, OpenFileHistory, OpenLineChanges, OpenLineCommitOnRemote, OpenAllChanges, OpenRemoteRepository,
         CopyPermalink(None), CopyFileLink(None), OpenFileOnGitHub(None), ShowChecks,
         StageHunk, RevertHunk, UnstageHunk, StageSelectedRanges, CommitSelectedLines, RevertSelectedRanges, UnstageSelectedRanges,
         MergeOpen, MergeAcceptIncoming, MergeAcceptCurrent, MergeAcceptBoth, MergeAcceptAllIncoming, MergeAcceptAllCurrent,
@@ -1033,6 +1069,8 @@ pub fn all() -> Vec<Command> {
     ];
     let at = commands.iter().position(|c| *c == ShowDocker).unwrap_or_default() + 1;
     commands.splice(at..at, crate::docker::OPS.map(Docker));
+    let at = commands.iter().position(|c| *c == EditHotkeyFiles).unwrap_or_default() + 1;
+    commands.splice(at..at, (1..=crate::editor::hotkey_files::SLOTS as u8).map(OpenHotkeyFile));
     commands.extend(GitCommand::ALL.iter().copied().map(Git));
     commands.extend([LiveShareStart, LiveShareStop, LiveShareJoin, LiveShareCopyCode, LiveShareFollow]);
     commands.extend(std::iter::once(ShowDatabase).chain(crate::database::Op::PALETTE.iter().copied().map(Database)));
@@ -1045,7 +1083,7 @@ pub fn all() -> Vec<Command> {
     commands
 }
 
-fn parse_key(text: &str) -> Option<KeyboardShortcut> {
+pub(crate) fn parse_key(text: &str) -> Option<KeyboardShortcut> {
     let mut modifiers = Modifiers::NONE;
     let mut key = None;
     for part in text.split('+') {
@@ -1142,14 +1180,18 @@ pub fn entries() -> Result<Vec<Entry>, String> {
     }
 }
 
+pub(crate) fn store_entries(path: &std::path::Path, entries: &[Entry]) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(entries)?;
+    let old = std::fs::read_to_string(path).unwrap_or_default();
+    if !old.trim().is_empty() && serde_json::from_str::<Value>(&old).is_err() {
+        std::fs::copy(path, path.with_extension("json.bak"))?;
+    }
+    crate::settings::store(path, &text)
+}
+
 pub fn write_entries(entries: &[Entry]) {
-    if let Ok(text) = serde_json::to_string_pretty(entries) {
-        let old = std::fs::read_to_string(path()).unwrap_or_default();
-        let commented = !old.trim().is_empty() && serde_json::from_str::<Value>(&old).is_err();
-        let kept = if commented { std::fs::copy(path(), path().with_extension("json.bak")).map(drop) } else { Ok(()) };
-        if let Err(error) = kept.and_then(|_| crate::settings::store(&path(), &text)) {
-            crate::ui::notify(format!("keybindings.json could not be written: {error}"));
-        }
+    if let Err(error) = store_entries(&path(), entries) {
+        crate::ui::notify(format!("keybindings.json could not be written: {error}"));
     }
     reload();
 }
@@ -1233,6 +1275,7 @@ impl Command {
             Self::RestRequest => return "rest-client.request".into(),
             Self::RestRerun => return "rest-client.rerun-last-request".into(),
             Self::RestCancel => return "rest-client.cancel-request".into(),
+            Self::OpenHotkeyFile(slot) => return format!("halo.openHotkeyFile{slot}"),
             Self::FoldLevel(level) => return format!("foldLevel{level}"),
             Self::InlineChat => return "inlineChat.start".into(),
             Self::CloseEditorsToTheRight => return "workbench.action.closeEditorsToTheRight".into(),
@@ -1271,7 +1314,7 @@ impl Command {
         match self {
             NewFile | OpenFile | OpenFolder | OpenFolderIn(_) | OpenRecent | OpenPath(_) | Save | SaveAs | SaveAll | CloseEditor
             | CloseFolder | AddFolderToWorkspace | RemoveFolderFromWorkspace | RemoveWorkspaceFolder(_) | AddWorkspaceFolder(_) | MoveWorkspaceFolder(..)
-            | SaveWorkspaceAs | OpenWorkspaceFromFile | OpenWorkspace(_) | CloseWorkspace | OpenSettings | OpenSettingsJson | OpenKeybindings | CustomizeMenus | ConfigureWatchers | OpenSnippets | OpenUserDictionary | PathChanged(..) | Exit | ImportTheme
+            | SaveWorkspaceAs | OpenWorkspaceFromFile | OpenWorkspace(_) | CloseWorkspace | OpenSettings | OpenSettingsJson | OpenKeybindings | CustomizeMenus | ConfigureWatchers | OpenSnippets | OpenUserDictionary | PathChanged(..) | Exit | ImportTheme | ImportVsCode
             | SwitchProfile | SwitchProfileTo(_) | NewProfile | CreateProfile(..) | DeleteProfile | DeleteProfileNamed(_) | RemoveProfile(_)
             | SyncUpload | SyncDownload | StoreEditSession | ResumeEditSession | ManageWorkspaceTrust | SetFolderTrust(..)
             | BrowseThemes | SelectTheme | ImportThemeFile(_) | SetTheme(_) | ImportIconTheme | BrowseIconThemes | SelectIconTheme
@@ -1295,6 +1338,7 @@ impl Command {
             ShowExplorer | ShowSourceControl | ShowRunAndDebug | ShowTesting | ShowDocker | Docker(_) | DockerOn(..) | ToggleSidebar | TogglePanel | ToggleAi | SplitEditor | ToggleMinimap | ToggleHideSecrets | ToggleElasticTabstops | ToggleSpellCheck
             | AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline
             | AiConfigureMcp | AiWriteMcpGemini | AiAddFileToChat | AiAddSelectionToChat | AiAddPathsToChat(_) | AiApplyCodeBlock | AiInsertCodeBlock | AiApplyCode(_) | AiInsertCode(_) | AiNewFile(_)
+            | AiNewWorktreeSession | AiMergeWorktree | AiRemoveWorktree | AiShowSession(_)
             | ToggleWordWrap | ToggleVimMode | ToggleTheme | ZoomIn | ZoomOut | ZoomReset | ShowProblems | RefreshExplorer | ToggleInlineDiff | ToggleUnchangedRegions | ToggleIgnoreTrimWhitespace | FilterExplorer | ToggleFileNesting
             | FocusOpenEditors | MarkdownPreview | MarkdownPreviewSide | OpenInLogViewer | ReopenInHexEditor | ToggleTableView | SplitEditorDown | SplitEditorLeft | SplitEditorUp | LayoutSingle
             | LayoutTwoColumns | LayoutThreeColumns | LayoutTwoRows | LayoutThreeRows | LayoutGrid | LayoutTwoRowsRight | LayoutTwoColumnsBottom
@@ -1308,12 +1352,12 @@ impl Command {
             | OpenLayout(_) | RemoveLayout(_) | ToggleOpenEditorsTree | CloseEditorsToTheRight | CloseSavedEditors | QuickOpenView | ShowView(_) => "View",
             GoToFile | ShowCommands | FindInFiles | GoToSymbol | GoToLine | CursorWordPartLeft | CursorWordPartRight | GoToBracket | GoTo(..) | NextEditor | PrevEditor | GoBack
             | GoForward | GoToLastEditLocation | ToggleBookmark | LabelBookmark | NextBookmark | PrevBookmark | ListBookmarks | ClearBookmarks
-            | GoToBookmark(..) | JumpToVisible | ShowTodos | ReopenClosed | KeepEditor | NextChange | PrevChange | ShowNextChange | ShowPrevChange | AccessibleDiffViewerNext | AccessibleDiffViewerPrev | GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition
+            | GoToBookmark(..) | PinFileToHotkey | EditHotkeyFiles | OpenHotkeyFile(_) | JumpToVisible | ShowTodos | ReopenClosed | KeepEditor | NextChange | PrevChange | ShowNextChange | ShowPrevChange | AccessibleDiffViewerNext | AccessibleDiffViewerPrev | GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition
             | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy | FindInFolder(_) | CountLines(_) | ShowAllEditors
             | GoToNextFunction | GoToPrevFunction | GoToNextClass | GoToPrevClass | GoToNextParameter | GoToPrevParameter | GoToNextComment | GoToPrevComment => "Go",
             NewSearchEditor | OpenSearchEditor | RerunSearchEditorSearch | ToggleSearchEditorContextLines | ToggleSearchEditorCaseSensitive
             | ToggleSearchEditorWholeWord | ToggleSearchEditorRegex => "Go",
-            ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers
+            ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers | InstallLanguageServer | InstallServer(..) | DeclineServer(_) | ShowAssembly
             | SelectPythonInterpreter | SetPythonInterpreter(_) | BrowsePythonInterpreter => "Language",
             TriggerInlineSuggestion | SuggestNextEdit => "Language",
             RunFile | RunTask(_) | RunTaskPicker | RunBuildTask | RunTestTask | RerunLastTask | RestRequest | RestRerun | RestCancel | TerminateTask | ShowRunningTasks
@@ -1322,13 +1366,13 @@ impl Command {
             | StepInto | StepOut | RunToCursor | JumpToCursor | ToggleBreakpoint | EditBreakpoint | AddFunctionBreakpoint | BreakOnValueChange | RemoveAllBreakpoints | AddWatch | AddConfiguration | RunAllTests
             | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
             | RunAllTestsWithCoverage | ToggleCoverageDisplay | SelectAndStartDebugging | StartDebuggingWith(_) | OpenWithLiveServer | OpenWithLiveServerAt(_) | StopLiveServer => "Run",
-            OpenDisassembly | OpenMemory | AttachProcess(_) | EditLaunchForm | EditTaskForm | RunForm(..) => "Run",
+            OpenDisassembly | OpenMemory | OpenArrayView | OpenProfile | ClearProfile | AttachProcess(_) | EditLaunchForm | EditTaskForm | RunForm(..) => "Run",
             NewTerminal | NewTerminalWith(_) | NewTerminalIn(_) | SplitTerminal | KillTerminal | ScrollToPrevMark | ScrollToNextMark | RunRecentLine
             | RunCommandLine(_) | CopyLastCommandOutput | RenameTerminal | ChangeTerminalColor | SetTerminalColor(_)
             | NewTerminalInEditor | MoveTerminalToEditor | MoveTerminalToPanel | ClearRestoredHistory | OpenInTerminal(_) | QuickOpenTerminal | FocusTerminal(_) => "Terminal",
             CompareFile | CompareClipboard | CompareSaved | SelectForCompare | CompareWithSelected | SelectComparePath(_) | ComparePath(_)
             | CompareFolders | CompareFoldersAgain | NewScratch | NewScratchAs(_) | OpenScratch => "File",
-            OpenDiff(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | SetLanguage(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
+            OpenDiff(..) | OpenDiffIn(..) | GitSync | Git(_) | GitAt(..) | ToggleInlineBlame | ShowLineHistory | OpenFileHistory | OpenLineChanges | OpenLineCommitOnRemote | OpenAllChanges | OpenRemoteRepository | OpenText(..) | SetLanguage(..) | RestoreSnapshot(..) | StageHunk | RevertHunk
             | CopyPermalink(_) | CopyFileLink(_) | OpenFileOnGitHub(_) | ShowChecks | CheckItem(_) | CheckRun(..)
             | UnstageHunk | StageSelectedRanges | CommitSelectedLines | RevertSelectedRanges | UnstageSelectedRanges | MergeOpen | OpenMerge(_)
             | MergeAcceptIncoming | MergeAcceptCurrent | MergeAcceptBoth | MergeAcceptAllIncoming | MergeAcceptAllCurrent
@@ -1354,7 +1398,7 @@ impl Command {
             OpenFolder | OpenFolderIn(_) => "Open Folder...",
             OpenRecent => "Open Recent...",
             OpenPath(_) => "Open",
-            OpenDiff(..) => "Open Changes",
+            OpenDiff(..) | OpenDiffIn(..) => "Open Changes",
             CompareFile => "Compare Active File With…",
             CompareClipboard => "Compare Active File with Clipboard",
             CompareSaved => "Compare Active File with Saved",
@@ -1364,6 +1408,7 @@ impl Command {
             CompareFoldersAgain => "Compare Folders: Show Last Comparison",
             ToggleInlineBlame => "Git: Toggle Inline Blame",
             ShowLineHistory => "Git: Show History of Selected Lines",
+            OpenFileHistory => "Go Through File History",
             OpenLineChanges => "Git: Open Changes of Current Line's Commit",
             OpenAllChanges => "Git: Open All Changes",
             OpenProcessExplorer => "Developer: Open Process Explorer",
@@ -1398,6 +1443,7 @@ impl Command {
             CustomizeMenus => "Customize Menus and Toolbars",
             ConfigureWatchers => "Tasks: Configure File Watchers",
             ImportTheme => "Preferences: Import VS Code Theme...",
+            ImportVsCode => "Preferences: Import from VS Code...",
             BrowseThemes => "Preferences: Browse Installed VS Code Themes...",
             SelectTheme => "Preferences: Color Theme",
             ImportThemeFile(_) => "Preferences: Import VS Code Theme",
@@ -1534,6 +1580,10 @@ impl Command {
             AiApplyCodeBlock | AiApplyCode(_) => "AI: Apply Code Block in Editor",
             AiInsertCodeBlock | AiInsertCode(_) => "AI: Insert Code Block at Cursor",
             AiNewFile(_) => "New File",
+            AiNewWorktreeSession => "AI: New Session in Worktree",
+            AiMergeWorktree => "AI: Merge Session Worktree",
+            AiRemoveWorktree => "AI: Remove Session Worktree",
+            AiShowSession(_) => "AI: Show Session",
             SplitEditor => "Split Editor Right",
             SplitEditorDown => "Split Editor Down",
             SplitEditorLeft => "Split Editor Left",
@@ -1660,6 +1710,19 @@ impl Command {
             ListBookmarks => "Bookmarks: List...",
             ClearBookmarks => "Bookmarks: Clear All",
             GoToBookmark(..) => "Bookmarks: Jump",
+            PinFileToHotkey => "File Hotkeys: Pin Current File",
+            EditHotkeyFiles => "File Hotkeys: Edit List...",
+            OpenHotkeyFile(slot) => match slot {
+                1 => "File Hotkeys: Open File 1",
+                2 => "File Hotkeys: Open File 2",
+                3 => "File Hotkeys: Open File 3",
+                4 => "File Hotkeys: Open File 4",
+                5 => "File Hotkeys: Open File 5",
+                6 => "File Hotkeys: Open File 6",
+                7 => "File Hotkeys: Open File 7",
+                8 => "File Hotkeys: Open File 8",
+                _ => "File Hotkeys: Open File 9",
+            },
             JumpToVisible => "Jump to Visible Word",
             ShowTodos => "Search: Find TODO and FIXME Comments",
             SetWindowColor => "Window: Set Color...",
@@ -1753,6 +1816,9 @@ impl Command {
             InlineChat => "Inline Chat: Start",
             ShowProblems => "Problems",
             RestartLanguageServers => "Restart Language Servers",
+            InstallLanguageServer | InstallServer(..) => "Install Language Server...",
+            DeclineServer(_) => "Do Not Offer This Language Server",
+            ShowAssembly => "View: Open Assembly to the Side",
             SelectPythonInterpreter => "Python: Select Interpreter",
             SetPythonInterpreter(_) => "Python: Use Interpreter",
             BrowsePythonInterpreter => "Python: Enter Interpreter Path...",
@@ -1816,6 +1882,9 @@ impl Command {
             ToggleOpenEditorsTree => "View: Toggle Open Editors Tree",
             OpenDisassembly => "Debug: Open Disassembly View",
             OpenMemory => "Debug: Open Memory View...",
+            OpenArrayView => "Debug: Open Array View",
+            OpenProfile => "Profile: Open Results File...",
+            ClearProfile => "Profile: Clear Results",
             AttachProcess(_) => "Debug: Attach to Process",
             RunAllTests => "Test: Run All Tests",
             RunFailedTests => "Test: Run Failed Tests",

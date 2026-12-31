@@ -1,4 +1,5 @@
 mod ai_inline;
+pub mod asm;
 pub mod bookmarks;
 pub mod mark_style;
 mod elastic;
@@ -15,8 +16,11 @@ mod folding;
 mod grid;
 mod guess;
 mod highlight;
+mod history_view;
+pub mod hotkey_files;
 mod hex_view;
 mod image_hover;
+mod gpu;
 mod image_view;
 mod intel;
 mod jump;
@@ -38,14 +42,19 @@ mod merge;
 mod merge_view;
 mod multi_diff;
 mod notebook;
+mod notebook_lsp;
 mod notebook_view;
+mod model_file;
+mod model_view;
 mod process_view;
+pub mod profile;
 mod remote_view;
 mod open_tabs;
 pub use open_tabs::OpenTab;
 mod review;
 mod rewrap;
 mod search_editor;
+mod search_edits;
 mod share;
 pub use share::Peer;
 mod stream_view;
@@ -54,6 +63,7 @@ mod snippet;
 mod spell;
 mod ssr;
 mod syntax;
+mod line_errors;
 mod linked;
 mod typography;
 pub mod vim;
@@ -145,6 +155,7 @@ struct Doc {
     nb: notebook_view::Slot,
     cells: (u64, Vec<usize>),
     share: Option<share::Mark>,
+    asm: Option<Box<asm::View>>,
 }
 
 impl Doc {
@@ -351,6 +362,7 @@ fn tab_rows(tabs: &[(f32, bool)], lefts: &[f32], hidden: Option<usize>, wrap: f3
 
 pub struct Editors {
     docs: HashMap<u64, Doc>,
+    asm: asm::Link,
     next_id: u64,
     untitled: usize,
     groups: Vec<Group>,
@@ -371,9 +383,11 @@ pub struct Editors {
     pub ai_open: bool,
     pub lsp: Lsp,
     pub marks: crate::debug::Marks,
+    pub profile: profile::Shown,
     pub style_marks: mark_style::Files,
     http: crate::http_client::Client,
     pub bookmarks: bookmarks::Bookmarks,
+    pub hotkey_files: hotkey_files::HotkeyFiles,
     pub layouts: layouts::Layouts,
     jump: Option<(u64, String, Vec<usize>)>,
     pub tests: crate::testing::Marks,
@@ -393,7 +407,8 @@ pub struct Editors {
     pub terminals: HashMap<u64, crate::terminal::Terminal>,
     renaming: Option<(u64, String, bool)>,
     grid: grid::Grid,
-    searches: Vec<(u64, std::sync::mpsc::Receiver<String>)>,
+    searches: Vec<(u64, search_edits::Results)>,
+    result_saves: Vec<search_edits::Saving>,
     links: md_links::Links,
     disk_watch: disk_watch::DiskWatch,
     ai: ai_inline::Ai,
@@ -764,6 +779,7 @@ impl Editors {
     pub fn new() -> Self {
         Self {
             docs: HashMap::new(),
+            asm: Default::default(),
             next_id: 1,
             untitled: 0,
             groups: vec![Group::default()],
@@ -784,9 +800,11 @@ impl Editors {
             ai_open: false,
             lsp: Lsp::default(),
             marks: Default::default(),
+            profile: Default::default(),
             style_marks: Default::default(),
             http: Default::default(),
             bookmarks: Default::default(),
+            hotkey_files: Default::default(),
             layouts: Default::default(),
             jump: None,
             vim: vim::Vim::default(),
@@ -815,6 +833,7 @@ impl Editors {
             renaming: None,
             grid: Default::default(),
             searches: vec![],
+            result_saves: vec![],
             links: Default::default(),
             disk_watch: Default::default(),
             ai: Default::default(),
@@ -902,7 +921,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None , transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default() });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None , transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default(), asm: None });
         id
     }
 
@@ -917,6 +936,10 @@ impl Editors {
     }
 
     pub fn open(&mut self, path: &Path) {
+        if let Some(id) = self.cells_doc(path) {
+            self.intel.cell_jump = Some(id);
+            return self.show_doc(id, false);
+        }
         if self.active_path().as_deref() != Some(path) {
             self.remember();
         }
@@ -965,6 +988,7 @@ impl Editors {
     fn drop_doc(&mut self, doc: u64) {
         if self.references(doc) == 0 {
             self.terminals.remove(&doc);
+            self.vim.forget(doc);
         }
         if self.references(doc) == 0
             && let Some(path) = self.docs.remove(&doc).inspect(|d| if self.config.persistent_undo { d.buf.write_undo() }).and_then(|d| d.buf.path)
@@ -1098,6 +1122,25 @@ impl Editors {
         if let Some(doc) = self.text_doc("Process Explorer").and_then(|id| self.docs.get_mut(&id)) {
             doc.content = Content::Procs(Box::new(process_view::ProcessView::open(ctx)));
         }
+    }
+
+    pub fn open_array(&mut self, view: crate::debug::ArrayView) {
+        let title = view.title();
+        if self.text_doc(&title).is_none() {
+            self.open_text_as(&title, " ", None, false);
+        }
+        let Some(id) = self.text_doc(&title) else { return };
+        if let Some(doc) = self.docs.get_mut(&id).filter(|d| !matches!(d.content, Content::Array(_))) {
+            doc.content = Content::Array(Box::new(view));
+        }
+        self.show_doc(id, false);
+    }
+
+    pub fn arrays(&mut self) -> impl Iterator<Item = &mut crate::debug::ArrayView> {
+        self.docs.values_mut().filter_map(|doc| match &mut doc.content {
+            Content::Array(view) => Some(&mut **view),
+            _ => None,
+        })
     }
 
     fn text_doc(&self, title: &str) -> Option<u64> {
@@ -1234,6 +1277,9 @@ impl Editors {
                 }
             };
         }
+        if !ask && let Some(saved) = self.save_results_now(id) {
+            return saved;
+        }
         let Some(doc) = self.docs.get_mut(&id).filter(|d| d.content.is_text()) else { return false };
         if doc.buf.path.is_none() || ask {
             let mut dialog = rfd::FileDialog::new().set_file_name(search_editor::file_name(&doc.buf).unwrap_or_else(|| doc.buf.title.clone()));
@@ -1265,7 +1311,9 @@ impl Editors {
         if tidy.markdown_toc_update_on_save && doc.hl.language == "Markdown" && !doc.buf.read_only {
             markdown_edit::update_toc(&mut doc.buf, sels, &tidy.markdown_toc_levels);
         }
-        doc.buf.tidy(sels, trim, newline, final_newlines);
+        if !doc.buf.has_results() {
+            doc.buf.tidy(sels, trim, newline, final_newlines);
+        }
         if let Some((_, mark)) = self.intel.squash.filter(|s| s.0 == id) {
             doc.buf.squash(mark);
         }
@@ -1280,7 +1328,11 @@ impl Editors {
                 }
                 self.lsp.save(doc.buf.path.as_deref().unwrap_or(Path::new("")));
                 self.intel.saved_files.extend(doc.buf.path.clone());
+                let saved = doc.buf.path.clone();
                 self.groups.iter_mut().flat_map(|group| &mut group.tabs).filter(|tab| tab.doc == id).for_each(|tab| tab.preview = false);
+                if let Some(path) = saved {
+                    self.assembly_saved(&path);
+                }
                 true
             }
             Err(error) => {
@@ -1304,7 +1356,7 @@ impl Editors {
     }
 
     pub fn auto_save(&mut self, settings: &Settings, ctx: &egui::Context) {
-        let held = |doc: &Doc| doc.buf.path.as_ref().is_some_and(|p| self.held.contains(p));
+        let held = |doc: &Doc| doc.buf.has_results() || doc.buf.path.as_ref().is_some_and(|p| self.held.contains(p));
         let ids: Vec<u64> = self.dirty_saved().into_iter().filter(|id| !self.docs.get(id).is_some_and(held)).collect();
         for id in ids {
             if !self.save_participants(id, false, settings, ctx) {
@@ -1382,7 +1434,7 @@ impl Editors {
                 self.bookmarks.files.clear();
                 return true;
             }
-            _ if self.grid_exec(cmd) || self.layout_exec(cmd) || self.search_exec(cmd, settings, ctx) || self.spell_exec(cmd, settings) => return true,
+            _ if self.hotkey_exec(cmd, ctx) || self.grid_exec(cmd) || self.layout_exec(cmd) || self.search_exec(cmd, settings, ctx) || self.spell_exec(cmd, settings) => return true,
             _ if self.ai_exec(cmd, ctx) => return true,
             _ => {}
         }
@@ -1421,6 +1473,13 @@ impl Editors {
             return true;
         }
         if let GoTo(line, column) = cmd
+            && let Some(id) = self.intel.cell_jump.take()
+            && self.active_tab().is_some_and(|(g, t)| self.groups[g].tabs[t].doc == id)
+            && self.goto_cell(id, (line.max(&1) - 1, column.max(&1) - 1))
+        {
+            return true;
+        }
+        if let GoTo(line, column) = cmd
             && self.pend_place(Place::Goto(line.max(&1) - 1, column.max(&1) - 1))
         {
             return true;
@@ -1434,7 +1493,7 @@ impl Editors {
             Save | SaveAs if self.share_guest(doc_id) => self.share_save(doc_id, *cmd == SaveAs),
             Save => {
                 self.groups[g].tabs[t].preview = false;
-                if !self.save_participants(doc_id, true, settings, ctx) {
+                if !self.save_results(doc_id, ctx) && !self.save_participants(doc_id, true, settings, ctx) {
                     self.save_doc(doc_id, false);
                 }
             }
@@ -1443,6 +1502,7 @@ impl Editors {
             }
             CloseEditor if self.groups[g].tabs[t].pinned => {}
             CloseEditor => self.request_close(g, t),
+            ShowAssembly => self.open_assembly(),
             MarkdownPreview | MarkdownPreviewSide => self.open_preview(*cmd == MarkdownPreviewSide),
             _ if markdown_edit::COMMANDS.contains(cmd) => {
                 if let Some(doc) = self.docs.get_mut(&doc_id).filter(|d| d.content.is_text() && !d.buf.read_only && d.hl.language == "Markdown") {
@@ -1666,6 +1726,7 @@ impl Editors {
     pub fn poll_background(&mut self, ctx: &egui::Context) {
         self.poll_rewrap();
         self.poll_loads(ctx);
+        self.profile.poll();
         self.poll_diffs(ctx);
         self.poll_merges();
     }
@@ -1948,7 +2009,7 @@ impl Editors {
     }
 
     pub fn auto_save_waits(&self) -> bool {
-        self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)))
+        self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && !d.buf.has_results() && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)))
     }
 
     pub fn not_backed_up(&self, kept: usize) -> (u64, usize) {
@@ -2067,6 +2128,10 @@ impl Editors {
         self.docs.values().filter(|d| d.dirty()).count()
     }
 
+    pub fn unsaved_paths(&self) -> Vec<PathBuf> {
+        self.docs.values().filter(|d| d.dirty()).filter_map(|d| d.buf.path.clone()).collect()
+    }
+
     pub fn hex_dirty(&self) -> bool {
         self.docs.values().any(|d| d.dirty() && !d.buf.is_dirty())
     }
@@ -2125,6 +2190,7 @@ impl Editors {
             }
         }
         self.bookmarks.path_changed(old, new);
+        self.hotkey_files.path_changed(old, new);
         if let Some(new) = new {
             for id in self.lsp.will_rename(old, new) {
                 self.intel.wants.push((id, intel::Want::FileRename { old: old.to_path_buf(), new: new.to_path_buf() }));
@@ -2187,6 +2253,9 @@ impl Editors {
         self.poll_merges();
         self.poll_notebooks(settings, ui.ctx());
         self.poll_searches();
+        if self.poll_result_saves() {
+            cmds.push(Command::RefreshExplorer);
+        }
         self.guess_language();
         self.process(settings, ui.ctx());
         self.ai_poll(settings, ui.ctx());
@@ -2207,6 +2276,7 @@ impl Editors {
         }
         self.merge_dialog(ui.ctx());
         self.bookmark_dialog(ui);
+        self.hotkey_dialog(ui, theme);
         self.layout_dialog(ui);
         self.close_empty_groups();
     }
@@ -2254,6 +2324,9 @@ impl Editors {
                 let mut body = body;
                 if let Content::Multi(view) = &mut doc.content {
                     view.ui(ui, theme, body, settings, pending);
+                } else if let Content::History(view) = &mut doc.content {
+                    let focus = g == self.active && std::mem::take(&mut self.want_focus);
+                    view.ui(ui, theme, body, settings, Id::new(("file_history", g, doc_id)), focus, pending);
                 } else if let Content::Remote(view) = &mut doc.content {
                     view.ui(ui, theme, body, settings.font_size, pending);
                 } else if !(tab.md.is_none() && tab.table.is_none() && self.notebook_ui(ui, g, body, theme, settings, doc_id, &mut doc, pending)) && !self.special(ui, g, &mut body, theme, settings, &mut doc, &mut tab) {
@@ -2704,6 +2777,7 @@ impl Editors {
         }
         if let (Some((line, delta)), Some(path)) = (settle(buf, hl, lang, &mut self.lsp, folds, ranges), &buf.path) {
             self.marks.shift(path, line, delta);
+            self.profile.shift(path, line, delta, buf);
             self.bookmarks.shift(path, line, delta);
             self.tests.edited(path, line, delta);
         }
@@ -2764,16 +2838,19 @@ impl Editors {
             self.popup_keys(&mut events, doc_id, buf, tab);
             self.ai_keys(&mut events, doc_id, buf, tab);
             self.peek_escape(&mut events, doc_id);
-            let vim_idle = !settings.vim || diffed || (self.vim.mode == vim::Mode::Normal && self.vim.keys.is_empty() && self.vim.line.is_none());
             if settings.vim && !diffed {
+                self.vim.place(doc_id, ui.input(|i| i.modifiers.ctrl && !i.modifiers.shift && !i.modifiers.alt));
                 let out = self.vim.keys(&mut events, buf, syntax, &mut tab.sels, &unit, settings.tab_size);
                 pending.extend(out.cmds);
                 if let Some(text) = out.copy {
                     ctx.copy_text(text);
                 }
+                if out.paste {
+                    ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                }
                 if out.moved {
                     self.last_input = now;
-                    tab.reveal = tab.sels.last().map(|s| s.head);
+                    tab.reveal = self.vim.reveal(&tab.sels);
                 }
             }
             let release = |e: &Event| matches!(e, Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.matches_exact(egui::Modifiers::COMMAND));
@@ -2782,7 +2859,7 @@ impl Editors {
                 tab.reveal = tab.sels.last().map(|s| s.head);
             }
             let (mut typed, mut pasted, mut entered) = (None, None, false);
-            self.escaped |= vim_idle && !self.find.open && self.intel.picker.is_none() && tab.snippet.is_none() && tab.sels.len() == 1 && tab.sels[0].is_empty()
+            self.escaped |= (!settings.vim || diffed) && !self.find.open && self.intel.picker.is_none() && tab.snippet.is_none() && tab.sels.len() == 1 && tab.sels[0].is_empty()
                 && events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if modifiers.is_none()));
             for event in &events {
                 if search_editor::enter_reruns(buf, &tab.sels, event) {
@@ -2828,6 +2905,7 @@ impl Editors {
             }
             if let (Some((line, delta)), Some(path)) = (settle(buf, hl, lang, &mut self.lsp, folds, ranges), &buf.path) {
                 self.marks.shift(path, line, delta);
+                self.profile.shift(path, line, delta, buf);
                 self.bookmarks.shift(path, line, delta);
             self.tests.edited(path, line, delta);
             }
@@ -2967,7 +3045,9 @@ impl Editors {
         let styled = doc.style_cache.get(buf, list, &settings.word_separators, &ctx);
         let bookmarked = path.as_deref().map(|p| self.bookmarks.lines(p)).unwrap_or_default();
         let stopped = path.as_deref().and_then(|p| self.marks.stopped_line(p));
+        let heat = self.profile.lines(path.as_deref(), buf).to_vec();
         let band = self.marks.band.as_ref().filter(|b| path.is_none() && buf.read_only && b.0 == buf.title).map(|b| b.1);
+        let (linking, paired, mut linked_over) = (self.asm.on, std::mem::take(&mut self.asm.now), None);
         let (mut bp_action, bp_w) = (None, glyph_w * 2.2 + 2.0);
         let (test_marks, mut test_click) = (path.as_deref().and_then(|p| self.tests.of(p)).cloned(), None);
         let test_at = |line: usize| test_marks.as_ref()?.tests.iter().find(|t| t.0 == line && !marks.as_ref().is_some_and(|m| m.0.iter().any(|b| b.line == line)));
@@ -3369,6 +3449,7 @@ impl Editors {
                             let p = hit(&painter, pos);
                             let (a, b) = buf_ref.word_at(p);
                             let (line, _, piece) = row_at(pos.y);
+                            linked_over = Some(line);
                             let row = layout(&painter, line, &tab.sels);
                             let inside = row.pieces.get(piece).is_some_and(|part| pos.x - text_x <= part.galley.size().x);
                             if inside && a < b && buf_ref.rope.get_char(a).is_some_and(is_word) {
@@ -3583,6 +3664,10 @@ impl Editors {
                             let band = Rect::from_min_max(pos2(clip.left(), y), pos2(clip.right(), bottom));
                             painter.rect_filled(band, CornerRadius::ZERO, ui::with_alpha(theme.warning, 0.14));
                         }
+                        if paired.binary_search(&line).is_ok() {
+                            let band = Rect::from_min_max(pos2(clip.left(), y), pos2(clip.right(), bottom));
+                            painter.rect_filled(band, CornerRadius::ZERO, ui::with_alpha(theme.accent, 0.16));
+                        }
                         if let Some(d) = &shown {
                             diff_view::tint(&painter, theme, d, line, Rect::from_min_max(pos2(clip.left(), y), pos2(clip.right(), bottom)), &|column| at(column).x);
                         }
@@ -3713,13 +3798,33 @@ impl Editors {
                                 }
                             }
                         }
+                        if settings.inline_diagnostics && !diffed && secret.is_none() && ai.as_ref().is_none_or(|s| !s.points_from(line))
+                            && let Some((severity, message)) = line_errors::worst(problems, line)
+                        {
+                            if folded.iter().any(|f| f.0 == line) {
+                                after.x += char_w;
+                            }
+                            let room = clip.right() - after.x - char_w;
+                            if room > char_w * 6.0 {
+                                let drawn = ui::fit(ui, after, Align2::LEFT_CENTER, &message, FontId::proportional(settings.font_size), intel::severity_color(theme, severity), room);
+                                after.x = drawn.right() + char_w * 3.0;
+                            }
+                        }
                         if is_active && settings.inline_blame && !buf_ref.large && buf_ref.line_of(tab.sels[0].head) == line
                             && let Some(label) = doc.blame.inline(line)
                         {
-                            let drawn = painter.text(after, Align2::LEFT_CENTER, label, FontId::proportional(settings.font_size), ui::with_alpha(theme.text_dim, 0.75));
-                            after.x = drawn.right() + char_w * 3.0;
-                            if matches!(doc.blame.line(line), Some(Some(_))) {
-                                ui.interact(drawn, id.with("blame_card"), Sense::hover()).on_hover_ui(|ui| doc.blame.card(ui, theme, line, pending));
+                            let room = clip.right() - after.x - char_w;
+                            if room > char_w * 6.0 {
+                                let color = ui::with_alpha(theme.text_dim, 0.75);
+                                let galley = ui::elide(ui, &label, FontId::proportional(settings.font_size), color, room);
+                                let drawn = Align2::LEFT_CENTER.anchor_size(after, galley.size());
+                                after.x = drawn.right() + char_w * 3.0;
+                                if matches!(doc.blame.line(line), Some(Some(_))) {
+                                    ui.interact(drawn, id.with("blame_card"), Sense::hover()).on_hover_ui(|ui| doc.blame.card(ui, theme, line, pending));
+                                } else {
+                                    ui::elided_tip(ui, drawn, &galley, &label);
+                                }
+                                painter.galley(drawn.min, galley, color);
                             }
                         }
                         if let Some((_, message)) = test_marks.as_ref().and_then(|m| m.failures.iter().find(|f| f.0 == line)) {
@@ -3839,6 +3944,10 @@ impl Editors {
                             let tint = Rect::from_min_max(pos2(clip.left() + bp_w, y - line_h / 2.0), pos2(gutter.right() - 8.0, y + line_h / 2.0));
                             painter.rect_filled(tint, CornerRadius::ZERO, ui::with_alpha(if *hits > 0 { theme.added } else { theme.deleted }, 0.22));
                         }
+                        if let Ok(at) = heat.binary_search_by_key(&line, |h| h.line) {
+                            let tint = Rect::from_min_max(pos2(clip.left() + bp_w, y - line_h / 2.0), pos2(gutter.right() - 8.0, y + line_h / 2.0));
+                            painter.rect_filled(tint, CornerRadius::ZERO, heat[at].color(theme));
+                        }
                         let test = test_at(line);
                         let bulb = bulb_line.filter(|b| b.0 == line && test.is_none() && !marks.as_ref().is_some_and(|m| m.0.iter().any(|bp| bp.line == line)));
                         if bookmarked.contains(&line) {
@@ -3870,6 +3979,10 @@ impl Editors {
                             let icon = if closed { icons::CARET_RIGHT } else { icons::CARET_DOWN };
                             painter.text(pos2(fold_x + glyph_w / 2.0, y), Align2::CENTER_CENTER, icon, FontId::proportional(settings.font_size - 2.0), theme.text_dim);
                         }
+                    }
+                    let hot = pointer.filter(|_| over_gutter).map(|pos| row_at(pos.y).0).and_then(|line| heat.iter().find(|h| h.line == line));
+                    if let Some(hot) = hot {
+                        resp.clone().on_hover_text_at_pointer(hot.tip());
                     }
                     if let Some(line) = ai.as_ref().and_then(|s| s.arrow).filter(|l| (first..last).contains(l)) {
                         let y = origin.y + top_of(line) as f32 * line_h + line_h / 2.0;
@@ -4173,6 +4286,9 @@ impl Editors {
         {
             let title = if impls { "Implementations" } else { "References" };
             self.intel.queued.push(Queued::Peek(doc_id, from_lsp(buf, (lens.symbol.line, lens.symbol.col)), title, found.clone()));
+        }
+        if linking {
+            self.asm.over(doc_id, linked_over, &ctx);
         }
         self.track_hover(over_spell.or(over_word).or(over_problem), over_spell, g, doc_id, buf, lang, now, &ctx);
         let debug_word = over_word.filter(|(a, _)| masked(buf, buf.line_of(*a), &tab.sels).is_none()).map(|(a, b)| buf.text_of(a, b));

@@ -4,6 +4,7 @@ use super::image_view::{self, ImageView};
 use super::stream_view::StreamView;
 use super::hex_view::HexView;
 use super::intel::from_lsp;
+use super::model_view::ModelView;
 use super::{Doc, Editors, Tab};
 use crate::settings::Settings;
 use crate::theme::Theme;
@@ -26,7 +27,10 @@ pub enum Content {
     Stream(Box<StreamView>),
     Hex(Box<HexView>),
     Image(Box<ImageView>),
+    Model(Box<ModelView>),
+    Array(Box<crate::debug::ArrayView>),
     Multi(Box<super::multi_diff::MultiDiff>),
+    History(Box<super::history_view::HistoryView>),
     Procs(Box<super::process_view::ProcessView>),
     Remote(Box<super::remote_view::RemoteView>),
 }
@@ -68,6 +72,9 @@ fn read(path: &Path, force: bool) -> Loaded {
 }
 
 fn pending(path: &Path) -> Content {
+    if super::model_file::is_model(path) {
+        return Content::Model(Box::new(ModelView::open(path.to_path_buf())));
+    }
     match image_view::is_image(path) {
         true => Content::Image(Box::new(ImageView::open(path.to_path_buf()))),
         false => Content::Loading { rx: spawn(path.to_path_buf(), false), at: None },
@@ -229,6 +236,9 @@ impl Editors {
             table.ui(ui, theme, *body, &doc.buf, settings.font_size);
             return true;
         }
+        if doc.content.is_text() && self.assembly_ui(ui, g, body, theme, doc, tab) {
+            return true;
+        }
         let force = |doc: &mut Doc| {
             if let Some(path) = doc.buf.path.clone() {
                 doc.content = Content::Loading { rx: spawn(path, true), at: None };
@@ -293,7 +303,26 @@ impl Editors {
                 view.ui(ui, theme, *body, &format!("{}:{}", doc.buf.title, tab.doc));
                 true
             }
-            Content::Multi(_) | Content::Remote(_) => true,
+            Content::Model(view) => {
+                match view.error().map(|e| format!("The model file cannot be shown. {e}")) {
+                    None => view.ui(ui, theme, *body),
+                    Some(text) => {
+                        let path = doc.buf.path.clone().unwrap_or_default();
+                        match notice_page(ui, theme, *body, &text, &["Try Again", "Open in Hex Editor"]) {
+                            Some(0) => doc.content = pending(&path),
+                            Some(_) => doc.content = Content::Hex(Box::new(HexView::open(path))),
+                            None => {}
+                        }
+                    }
+                }
+                true
+            }
+            Content::Array(view) => {
+                view.ui(ui, theme, *body);
+                doc.buf.title = view.title();
+                true
+            }
+            Content::Multi(_) | Content::History(_) | Content::Remote(_) => true,
             Content::Procs(view) => {
                 view.ui(ui, theme, *body, settings.font_size);
                 true

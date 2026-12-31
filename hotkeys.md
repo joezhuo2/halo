@@ -40,6 +40,9 @@ The defaults follow VS Code:
 | `` Ctrl+Shift+` `` | New terminal |
 | `Ctrl+K Ctrl+O` | Open folder |
 | `Ctrl+R` | Open a recent folder or file |
+| `Ctrl+Alt+P` | Pin the current file to a hotkey |
+| `Alt+1` to `Alt+9` | Open a pinned file (`Cmd+Option` and the digit on macOS) |
+| `Alt+0` | List the pinned files (`Cmd+Option+0` on macOS) |
 | `Ctrl+K Ctrl+T` | Switch light and dark theme |
 | `Ctrl+K Ctrl+Alt+S` | Stage the selected lines, or unstage them when they are all staged |
 | `F5` | Run file, or start debugging |

@@ -70,6 +70,11 @@ fn parse_worktrees(top: &Path, text: &str) -> Vec<Worktree> {
     }).collect()
 }
 
+pub fn worktrees(top: &Path) -> Result<Vec<Worktree>, String> {
+    let text = super::read(top, &["worktree", "list", "--porcelain", "-z"]).or_else(|_| plain_worktrees(top))?;
+    Ok(parse_worktrees(top, &text))
+}
+
 fn parse_remotes(text: &str) -> Vec<Remote> {
     let mut remotes: Vec<Remote> = Vec::new();
     for line in text.lines() {

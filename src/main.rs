@@ -5,7 +5,9 @@ mod accounts;
 mod agent_changes;
 mod ai;
 mod ai_blocks;
+mod ai_watch;
 mod app;
+mod bisect;
 mod blame;
 mod cli;
 mod command;
@@ -41,6 +43,7 @@ mod live_share;
 mod login_path;
 mod icon_theme;
 mod lsp;
+mod lsp_install;
 mod notifications;
 mod orb;
 mod output;
@@ -81,11 +84,13 @@ mod tunnel;
 mod titlebar;
 mod ui;
 mod update;
+mod vscode_import;
 mod watchers;
 mod when;
 mod windows;
 mod workbench;
 mod workspace;
+mod worktrees;
 mod wsl;
 
 use eframe::egui;
@@ -153,6 +158,7 @@ fn main() -> eframe::Result {
         persistence_path: test.then(|| std::env::temp_dir().join("halo-test.ron")),
         ..Default::default()
     };
+    let new_user = !test && vscode_import::new_user(&dir);
     let settings = settings::Settings::load();
     // stay cloaked until the first frames are drawn
     windows::conceal(true);
@@ -165,8 +171,15 @@ fn main() -> eframe::Result {
     let ended = eframe::run_native(
         "Halo",
         options,
-        Box::new(|cc| Ok(Box::new(app::Halo::new(cc, args, server, settings)))),
+        Box::new(move |cc| {
+            let app = app::Halo::new(cc, args, server, settings);
+            if new_user {
+                vscode_import::offer(&cc.egui_ctx);
+            }
+            Ok(Box::new(app))
+        }),
     );
+    editor::asm::finish();
     if let Err(error) = &ended {
         windows::conceal(false);
         windows::uncover();

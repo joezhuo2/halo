@@ -4,6 +4,7 @@ Settings, profiles, sync and where Halo keeps its files. Keys are in
 [hotkeys.md](hotkeys.md).
 
 - [The Settings page](#the-settings-page)
+- [Import from VS Code](#import-from-vs-code)
 - [Profiles](#profiles)
 - [Settings Sync](#settings-sync)
 - [Edit Sessions](#edit-sessions)
@@ -16,12 +17,12 @@ Settings, profiles, sync and where Halo keeps its files. Keys are in
 
 | Category | What it sets |
 | --- | --- |
-| Text Editor | Font family, font size, tab size, spaces or tabs, minimap, breadcrumbs, code lens, inlay hints, semantic highlighting, format on save and paste, diagnostics and the status bar counts |
+| Text Editor | Font family, font size, tab size, spaces or tabs, minimap, breadcrumbs, code lens, inlay hints, semantic highlighting, format on save and paste, inline problems, inline suggestions and the local model server that answers them, diagnostics and the status bar counts |
 | Files | Auto save |
 | Appearance | Dark or light theme, every interface and syntax color for each theme, and the commands in the menus and the editor toolbar |
 | Terminal | Default profile and the list of profiles |
 | Run and Tasks | The run command for each file extension, named tasks, and file watchers |
-| Languages | Grammars folder, file associations, language servers and their commands, and the installed languages |
+| Languages | Grammars folder, file associations, language servers and their commands, whether Halo offers to install a missing one and which it no longer offers, and the installed languages |
 | Keyboard Shortcuts | Every command with its key, grouped by category |
 
 A search box at the top filters the settings; `@modified` lists the ones you
@@ -30,6 +31,16 @@ settings you can set for that language. Settings can also live in the folder's `
 (the Workspace tab) and in `"[language]"` blocks, and both files accept VS
 Code's setting names. VS Code color themes and file icon themes can be
 imported from a file or from installed VS Code extensions.
+
+## Import from VS Code
+
+Preferences: Import from VS Code... reads `settings.json`, `keybindings.json`
+and the `snippets` folder of VS Code, VS Code Insiders, VSCodium or Cursor,
+and Halo offers it once on the first start of a new install. Choose which of
+the three to import. What you already set in Halo stays unless you tick
+**Replace what you already set in Halo**. A report then lists what was
+imported and what was skipped, and why. Values that can hold passwords or keys
+are never imported or shown.
 
 ## Profiles
 
@@ -81,7 +92,8 @@ A folder you have not trusted opens in **Restricted
 Mode** (shown in the status bar). Halo then ignores its
 `.vscode/settings.json`, does not run Git in it, does not list or run its
 tasks (detected build tasks included), does not start its `launch.json`
-configurations or language servers, does not use its Python environment and
+configurations or language servers, does not compile its files for the assembly
+view, does not use its Python environment and
 sends no AI requests about it, since all of them can run code from the
 folder. A prompt asks once when the folder opens; Workspaces: Manage Workspace Trust changes it later. Trusting
 a folder trusts its subfolders, and folders already in your recent list

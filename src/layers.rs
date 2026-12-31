@@ -73,6 +73,8 @@ pub const VSCODE: &[(&str, &str)] = &[
     ("linked_editing", "editor.linkedEditing"),
     ("inline_suggest", "editor.inlineSuggest.enabled"),
     ("inline_edits", "editor.inlineSuggest.edits.enabled"),
+    ("inline_local_url", "halo.ai.localServerUrl"),
+    ("inline_local_model", "halo.ai.localModel"),
     ("ai_mcp_servers", "halo.ai.mcpServers"),
     ("word_wrap", "editor.wordWrap"),
     ("auto_close", "editor.autoClosingBrackets"),
@@ -279,6 +281,11 @@ fn defaults() -> Map<String, Value> {
         Ok(Value::Object(map)) => map,
         _ => Map::new(),
     }
+}
+
+pub fn is_default(key: &str, value: &Value) -> bool {
+    let read = |value: &Value| value.as_f64().map_or_else(|| value.clone(), |number| Value::from(number as f32));
+    defaults().remove(key).is_some_and(|default| read(&to_halo(key, default)) == read(value))
 }
 
 fn same_kind(default: &Value, value: &Value) -> bool {

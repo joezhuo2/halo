@@ -18,6 +18,7 @@ const BEFORE: usize = 6000;
 const AFTER: usize = 2000;
 const WINDOW: usize = 30;
 const PAUSE: f64 = 0.6;
+const MOST_TOKENS: usize = 1024;
 
 #[derive(Default)]
 pub(super) struct Ai {
@@ -76,17 +77,58 @@ pub(super) struct Shown {
     busy: bool,
 }
 
-fn start_job(dir: PathBuf, prompt: String, ctx: &egui::Context) -> (Receiver<Result<String, String>>, Arc<AtomicBool>) {
+impl Shown {
+    pub fn points_from(&self, line: usize) -> bool {
+        line == self.cursor_line && self.arrow.is_some()
+    }
+}
+
+fn endpoint(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let url = if url.contains("://") { url.to_owned() } else { format!("http://{url}") };
+    match url.as_str() {
+        u if u.ends_with("/chat/completions") => url,
+        u if u.ends_with("/v1") => format!("{u}/chat/completions"),
+        u => format!("{u}/v1/chat/completions"),
+    }
+}
+
+fn ask_local(url: &str, model: &str, prompt: &str, cancel: &AtomicBool, ctx: &egui::Context) -> Result<String, String> {
+    let mut body = serde_json::json!({ "messages": [{ "role": "user", "content": prompt }], "stream": false, "temperature": 0.1, "max_tokens": MOST_TOKENS });
+    if !model.trim().is_empty() {
+        body["model"] = model.trim().into();
+    }
+    let (status, text) = crate::http_client::post_json(&endpoint(url), body.to_string(), cancel, ctx).map_err(|e| {
+        if e == "Cancelled." {
+            return e;
+        }
+        crate::output::log("Halo", format!("Local model server {url}: {e}"));
+        format!("The local model server at {url} did not answer. Start it, or change Local Model Server in Settings.")
+    })?;
+    let reply: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    if let Some(content) = reply["choices"][0]["message"]["content"].as_str().filter(|_| status == 200) {
+        return Ok(content.rsplit_once("</think>").map_or(content, |(_, answer)| answer.trim_start()).to_owned());
+    }
+    let reason = reply["error"]["message"].as_str().or(reply["error"].as_str()).unwrap_or("The answer was not a chat completion.");
+    Err(format!("The local model server at {url} refused the request ({status}): {reason}"))
+}
+
+fn start_job(dir: PathBuf, prompt: String, local: Option<(String, String)>, ctx: &egui::Context) -> (Receiver<Result<String, String>>, Arc<AtomicBool>) {
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let (flag, ctx) = (cancel.clone(), ctx.clone());
     std::thread::spawn(move || {
-        let result = crate::commit_ai::invocation(&dir).and_then(|(program, mut args)| {
+        let ask_cli = || crate::commit_ai::invocation(&dir).and_then(|(program, mut args)| {
             if args.last().is_some_and(|a| a == "-p") {
                 args.extend(["--model".into(), "haiku".into()]);
             }
             crate::commit_ai::run(&dir, (program, args), &prompt, &flag)
         });
+        let result = match local {
+            Some(_) if crate::trust::locked(&dir) => Err(crate::commit_ai::UNTRUSTED.into()),
+            Some((url, model)) => ask_local(&url, &model, &prompt, &flag, &ctx),
+            None => ask_cli(),
+        };
         let _ = tx.send(result);
         ctx.request_repaint();
     });
@@ -377,7 +419,9 @@ impl Editors {
             false => completion_prompt(language, &path, &before, &after),
         };
         let dir = buf.path.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(|| self.root.clone()).unwrap_or_else(std::env::temp_dir);
-        let (rx, cancel) = start_job(dir, prompt, ctx);
+        let settings = self.config.of(buf.path.as_deref());
+        let local = (!settings.inline_local_url.trim().is_empty()).then(|| (settings.inline_local_url.trim().to_owned(), settings.inline_local_model.clone()));
+        let (rx, cancel) = start_job(dir, prompt, local, ctx);
         self.ai.job = Some(Job { rx, cancel, doc: tab.doc, version: buf.version, at, edit, manual, before, after });
     }
 
@@ -398,6 +442,9 @@ impl Editors {
             && let Some(job) = ai.job.take()
         {
             let fresh = job.doc == id && job.version == buf.version && caret == Some(job.at);
+            if result.is_ok() {
+                ai.failed = None;
+            }
             match result {
                 Ok(reply) if fresh && job.edit => {
                     ai.edit = parse_edit(&reply).and_then(|(old, new)| locate(&buf.rope.to_string(), &old, &new)).map(|(start, end, new)| {
@@ -601,6 +648,60 @@ mod tests {
         assert!(prompt.contains("Rust file src/main.rs") && prompt.ends_with("fn main() {<CURSOR>\n}"));
         let prompt = edit_prompt("Rust", "a.rs", &[("let a = 1;", "let b = 1;")], "x<CURSOR>y");
         assert!(prompt.contains("Before:\nlet a = 1;\nAfter:\nlet b = 1;") && prompt.contains("x<CURSOR>y") && prompt.contains("<<<<<<< OLD"));
+    }
+
+    fn serve(status: &'static str, body: String) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (mut seen, mut part) = (String::new(), [0; 4096]);
+            loop {
+                let n = stream.read(&mut part).unwrap();
+                seen.push_str(&String::from_utf8_lossy(&part[..n]));
+                let length = seen.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()));
+                if n == 0 || seen.split_once("\r\n\r\n").is_some_and(|(_, body)| length.is_none_or(|l| body.len() >= l)) {
+                    break;
+                }
+            }
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            seen
+        });
+        (url, served)
+    }
+
+    #[test]
+    fn asks_a_local_server_and_reads_its_answer_and_errors() {
+        assert_eq!(endpoint("localhost:11434/"), "http://localhost:11434/v1/chat/completions");
+        assert_eq!(endpoint("http://h:8080/v1"), "http://h:8080/v1/chat/completions");
+        assert_eq!(endpoint("https://h/api/chat/completions"), "https://h/api/chat/completions");
+        let (ctx, go) = (egui::Context::default(), AtomicBool::new(false));
+        let answer = serde_json::json!({ "choices": [{ "message": { "content": "<think>\nhm\n</think>\n<insert>a + b;\n\n</insert>" } }] });
+        let (url, served) = serve("200 OK", answer.to_string());
+        assert_eq!(ask_local(&url, "qwen", "PROMPT <CURSOR>", &go, &ctx), Ok("<insert>a + b;\n\n</insert>".into()));
+        let seen = served.join().unwrap();
+        assert!(seen.starts_with("POST /v1/chat/completions ") && seen.contains("\"model\":\"qwen\"") && seen.contains("PROMPT <CURSOR>"));
+
+        let (url, served) = serve("404 Not Found", r#"{"error":{"message":"model 'x' not found"}}"#.into());
+        let error = ask_local(&url, "x", "p", &go, &ctx).unwrap_err();
+        assert!(error.contains("404") && error.contains("model 'x' not found"), "{error}");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_silent_local_server_can_be_cancelled_and_a_missing_one_gives_the_same_message() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (rx, cancel) = start_job(std::env::temp_dir(), "p".into(), Some((url.clone(), String::new())), &egui::Context::default());
+        let (_held, _) = listener.accept().unwrap();
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), Err("Cancelled.".into()));
+        drop(listener);
+        let ask = || ask_local(&url, "", "p", &AtomicBool::new(false), &egui::Context::default()).unwrap_err();
+        let first = ask();
+        assert!(first.contains("did not answer"), "{first}");
+        assert_eq!(first, ask());
     }
 
     #[test]

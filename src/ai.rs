@@ -1,11 +1,15 @@
+use crate::ai_watch::{Badge, Watch};
 use crate::command::Command;
 use crate::settings::Settings;
 use crate::terminal::Terminal;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use eframe::egui::{self, Align, Align2, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
+use crate::worktrees::{self, Held, Tree};
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Instant;
 
 const BLOCK_ACTIONS: [(&str, &str); 4] = [(icons::CHECK, "Apply in Editor"), (icons::TEXT_INDENT, "Insert at Cursor"), (icons::COPY, "Copy"), (icons::FILE_PLUS, "New File")];
 
@@ -61,8 +65,8 @@ fn batch(script: &str, args: &[String]) -> Vec<String> {
 
 type Launch = (String, Vec<String>, Vec<(String, String)>);
 
-fn launch(cli: &str, cwd: Option<&Path>, user: &Map<String, Value>) -> Launch {
-    let (args, env) = crate::mcp::for_cli(cli, user, cwd);
+fn launch(cli: &str, folder: Option<&Path>, cwd: Option<&Path>, user: &Map<String, Value>) -> Launch {
+    let (args, env) = crate::mcp::for_cli(cli, user, folder);
     if cwd.and_then(crate::wsl::parse).is_some() {
         let sh = |a: &str| format!("'{}'", a.replace('\'', r"'\''"));
         let line: String = env.iter().map(|(k, v)| format!("{k}={} ", sh(v))).chain([cli.to_owned()]).chain(args.iter().map(|a| format!(" {}", sh(a)))).collect();
@@ -131,6 +135,9 @@ struct Tab {
     session: Option<Terminal>,
     error: Option<String>,
     booting: bool,
+    watch: Watch,
+    badge: Option<Badge>,
+    held: Option<Box<Held>>,
 }
 
 impl Tab {
@@ -140,7 +147,22 @@ impl Tab {
             n => format!("{} {n}", CLIS[self.cli].0),
         }
     }
+
+    fn stop(&mut self) {
+        self.session = None;
+        self.watch = Watch::default();
+    }
 }
+
+fn badge_color(theme: &Theme, badge: Badge) -> Color32 {
+    match badge {
+        Badge::Done => theme.added,
+        Badge::Answer => theme.warning,
+        Badge::Ended => theme.text_dim,
+    }
+}
+
+type Job<T> = Receiver<Result<T, String>>;
 
 #[derive(Default)]
 pub struct AiPanel {
@@ -150,7 +172,11 @@ pub struct AiPanel {
     found: [Option<bool>; 4],
     login_path: bool,
     focused: bool,
-    pub review: crate::agent_changes::Review,
+    review: crate::agent_changes::Review,
+    looking: bool,
+    making: Option<(usize, Job<Tree>)>,
+    listing: Option<Job<Vec<Tree>>>,
+    kept: Vec<Tree>,
     pub mcp: crate::mcp::Manager,
     pending: Option<(String, f64)>,
     menu: Option<String>,
@@ -172,13 +198,19 @@ impl AiPanel {
 
     fn open(&mut self, cli: usize) {
         let n = (1..).find(|n| !self.tabs.iter().any(|t| t.cli == cli && t.n == *n)).unwrap_or(1);
-        self.tabs.push(Tab { cli, n, id: self.next, session: None, error: None, booting: false });
+        self.tabs.push(Tab { cli, n, id: self.next, session: None, error: None, booting: false, watch: Watch::default(), badge: None, held: None });
         self.next += 1;
         self.tab = self.tabs.len() - 1;
     }
 
     fn close(&mut self, index: usize) {
-        self.tabs.remove(index);
+        if self.tabs[index].held.as_ref().is_some_and(|h| h.busy()) {
+            return ui::notify_info("The worktree is still being merged or removed. Close the tab when that is done.");
+        }
+        let tab = self.tabs.remove(index);
+        if let Some(held) = &tab.held {
+            ui::notify_info(format!("The worktree {} is kept. Open it again from the + menu of the AI panel.", held.tree.branch));
+        }
         if self.tab > index || self.tab >= self.tabs.len() {
             self.tab = self.tab.saturating_sub(1);
         }
@@ -196,8 +228,155 @@ impl AiPanel {
     }
 
     fn start(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
-        self.review.started(cwd, ctx);
-        self.spawn(launch(CLIS[self.tabs[self.tab].cli].1, cwd, &settings.ai_mcp_servers), cwd, ctx);
+        self.review().started(cwd, ctx);
+        let tab = &self.tabs[self.tab];
+        let place = tab.held.as_ref().map(|h| h.tree.cwd.clone());
+        let place = place.as_deref().or(cwd);
+        self.spawn(launch(CLIS[tab.cli].1, cwd, place, &settings.ai_mcp_servers), place, ctx);
+    }
+
+    pub fn review(&mut self) -> &mut crate::agent_changes::Review {
+        match self.tabs.get_mut(self.tab).and_then(|t| t.held.as_mut()) {
+            Some(held) => &mut held.review,
+            None => &mut self.review,
+        }
+    }
+
+    pub fn saved(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
+        self.review.saved(paths, ctx);
+        for held in self.tabs.iter_mut().filter_map(|t| t.held.as_mut()) {
+            held.review.saved(paths, ctx);
+        }
+    }
+
+    pub fn show(&mut self, id: u64) -> bool {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            ui::notify_info("This AI session is closed.");
+            return false;
+        };
+        self.tab = index;
+        if let Some(session) = &mut self.tabs[index].session {
+            session.focus();
+        }
+        true
+    }
+
+    pub fn new_worktree(&mut self, cli: Option<usize>, cwd: Option<&Path>, ctx: &egui::Context) {
+        self.ensure();
+        let cli = cli.unwrap_or(self.tabs[self.tab].cli);
+        let Some(dir) = cwd.map(Path::to_path_buf) else { return ui::notify_info("Open a Git folder to run a session in a worktree.") };
+        if self.making.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(worktrees::create(&dir, CLIS[cli].1));
+            ctx.request_repaint();
+        });
+        self.making = Some((cli, rx));
+    }
+
+    fn find_kept(&mut self, cwd: Option<&Path>, ctx: &egui::Context) {
+        let Some(dir) = cwd.map(Path::to_path_buf).filter(|_| self.listing.is_none()) else { return };
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(worktrees::list(&dir));
+            ctx.request_repaint();
+        });
+        self.listing = Some(rx);
+    }
+
+    fn open_tree(&mut self, cli: usize, tree: Tree) {
+        self.kept.retain(|k| k.root != tree.root);
+        self.open(cli);
+        self.tabs[self.tab].held = Some(Box::new(Held::new(tree)));
+    }
+
+    pub fn worktree_exec(&mut self, cmd: &Command, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get_mut(self.tab) else { return };
+        let Some(held) = &mut tab.held else { return ui::notify_info("The current AI session does not run in its own worktree.") };
+        match cmd {
+            Command::AiMergeWorktree if tab.watch.working() => ui::notify_info("The session is still working. Merge when it is done, or stop it first."),
+            Command::AiMergeWorktree => held.merge(ctx),
+            _ => held.ask(ctx),
+        }
+    }
+
+    pub fn watch(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context, cmds: &mut Vec<Command>) {
+        let looking = std::mem::take(&mut self.looking).then_some(self.tab);
+        let now = Instant::now();
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if looking == Some(i) {
+                tab.badge = None;
+            }
+            let Some(session) = &tab.session else { continue };
+            let badge = tab.watch.step(now, session.signs(), || session.text());
+            if tab.watch.working() {
+                ctx.request_repaint_after(crate::ai_watch::QUIET);
+            }
+            let Some(badge) = badge.filter(|_| looking != Some(i)) else { continue };
+            tab.badge = Some(badge);
+            let action = ("Show".to_owned(), Command::AiShowSession(tab.id));
+            ui::notify_with(crate::notifications::Severity::Info, format!("{} {}.", tab.label(), badge.text()), vec![action]);
+            if !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+                ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
+        }
+        self.poll_trees(settings, cwd, ctx, cmds);
+    }
+
+    fn poll_trees(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context, cmds: &mut Vec<Command>) {
+        let stopped = || Err("Creating the worktree stopped unexpectedly.".to_owned());
+        let made = self.making.as_ref().and_then(|(cli, rx)| match rx.try_recv() {
+            Ok(made) => Some((*cli, made)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some((*cli, stopped())),
+        });
+        if let Some((cli, made)) = made {
+            self.making = None;
+            match made {
+                Ok(tree) => {
+                    let wsl = crate::wsl::parse(&tree.top).is_some();
+                    self.open_tree(cli, tree);
+                    if wsl || locate(CLIS[cli].1).is_some() {
+                        self.start(settings, cwd, ctx);
+                    }
+                }
+                Err(error) => ui::notify(format!("The worktree session could not start. {error}")),
+            }
+        }
+        match self.listing.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => {}
+            Some(found) => {
+                self.listing = None;
+                self.kept = found.ok().and_then(Result::ok).unwrap_or_default();
+                self.kept.retain(|k| !self.tabs.iter().any(|t| t.held.as_ref().is_some_and(|h| h.tree.root == k.root)));
+            }
+        }
+        let mut gone = None;
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            let Some(held) = &mut tab.held else { continue };
+            match held.poll() {
+                None => {}
+                Some(Ok(worktrees::Done::Merged(0))) => ui::notify_info("There is nothing to merge: your checkout already has this session's changes."),
+                Some(Ok(worktrees::Done::Merged(n))) => {
+                    let commits = if n == 1 { "1 commit".to_owned() } else { format!("{n} commits") };
+                    ui::notify_info(format!("Merged {commits} from {} into your checkout.", held.tree.branch));
+                    held.review.merged(ctx);
+                    cmds.push(Command::RefreshExplorer);
+                }
+                Some(Ok(worktrees::Done::Asked(loss))) => held.confirm = Some(loss),
+                Some(Ok(worktrees::Done::Removed)) => gone = Some(i),
+                Some(Err(error)) => ui::notify(error),
+            }
+        }
+        if let Some(index) = gone {
+            let branch = self.tabs[index].held.take().map(|h| h.tree.branch).unwrap_or_default();
+            ui::notify_info(format!("Removed the worktree of {branch}."));
+            self.close(index);
+        }
     }
 
     pub fn attach(&mut self, refs: &[Ref], settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
@@ -273,6 +452,22 @@ impl AiPanel {
         }
     }
 
+    fn tree_ui(&mut self, ui: &mut Ui, theme: &Theme, body: &mut Rect, cmds: &mut Vec<Command>) {
+        let tab = &mut self.tabs[self.tab];
+        let Some(held) = &mut tab.held else { return };
+        let bar = Rect::from_min_size(body.min, vec2(body.width(), worktrees::BAR));
+        body.min.y = bar.bottom();
+        match held.bar(ui, theme, bar) {
+            Some(worktrees::Click::Merge) => cmds.push(Command::AiMergeWorktree),
+            Some(worktrees::Click::Remove) => cmds.push(Command::AiRemoveWorktree),
+            None => {}
+        }
+        if let Some(agreed) = held.dialog(ui) {
+            held.remove(agreed, ui.ctx());
+            tab.stop();
+        }
+    }
+
     fn blocks_ui(&mut self, ui: &mut Ui, theme: &Theme, cmds: &mut Vec<Command>) {
         let Some(session) = self.tabs.get(self.tab).and_then(|t| t.session.as_ref()) else { return };
         let Some((resp, cell)) = session.hit.clone() else { return };
@@ -332,6 +527,7 @@ impl AiPanel {
         let tab = &mut self.tabs[self.tab];
         match Terminal::spawn_with(TERMINAL_ID + tab.id, &tab.label(), &program, &args, cwd, &env, ctx.clone()) {
             Ok(terminal) => {
+                tab.stop();
                 tab.session = Some(terminal);
                 tab.error = None;
                 tab.booting = true;
@@ -367,18 +563,41 @@ impl AiPanel {
         ui.allocate_rect(full, Sense::hover());
 
         self.ensure();
+        self.looking = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let before = self.tab;
-        let (mut start, mut setup, mut closed, mut added) = (false, false, None, None);
+        let (mut start, mut setup, mut closed, mut added, mut parted, mut reopened) = (false, false, None, None, None, None);
         ui.scope_builder(UiBuilder::new().max_rect(header.shrink2(vec2(10.0, 0.0))), |ui| {
             ui.horizontal_centered(|ui| {
                 let labels: Vec<String> = self.tabs.iter().map(Tab::label).collect();
-                closed = ui::tab_row(ui, theme, Id::new("ai_tab"), &labels.iter().map(String::as_str).collect::<Vec<_>>(), &mut self.tab, true).1;
-                let plus = ui::icon_button(ui, theme, icons::PLUS, 24.0, false, "New AI Session");
+                let badges: Vec<Option<Color32>> = self.tabs.iter().map(|t| t.badge.map(|b| badge_color(theme, b))).collect();
+                closed = ui::tab_row(ui, theme, Id::new("ai_tab"), &labels.iter().map(String::as_str).collect::<Vec<_>>(), &mut self.tab, true, &badges).1;
+                let icon = if self.making.is_some() { "" } else { icons::PLUS };
+                let plus = ui::icon_button(ui, theme, icon, 24.0, false, if self.making.is_some() { "Creating a worktree" } else { "New AI Session" });
+                if self.making.is_some() {
+                    ui::spinner(ui, plus.rect.center(), 5.0, theme.text_dim);
+                }
+                if plus.clicked() {
+                    self.find_kept(cwd, &ctx);
+                }
                 egui::Popup::menu(&plus).show(|ui| {
                     ui::menu_pad(ui);
                     for (i, cli) in CLIS.iter().enumerate() {
                         if ui::menu_item(ui, cli.0).clicked() {
                             added = Some(i);
+                        }
+                    }
+                    ui.separator();
+                    for (i, cli) in CLIS.iter().enumerate() {
+                        if ui::menu_item(ui, &format!("{} in New Worktree", cli.0)).clicked() {
+                            parted = Some(i);
+                        }
+                    }
+                    if !self.kept.is_empty() {
+                        ui.separator();
+                    }
+                    for tree in &self.kept {
+                        if ui::menu_item(ui, &format!("Open {}", tree.branch)).clicked() {
+                            reopened = Some(tree.clone());
                         }
                     }
                 });
@@ -392,7 +611,7 @@ impl AiPanel {
                     }
                     if self.tabs[self.tab].session.is_some() {
                         if ui::icon_button(ui, theme, icons::STOP, 24.0, false, "Stop Session").clicked() {
-                            self.tabs[self.tab].session = None;
+                            self.tabs[self.tab].stop();
                         }
                         start |= ui::icon_button(ui, theme, icons::ARROW_CLOCKWISE, 24.0, false, "Restart Session").clicked();
                     }
@@ -406,23 +625,35 @@ impl AiPanel {
             self.open(cli);
             start |= cwd.and_then(crate::wsl::parse).is_some() || locate(CLIS[cli].1).is_some();
         }
+        if let Some(cli) = parted {
+            self.new_worktree(Some(cli), cwd, &ctx);
+        }
+        if let Some(tree) = reopened {
+            let cli = CLIS.iter().position(|c| c.1 == worktrees::cli_of(&tree)).unwrap_or(0);
+            self.open_tree(cli, tree);
+            self.review().track(&ctx);
+        }
         if self.tab != before
             && let Some(session) = &mut self.tabs[self.tab].session
         {
             session.focus();
         }
 
-        let alive = self.tabs.iter().filter_map(|t| t.session.as_ref()).any(Terminal::is_alive);
-        self.review.tick(alive, &ctx, cmds);
+        self.tree_ui(ui, theme, &mut body, cmds);
+        let current = &self.tabs[self.tab];
+        let live = |t: &Tab| t.session.as_ref().is_some_and(Terminal::is_alive);
+        let alive = if current.held.is_some() { live(current) } else { self.tabs.iter().any(|t| t.held.is_none() && live(t)) };
+        let review = self.review();
+        review.tick(alive, &ctx, cmds);
         let max = body.height();
-        let height = self.review.height(max, strip);
+        let height = review.height(max, strip);
         if height > 0.0 {
             let rect = Rect::from_min_size(body.min, vec2(body.width(), height));
             body.min.y = rect.bottom();
-            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| self.review.ui(ui, theme, strip, cmds));
-            self.review.splitter(ui, theme, rect, strip, max);
+            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| review.ui(ui, theme, strip, cmds));
+            review.splitter(ui, theme, rect, strip, max);
         }
-        self.review.dialog(ui);
+        review.dialog(ui);
         let running = self.session().is_some_and(Terminal::is_alive);
         for act in self.mcp.ui(&ctx, theme, cwd, running) {
             match act {
@@ -467,6 +698,7 @@ impl AiPanel {
         self.focused = false;
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             ui.set_clip_rect(body.intersect(ui.clip_rect()));
+            let parted = self.tabs[self.tab].held.is_some();
             let current = &mut self.tabs[self.tab];
             match &mut current.session {
                 Some(session) => {
@@ -490,7 +722,7 @@ impl AiPanel {
                         ui.label(RichText::new(icons::ROBOT).size(30.0).color(theme.text_dim));
                         ui.add_space(4.0);
                         if found {
-                            ui.label(RichText::new(format!("Runs the {cli} CLI in the open folder.")).color(theme.text_dim));
+                            ui.label(RichText::new(if parted { format!("Runs the {cli} CLI in this worktree.") } else { format!("Runs the {cli} CLI in the open folder.") }).color(theme.text_dim));
                             ui.add_space(10.0);
                             start |= ui.button(RichText::new("Start session").color(theme.accent)).clicked();
                         } else {
@@ -538,7 +770,7 @@ mod tests {
         assert!(!panel.exec(&Command::Copy, &ctx));
 
         assert!(locate("halo-no-such-cli-xyz").is_none());
-        panel.spawn(launch("halo-no-such-cli-xyz", None, &Map::new()), None, &ctx);
+        panel.spawn(launch("halo-no-such-cli-xyz", None, None, &Map::new()), None, &ctx);
         let started = std::time::Instant::now();
         let ended = |p: &AiPanel| p.tabs[0].error.is_some() || p.tabs[0].session.as_ref().is_some_and(|s| !s.is_alive());
         while !ended(&panel) && started.elapsed() < std::time::Duration::from_secs(15) {
@@ -548,6 +780,17 @@ mod tests {
         assert_eq!(panel.tabs[0].session.is_some(), cfg!(windows));
         assert_eq!(install(2).1.last().unwrap().split(' ').next_back(), Some("@google/gemini-cli"));
         assert!(install(3).1.iter().any(|a| a.ends_with("opencode-ai")));
+    }
+
+    #[test]
+    fn a_stopped_session_is_no_longer_working() {
+        let mut panel = AiPanel::default();
+        panel.ensure();
+        let signs = crate::ai_watch::Signs { written: 1, bells: 0, typed: None, entered: true, alive: true };
+        panel.tabs[0].watch.step(Instant::now(), signs, String::new);
+        assert!(panel.tabs[0].watch.working());
+        panel.tabs[0].stop();
+        assert!(!panel.tabs[0].watch.working());
     }
 
     #[test]
@@ -603,7 +846,7 @@ mod tests {
         assert_eq!(escape_arg(r"C:\dir with space\"), r#""C:\dir with space\\""#);
         assert_eq!(batch(r"C:\a b\codex.cmd", &["-c".into(), "x y".into()]), ["/s", "/c", r#"""C:\a b\codex.cmd" -c "x y"""#]);
         let user = serde_json::json!({"web": {"type": "http", "url": "https://h/mcp"}});
-        let (_, args, env) = launch("halo-no-such-cli-xyz", None, user.as_object().unwrap());
+        let (_, args, env) = launch("halo-no-such-cli-xyz", None, None, user.as_object().unwrap());
         assert!(env.is_empty() && args.iter().all(|a| !a.contains("mcp")));
     }
 

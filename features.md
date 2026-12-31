@@ -90,6 +90,17 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   toggle match case, whole word, regex and context lines. Double-click,
   `F12` or `Ctrl+Click` opens a result. It saves and opens as VS Code
   `.code-search` files.
+- **Edit search results:** after a search, edit the text behind the line
+  numbers of a search editor and save (`Ctrl+S`): the edits of every file are
+  saved at once. Lines without a number are new lines, and a result line you
+  delete is deleted in its file; deleting a whole block with its file name
+  only takes that file out of the results. `...` marks lines that are not
+  shown. Each file keeps its encoding, line endings and final newline and gets
+  a local history entry. A file that changed since the search is skipped with
+  a message and its edits stay in the tab. In a file that is open with other
+  unsaved changes the edits wait in its tab. Auto save never saves search
+  results. Results kept from before a restart have to be searched again
+  before edits reach the files.
 - **Line operations:** move (`Alt+Up`, `Alt+Down`), copy (`Shift+Alt+Up`,
   `Shift+Alt+Down`), delete (`Ctrl+Shift+K`), join, and insert a line above
   (`Ctrl+Shift+Enter`) or below (`Ctrl+Enter`). Comments toggle with `Ctrl+/`
@@ -177,6 +188,9 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   gutter), `Ctrl+Alt+L` and `Ctrl+Alt+J` jump to the next and previous one
   across files, Bookmarks: Label names one and Bookmarks: List picks one.
   They follow edits and come back with the folder.
+- **File hotkeys:** `Ctrl+Alt+P` pins the current file, `Alt+1` to `Alt+9`
+  open the pinned files, and `Alt+0` lists them to reorder (`Alt+Up`,
+  `Alt+Down`) or remove (`Delete`). Each folder keeps its own files.
 - **Jump to a visible word** (`Alt+J`): every word on screen gets a
   two-letter label; type it to move the cursor there, `Esc` cancels.
 - **Clipboard history** (`Ctrl+K Ctrl+V`): pick one of the last 20 things
@@ -257,15 +271,28 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   archives and fonts have their own coloured icon in the Explorer, tabs,
   Quick Open and Source Control.
 - **Vim mode** (off by default; Toggle Vim Mode, or Settings > Text Editor):
-  normal, insert, visual and visual line modes with counts, the motions
+  normal, insert, visual, visual line and visual block (`Ctrl+V`) modes with
+  counts, the motions
   `hjkl w b e W B E 0 ^ $ gg G f t F T ; , { } % n N * #` and
   `]f [f ]c [c ]a [a` (next and previous function, class and argument in
-  files with a built-in grammar), the text objects `af if ac ic aa ia` for
-  operators and visual mode, the operators
+  files with a built-in grammar), text objects for operators and visual mode
+  (`iw aw iW aW`, quotes, brackets, `it at`, `ip ap` and
+  `af if ac ic aa ia`), the operators
   `d c y > <` (doubled for whole lines), `x X D C s S Y p P r J ~ u .`,
   `/` and `?` search, and `:w`, `:q`, `:wq`, `:wa` and `:<line>`. The status
-  bar shows the mode. Yanks also go to the clipboard; redo stays on
+  bar shows the mode. Redo stays on
   `Ctrl+Y` because `Ctrl+R` opens recent files.
+  - **Registers:** `"a` to `"z` (`"A` adds to `"a`), `"0` to `"9`, `"-`, the
+    clipboard as `"+` or `"*`, and `"_`. Without a register, yanks and
+    deletes also go to the clipboard.
+  - **Marks:** `m` sets one, `'` jumps to its line and `` ` `` to its exact
+    place. `a` to `z` belong to a file and `A` to `Z` work across files;
+    `''`, `'<`, `'>` and `'.` work too. Marks last until Halo closes.
+  - **Visual block:** `I`, `A`, `c`, `d`, `y`, `p`, `r`, `~`, `u`, `U`, `$`,
+    `o` and `O`. Columns count characters.
+  - **Substitute:** `:s/old/new/` with Vim patterns, a range (`%`, line
+    numbers, `.`, `$`, marks, or the visual selection) and the flags `g`,
+    `i`, `I`, `c` (asks `y/n/a/l/q` in the status bar), `n` and `e`.
 - **Images** (png, jpg, gif, webp, bmp, ico, svg) open in a viewer with zoom
   and pan. Binary files show a notice instead of text, and files over 20 MB
   open in a light mode without highlighting or language servers.
@@ -276,6 +303,10 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   view as the file grows; a truncated or rotated file is read again. View:
   Open Active File in Log Viewer (or Log Viewer on the light mode bar)
   opens a smaller saved file the same way.
+- **Model files:** `.safetensors` and `.gguf` files open as a list of tensors
+  (name, shape, type, size) and a Metadata tab, with a filter and sorting by
+  column. Only the header is read, and long metadata such as token lists is
+  shortened.
 - **Hex editor:** binary files offer Open in Hex Editor, and View: Reopen
   Active File in Hex Editor opens any saved file as bytes (up to 256 MB).
   Type hex digits to overwrite bytes, or click the text column (or press
@@ -296,7 +327,10 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   Use Disk Version and Overwrite.
 - **Process Explorer** (Developer: Open Process Explorer): CPU and memory of
   Halo and every process it started (language servers, terminals, debug
-  adapters, AI CLIs) as a tree, with a button to stop each one.
+  adapters, AI CLIs) as a tree, with a button to stop each one. With a
+  graphics card it also shows load and dedicated video memory, for each card
+  and each process: on Windows for any card, elsewhere through `nvidia-smi`,
+  which gives no load per process. It measures only while it is visible.
 - **Auto update** (on by default): when Halo opens it looks for a newer
   release, checks its SHA-256, installs it in the background and uses it the
   next time Halo opens. It needs `curl` on `PATH`. Click the update item in
@@ -315,12 +349,21 @@ JSON, HTML and CSS servers; `clangd` also covers CUDA (`.cu`, `.cuh`), which
 is coloured as C++. **Settings > Languages** sets the command for each
 file extension.
 
+When the server of the file in front is missing, a notification offers to install
+it: **Install** runs the usual command (`npm`, `rustup`, `go`, `dotnet`,
+`winget`, `brew` or the distro's package manager) in the terminal, inside the
+distro for a WSL folder, and the server starts when it ends. If there is no such
+command, or its tool is missing too, the button opens the install page. Halo
+asks once per server until it restarts; **Do Not Ask Again** stops it for good.
+**Install Language Server...** in the command list does the same at any time.
+
 > [!NOTE]
 > Install the server for each language yourself and put it on `PATH` (inside
 > the distro for a WSL folder).
 
 - **Diagnostics:** errors and warnings are underlined in the text and marked
-  in the minimap, listed in the **Problems** panel (`Ctrl+Shift+M`) and
+  in the minimap, with the worst one of each line as text at its end (Inline
+  Problems in Settings), listed in the **Problems** panel (`Ctrl+Shift+M`) and
   counted in the status bar. Click a problem to go to it. The panel filters
   by text, by severity and to the active file.
 - **Completion** as you type or with `Ctrl+Space`, **signature help** inside
@@ -369,8 +412,24 @@ file extension.
   The file history follows renames. **Git: Show History of Selected Lines**
   narrows it to the commits that changed the selected lines (`git log -L`),
   so you can see who changed a block and when, even after it moved.
+- **File history slider:** the slider button in the Timeline, or **Go Through
+  File History**, opens a read-only view of the file at every commit and local
+  save in time order (the newest 1000 commits, across renames). Drag the
+  slider or press Left and Right to step, Home and End to jump to the ends.
+  Lines that changed since the step before are highlighted, and the text stays
+  in place between steps. Buttons compare the shown version with the current
+  file or restore it in the editor.
 - **Semantic highlighting**, **inlay hints** for inferred types and parameter
   names, and **call** (`Shift+Alt+H`) and **type hierarchy** in the peek list.
+- **Assembly view:** View: Open Assembly to the Side compiles the active C,
+  C++, CUDA or Rust file on this computer and shows the assembly, or the PTX of
+  a `.cu` file, beside it. The lines that belong together are highlighted when
+  you point at or select a line on either side. It uses the file's flags from
+  `compile_commands.json` (in the folder, a parent or `build`), otherwise
+  `clang`, `gcc`, `nvcc` or `rustc` from `PATH` with `-O2`; in a WSL folder the
+  compiler of the distro. Flags that write other files are left out. Saving
+  compiles again, a compile that is out of date is stopped, and compiler errors
+  show in the view. It is off in a folder that is not trusted.
 - Server messages go to the **Output** panel, and the status bar shows what
   the servers are doing. **Restart Language Servers** is in the command list.
 
@@ -392,7 +451,7 @@ Each of these can be switched off under **Settings > Text Editor**.
   lines, spaces, size and a table per file type.
 - `Escape` in the editor, when it has nothing else to close, moves focus to
   the current file in the Explorer, so `Delete`, `Backspace`, `F2` and the
-  arrow keys act on the file.
+  arrow keys act on the file. In Vim mode it stays in the editor.
 - The Open Editors, folder, Outline and Timeline sections are resized by
   dragging the line between them; double-click the line to reset.
 - Select several files (`Ctrl+Click`, `Shift+Click`), cut, copy and paste
@@ -427,6 +486,18 @@ Each of these can be switched off under **Settings > Text Editor**.
   squash, fixup, edit or drop commits.
 - **Compare** any two branches, tags or commits and open each changed file's
   diff.
+- **Bisect:** **Git: Find the Commit That Broke It**, in the `...` menu or by
+  right-clicking a commit, takes a good commit, a bad commit and a test
+  command, and tests commits between them until it finds the first bad one.
+  Exit code 0 is good, 1 to 124 is bad and 125 skips the commit; other codes
+  and a command that cannot be found stop the bisect. On Windows a program
+  that is missing later in the command, after `&&` for example, counts as bad
+  when its errors go to a file or to `nul`. Leave the command empty to mark each commit Good, Bad or
+  Skip by hand. The commit graph marks good, bad, skipped and current commits
+  and the culprit. It runs in a temporary worktree without your untracked files
+  (such as `node_modules`), so your changes and branch are never touched; Halo
+  removes it at the end, on Stop, or at the next start. The output is in the
+  Bisect channel of the Output panel.
 - **Generate a commit message** from your changes with the Claude or Codex
   CLI.
 - Tags, remotes, worktrees, Clone and Initialize Repository, and a Stashes
@@ -515,6 +586,31 @@ Each of these can be switched off under **Settings > Text Editor**.
   **Gemini** or **OpenCode** and starts it. Run as many as you like side by
   side (Claude, Claude 2, ...); the x on a tab, or a middle click, closes it
   and stops its session.
+- **Notifications:** when a session you are not looking at stops working,
+  Halo shows whether it finished or needs your answer, with a **Show** button,
+  and puts a dot on its tab until you open it. The taskbar button flashes if
+  Halo is in the background. Halo reads this from the session's output, so a
+  reply that takes under two seconds gives no notice.
+- **Sessions in a worktree:** the **+** menu also starts a CLI **in New
+  Worktree**: a separate copy of the last commit on its own branch, such as
+  `halo/claude-1`. It needs a Git folder with a commit; uncommitted changes and
+  ignored files are not copied. The bar under the tabs has two buttons:
+  - **Merge into Your Checkout** commits what the session left uncommitted
+    and merges its branch into your current branch. If that would conflict, or
+    touch files you have not committed or that Git ignores, nothing in your
+    checkout changes and Halo says why.
+  - **Remove Worktree** always asks first and says what is not merged.
+    Unmerged commits stay on the branch.
+
+  Halo refuses both while the worktree holds another Git repository that would
+  be lost, such as one the session cloned there.
+  Submodules can be merged, but the worktree is not
+  removed while one has changes or commits that were not pushed.
+
+  Closing the tab keeps the worktree; the **+** menu opens it again, also after
+  a restart. Worktrees live outside the repository, in `halo/worktrees` in your
+  local application data folder (`~/.local/share` on Linux and in WSL). The palette has **AI: New Session in Worktree**, **AI: Merge Session
+  Worktree** and **AI: Remove Session Worktree**.
 - If a CLI is missing, the tab offers **Install <name> CLI**, which runs the
   official installer (Claude's install script, or `npm install -g` for the
   others) in the panel's terminal.
@@ -542,12 +638,22 @@ Each of these can be switched off under **Settings > Text Editor**.
   `Tab` again applies it. **Next Edit Suggestions** in Settings asks after
   each edit. Both settings are off by default because every request uses the
   CLI's quota.
+- **Local models:** set **Local Model Server** in Settings (for example
+  `http://localhost:11434` for Ollama or `http://localhost:8080` for
+  llama.cpp) and **Local Model** to get both kinds of suggestions from that
+  server instead of the CLIs. Any server with an OpenAI-compatible
+  `/v1/chat/completions` works. Inline chat still uses the CLIs.
 - **Agent Changes**: when a session starts in a Git folder, Halo notes every
   file's content (untracked files too, without touching your index or
   stashes). Files the agent then adds, edits or deletes are listed at the top
   of the panel with A/M/D badges and line counts. Click one to open its diff,
   and **Keep** or **Undo** it per file or all at once (Undo asks first and
-  sends created files to the recycle bin). Click the section's header to
+  sends created files to the recycle bin). The arrow beside an edited file
+  lists its single changes, each with its own **Keep** and **Undo**; click one
+  to go to it. Undoing one leaves the rest of the file alone, and Halo refuses
+  if the text has changed or the change includes edits you saved in Halo. In a
+  worktree you opened again, it asks first for changes that were already there.
+  Files with more than 2,000 changed lines have no such list. Click the section's header to
   collapse it and drag its bottom edge to resize it. The palette has **Agent Changes:
   Keep All**, **Undo All**, **Show** and **Reset Baseline**.
 - **Inline chat** (`Ctrl+I`, also in the editor's right-click menu) opens a
@@ -583,6 +689,11 @@ Each of these can be switched off under **Settings > Text Editor**.
   with Show all output to expand it; outputs can be selected and copied.
   Run refuses in a folder that is not trusted, and for a notebook whose
   kernel language is not Python (it still opens, edits and saves).
+- **Language features in cells:** code cells have completion, parameter hints,
+  hover and error squiggles from the Python language server, which sees all
+  code cells as one file, so names from earlier cells are known. IPython magics
+  (`%`, `%%`, `!`, `name?`), `display`, `await` outside a function and the value
+  on a cell's last line are not reported as errors.
 - **Notebook commands:** Notebook: Run Cell (`Ctrl+Enter`), Run Cell and
   Select Next (`Shift+Enter`), Run All Cells, Run All Cells Above, Run Cell
   and Below, Interrupt, Restart Kernel, Restart Kernel and Run All Cells,
@@ -839,6 +950,21 @@ what it searches:
   and Jump to Cursor, function and data breakpoints, disassembly and memory
   views, several sessions at once with compound configurations, and a
   process picker for `${command:pickProcess}`.
+- **Array view:** while a program is paused, right-click a variable, or use
+  the button on a watch or in the value hover, to see an array or matrix as a
+  table or heatmap. It reads C and C++ arrays, `std::vector` and nested
+  arrays, a pointer once you type its length or shape (`64`, `8x8`), and
+  Python lists, NumPy arrays and PyTorch tensors. Arrays with more than two
+  dimensions show one slice at a time. Only the visible part is loaded, and
+  the heatmap colours span the values loaded so far. NaN and infinity are grey.
+- **Profiler results:** Profile: Open Results File reads `perf.data` (it runs
+  `perf script`, on Linux or in a WSL folder, only in a trusted folder),
+  `perf script` text, collapsed stacks and `.cpuprofile` files. Hot lines are
+  tinted beside their line numbers; hover for the percentages. A profile
+  without line numbers tints the function's first line instead. A profile from
+  another folder or machine matches a file when the last three parts of the
+  path agree. `perf` is stopped after five minutes, or when another profile is
+  opened.
 - **Tasks** from `.vscode/tasks.json`, plus npm, yarn, pnpm, bun and cargo
   tasks found in the folder. `Ctrl+Shift+B` runs the build task. Problem
   matchers send compiler errors to the Problems panel.
@@ -957,13 +1083,17 @@ halo [options] [paths...]
   London both pass), and skips files over the large-file size and the Source
   Control commit message box.
 - `.http` files have no syntax highlighting.
+- The assembly view shows names as the compiler writes them (not demangled), in
+  AT&T syntax on x86. MSVC (`cl.exe`) is not run: its flags are given to `clang`
+  or `gcc`. Rust files compile alone, so a file that uses other modules or
+  crates shows the compiler's errors.
 - Syntax selection, motions and structural search work only in the ten
   built-in grammars, and structural search reads files from disk, so
   unsaved edits in other files are not searched. The editor's own find bar
   has no structural mode.
-- Notebook cells are plain text boxes with highlighting, undo and the
-  standard keys: no language server features, completion, multiple cursors
-  or bracket matching, and Find in a notebook searches cell sources only.
+- Notebook cells are plain text boxes with completion, hover and squiggles, but
+  no Go to Definition, rename, code actions, formatting, multiple cursors or
+  bracket matching, and Find in a notebook searches cell sources only.
   Cells run in a plain Python process, so there are no Jupyter kernels, no
   magics (`%` and `!` lines), no widgets and no `input()`; HTML outputs
   show their plain-text form, and an output is shown only up to 200,000

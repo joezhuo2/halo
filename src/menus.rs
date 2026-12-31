@@ -71,7 +71,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             None,
             Some(ShowExplorer), Some(ShowSourceControl), Some(ShowRunAndDebug), Some(ShowTesting), Some(ShowDocker), Some(ShowDatabase), Some(ShowRemote), None,
             Some(ToggleSidebar), Some(TogglePanel), Some(ToggleAi), Some(ShowProblems), Some(ShowOutput), Some(ShowNotifications), None,
-            Some(SplitEditor), Some(SplitEditorDown), Some(ToggleMaximizeGroup), Some(ResetGroupSizes), Some(ToggleMinimap), Some(ToggleHideSecrets), Some(MarkdownPreview), Some(MarkdownPreviewSide), None,
+            Some(SplitEditor), Some(SplitEditorDown), Some(ToggleMaximizeGroup), Some(ResetGroupSizes), Some(ToggleMinimap), Some(ToggleHideSecrets), Some(MarkdownPreview), Some(MarkdownPreviewSide), Some(ShowAssembly), None,
             Some(ToggleTheme), Some(ZoomIn), Some(ZoomOut), Some(ZoomReset),
         ]),
         "menubar.go" => (&[], vec![
@@ -87,7 +87,8 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             Some(StepOver), Some(StepInto), Some(StepOut), Some(PauseDebugging), None,
             Some(RunToCursor), Some(JumpToCursor),
             Some(ToggleBreakpoint), Some(EditBreakpoint), Some(AddFunctionBreakpoint), Some(BreakOnValueChange), Some(RemoveAllBreakpoints), Some(AddWatch), Some(AddConfiguration),
-            Some(OpenDisassembly), Some(OpenMemory), None,
+            Some(OpenDisassembly), Some(OpenMemory), Some(OpenArrayView), None,
+            Some(OpenProfile), Some(ClearProfile), None,
             Some(RunAllTests), Some(RunFailedTests), Some(RunTestAtCursor), Some(DebugTestAtCursor), Some(RunAllTestsWithCoverage), Some(CancelTestRun), None,
             Some(RunFile), Some(RunTaskPicker), Some(RunBuildTask), Some(RunTestTask), Some(RerunLastTask), Some(TerminateTask), Some(ShowRunningTasks), Some(ConfigureDefaultBuildTask), Some(OpenTasksJson), None,
             Some(RestRequest), Some(RestRerun), Some(RestCancel), None,

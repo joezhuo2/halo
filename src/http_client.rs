@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
@@ -243,6 +244,25 @@ impl Client {
         self.running = None;
         Some(response)
     }
+}
+
+pub fn post_json(url: &str, body: String, cancel: &AtomicBool, ctx: &eframe::egui::Context) -> Result<(u16, String), String> {
+    let headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
+    let mut client = Client::default();
+    client.send(Request { method: "POST".into(), url: url.to_owned(), headers, body, body_file: None }, ctx);
+    let response = loop {
+        if let Some(response) = client.poll() {
+            break response;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            client.cancel();
+            return Err("Cancelled.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let (head, body) = response.text.split_once("\n\n").unwrap_or((&response.text, ""));
+    let status = head.strip_prefix("HTTP/").and_then(|h| h.split_whitespace().nth(1)).and_then(|code| code.parse().ok());
+    status.map(|code| (code, body.to_owned())).ok_or_else(|| response.text.trim().to_owned())
 }
 
 #[cfg(test)]

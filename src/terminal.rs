@@ -74,6 +74,9 @@ struct Shared {
     sender: Mutex<Option<EventLoopSender>>,
     code: Mutex<Option<i32>>,
     window: Mutex<WindowSize>,
+    bells: AtomicU64,
+    typed: Mutex<Option<Instant>>,
+    entered: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -107,6 +110,7 @@ impl EventListener for Proxy {
             TermEvent::ResetTitle => *self.shared.title.lock().unwrap() = None,
             TermEvent::ChildExit(status) => *self.shared.code.lock().unwrap() = status.code(),
             TermEvent::Exit => self.shared.exited.store(true, Ordering::Relaxed),
+            TermEvent::Bell => drop(self.shared.bells.fetch_add(1, Ordering::Relaxed)),
             TermEvent::PtyWrite(text) => return self.reply(text),
             TermEvent::TextAreaSizeRequest(format) => return self.reply(format(*self.shared.window.lock().unwrap())),
             _ => return self.output(),
@@ -505,6 +509,9 @@ impl Terminal {
             sender: Mutex::new(None),
             code: Mutex::new(None),
             window: Mutex::new(START),
+            bells: AtomicU64::new(0),
+            typed: Mutex::new(None),
+            entered: AtomicBool::new(false),
         });
         let proxy = Proxy { ctx, shared: shared.clone() };
         let config = Config { scrolling_history: look().scrollback, ..Default::default() };
@@ -589,6 +596,16 @@ impl Terminal {
 
     pub fn written(&self) -> u64 {
         self.shared.written.load(Ordering::Relaxed)
+    }
+
+    pub fn signs(&self) -> crate::ai_watch::Signs {
+        crate::ai_watch::Signs {
+            written: self.written(),
+            bells: self.shared.bells.load(Ordering::Relaxed),
+            typed: *self.shared.typed.lock().unwrap(),
+            entered: self.shared.entered.load(Ordering::Relaxed),
+            alive: self.is_alive(),
+        }
     }
 
     pub fn snapshot(&self, finished: bool) -> (Vec<String>, usize) {
@@ -683,7 +700,12 @@ impl Terminal {
     }
 
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
-        let _ = self.sender.send(Msg::Input(bytes.into().into()));
+        let bytes: Vec<u8> = bytes.into();
+        *self.shared.typed.lock().unwrap() = Some(Instant::now());
+        if bytes.last() == Some(&b'\r') {
+            self.shared.entered.store(true, Ordering::Relaxed);
+        }
+        let _ = self.sender.send(Msg::Input(bytes.into()));
     }
 
     pub fn paste(&self, text: &str) {
@@ -2435,7 +2457,7 @@ fn problems_ui(
     let active = active.map(crate::lsp::key);
     let files: Vec<_> = all
         .into_iter()
-        .filter(|(path, _)| !filter.active_only || active.as_ref().is_some_and(|a| *a == crate::lsp::key(path)))
+        .filter(|(path, _)| !filter.active_only || active.as_ref().is_some_and(|a| *a == crate::lsp::key(crate::lsp::notebook_of(path).as_ref().unwrap_or(path))))
         .map(|(path, items)| (path, items.iter().filter(|d| filter.shows(path, d)).collect::<Vec<_>>()))
         .filter(|(_, items)| !items.is_empty())
         .collect();
@@ -2445,7 +2467,9 @@ fn problems_ui(
     ScrollArea::vertical().id_salt("problems").auto_shrink(false).show(ui, |ui| {
         ui.add_space(4.0);
         for (path, items) in files {
-            let shown = cwd.and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path);
+            let notebook = crate::lsp::notebook_of(path);
+            let path_shown = notebook.as_ref().unwrap_or(path);
+            let shown = cwd.and_then(|root| path_shown.strip_prefix(root).ok()).unwrap_or(path_shown);
             let name = shown.file_name().unwrap_or(shown.as_os_str()).to_string_lossy();
             let folder = shown.parent().map(|dir| dir.to_string_lossy()).unwrap_or_default();
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
@@ -2470,7 +2494,10 @@ fn problems_ui(
                 let galley = ui::elide(ui, message, FontId::proportional(ui::BODY), theme.text, max - r.left() - 50.0);
                 let end = r.left() + 50.0 + galley.size().x;
                 painter.galley(pos2(r.left() + 50.0, r.center().y - galley.size().y / 2.0), galley, theme.text);
-                let place = format!("{}  [Ln {}, Col {}]", problem.source, problem.start.0 + 1, problem.start.1 + 1);
+                let place = match &notebook {
+                    Some(_) => problem.source.clone(),
+                    None => format!("{}  [Ln {}, Col {}]", problem.source, problem.start.0 + 1, problem.start.1 + 1),
+                };
                 ui::fit(ui, pos2(end + 10.0, r.center().y), Align2::LEFT_CENTER, &place, FontId::proportional(ui::NOTE), theme.text_dim, max - end - 10.0);
                 if row.clicked() {
                     cmds.push(Command::OpenPath(path.clone()));
@@ -2554,7 +2581,7 @@ mod tests {
         ctx.set_request_repaint_callback(move |info| seen.lock().unwrap().push(info.delay));
         let now = Instant::now();
         let pace = Mutex::new(Pace { next: Some(now + ms(10_000)), ..Default::default() });
-        let shared = Shared { pace, written: AtomicU64::new(0), drawn: AtomicU64::new(0), exited: AtomicBool::new(false), title: Mutex::default(), sender: Mutex::default(), code: Mutex::default(), window: Mutex::new(START) };
+        let shared = Shared { pace, written: AtomicU64::new(0), drawn: AtomicU64::new(0), exited: AtomicBool::new(false), title: Mutex::default(), sender: Mutex::default(), code: Mutex::default(), window: Mutex::new(START), bells: AtomicU64::new(0), typed: Mutex::default(), entered: AtomicBool::new(false) };
         (0..4).for_each(|_| ctx.run_ui(Default::default(), |_| {}).textures_delta.clear());
         delays.lock().unwrap().clear();
         Proxy { ctx, shared: Arc::new(shared) }.output();

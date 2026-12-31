@@ -110,7 +110,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | File nesting rules | Grouped files | `explorer/nesting.rs` | `nest` |
 | File/folder icons | Icon theme glyphs | `icon_theme.rs` | `paint`, `builtin_icon` in `explorer.rs` |
 | Outline section | Symbols list | `app.rs` | `outline` (called from `Halo::outline_view`) |
-| Timeline section | File history list | `timeline.rs` | `Timeline::ui` |
+| Timeline section | File history list, slider button | `timeline.rs` | `Timeline::ui` |
 
 ## 6. Editor pane (tabs, breadcrumbs, text)
 
@@ -143,10 +143,12 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Font/ligatures/letter spacing | Text shaping | `editor/typography.rs` | `FontStyle` |
 | Inlay hints, code lens rows | Extra rows/sections | `editor/intel.rs` | `lens_rows`, `row_of`, `display` |
 | Diagnostics squiggles | Wavy underline | `editor/intel.rs` | `squiggle` |
+| Inline problem text | Worst error or warning at the end of the line | `editor/line_errors.rs`, `editor/mod.rs` | `line_errors::worst`; drawn in `Editors::view` |
 | Live Share remote cursors | Other participants' carets, selections and name labels in shared documents | `editor/mod.rs`, `editor/share.rs` | drawn in `Editors::view` from `Editors::peers`; shared buffers in `editor/share.rs` |
 | Editor context menu: dictionary and changed-line entries | Add or remove the clicked word; stage, commit, revert or unstage the selected lines, shown only where they apply | `editor/mod.rs`, `editor/spell.rs`, `editor/diff_view.rs` | `spell::menu_entry`, `diff_view::line_commands` |
 | Spell-check dotted underline, hover and Quick Fix | Dotted underline under unknown words, "Unknown word" hover, suggestions in the code-actions list | `editor/spell.rs`, `editor/mod.rs` | `spell::Cache`, `Editors::spell_exec`, `Editors::run_spell`, `hover_block`; drawn in `Editors::view` |
 | Colour swatches + picker | Inline colour boxes, picker popup | `editor/decor.rs` | `swatches`, `paint_swatch`, `Editors::picker_ui` |
+| File hotkeys list (Alt+0) | Pinned files with key, name, folder, move and remove buttons | `editor/hotkey_files.rs` | `Editors::hotkey_dialog` |
 | Bookmarks | Bookmark mark and name dialog | `editor/bookmarks.rs`, `editor/mod.rs` | `Editors::bookmark_dialog` |
 | Blame card / inline blame | Hover commit card | `blame.rs` | `Blame::card`; `Editors::blame_card` in `editor/mod.rs` |
 | Inline AI chat box | Prompt box + diff preview rows | `editor/chat.rs` | `Editors::chat_ui`, `chat_pads` |
@@ -166,17 +168,22 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Hex view | Bytes + ASCII | `editor/hex_view.rs` | `HexView::ui` |
 | Image view | Zoomable image | `editor/image_view.rs` | `ImageView::ui` |
 | CSV table view | Grid table | `editor/table_view.rs` | `ui` |
+| Model file view (`.safetensors`, `.gguf`) | Tensors / Metadata tabs, filter, sortable rows | `editor/model_view.rs`, `editor/model_file.rs` (parser) | `ModelView::ui`, `ModelView::table` |
+| Profile tint | Hot lines tinted in the gutter, percentages on hover | `editor/profile.rs` | `Shown`, `Heat`, painted in `Editors::view` |
 | Notebook (.ipynb) | Cell column, toolbar, find row, outputs | `editor/notebook_view.rs`, `editor/notebook.rs` (file model) | `Editors::notebook_ui`, `View::ui`, `View::toolbar`, `View::list_ui`, `View::cell_ui`, `View::outputs_cell`, `View::find_ui` |
+| Notebook cell completion, hover, squiggles | Popups and underlines in code cells | `editor/notebook_lsp.rs` | `Editors::cells_before`, `Editors::cells_after` |
 | Python Interactive window | History plus input box at the bottom | `editor/notebook_view.rs` | `Editors::interactive_for`, `View::interactive`, `View::input_ui` |
 | `# %%` Run Cell / Run Above / Run Below row | Lens row above each marker in `.py` | `editor/mod.rs` | `CELL_LENS` in `Editors::view`, `Editors::interactive_exec` |
 | Python process behind cells | No UI; JSON lines over a child process | `kernel.rs` | `Kernel`, `DRIVER` |
 | Large file stream view | Streaming viewer | `editor/stream_view.rs` | `StreamView::ui` |
-| Process / remote views | Attach list, remote files | `editor/process_view.rs`, `editor/remote_view.rs` | `ProcessView::ui`, `RemoteView::ui` |
+| Assembly view | Bar with flags, state and Compile Again, then assembly or PTX linked to its source | `editor/asm.rs` | `Editors::open_assembly`, `Editors::assembly_ui` |
+| Process / remote views | Process tree with GPU rows and columns, remote files | `editor/process_view.rs`, `editor/gpu.rs` (counters), `editor/remote_view.rs` | `ProcessView::ui`, `RemoteView::ui` |
 | Multi-file diff | Changes list | `editor/multi_diff.rs` | `MultiDiff::ui` |
+| File history slider | Slider bar over a read-only diff with the step before | `editor/history_view.rs` | `HistoryView::ui`, `HistoryView::header`, `HistoryView::body` |
 | Diff (side-by-side/inline) | Two-pane compare, hunk toolbar | `editor/diff_view.rs` | `Editors::viewer_ui`, `Editors::diff_after`, `paint_left`, `hatch` |
 | 3-way merge | Merge editor | `editor/merge_view.rs`, `editor/merge.rs` | module `merge_view` |
 | PR review threads | Inline comment cards | `editor/review.rs` | module `review` |
-| Search editor | Results as a document | `editor/search_editor.rs` | module `search_editor` |
+| Search editor | Results as a document; saving puts edits back into the files | `editor/search_editor.rs`, `editor/search_edits.rs` | modules `search_editor`, `search_edits` |
 
 ## 7. Find / replace
 
@@ -205,6 +212,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Dialogs (discard, branch, stash...) | Modals | `scm.rs` | `Scm::dialogs`, `discard` |
 | Interactive rebase dialog | Pick/squash list | `scm_rebase.rs` | `Scm::rebase_dialog` |
 | Compare picker / compare view | Branch/commit compare | `scm_compare.rs` | `Scm::compare_picker`, `Scm::compare_view` |
+| Bisect strip and dialog | Progress above the message box, Good/Bad/Skip, start dialog, marks in the graph; engine in `bisect.rs` | `scm_bisect.rs` | `Scm::bisect_strip`, `Scm::bisect_dialog`, `paint_mark` |
 | Git data/operations | Status, log, commands | `git.rs`, `git_ops.rs`, `scm_ops.rs` | `Git`, `git::command` |
 | Edit Sessions confirmation dialog | Resume prompt (machine, time, warnings) | `edit_session.rs` | `EditSessions::ui` |
 | AI commit message | Generate button logic | `commit_ai.rs` | module `commit_ai` |
@@ -248,7 +256,10 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | AI panel (agent terminal) | Embedded agent session, notices | `ai.rs` | `AiPanel::ui`, `AiPanel::blocks_ui` |
-| Agent change strip | Changed files review | `agent_changes.rs` | `Strip`, `Review::ui` |
+| Session tabs and their dots | A dot marks a session that finished or needs an answer | `ai.rs`, `ai_watch.rs` | `AiPanel::watch`, `ui::tab_row` |
+| Worktree bar (under the tabs) | Branch, Merge and Remove buttons | `worktrees.rs` | `Held::bar` |
+| Remove worktree dialog | Modal | `worktrees.rs` | `Held::dialog` |
+| Agent change strip | Changed files review, with single changes under a file | `agent_changes.rs` | `Strip`, `Review::ui`, `hunk_row` |
 | Gemini key dialog | Modal | `ai.rs` | `AiPanel::gemini_dialog` |
 | Block rendering | Prompt/result blocks | `ai_blocks.rs` | module `ai_blocks` |
 
@@ -269,6 +280,7 @@ floating: [continue][step][...] toolbar, top-centre
 | Inline values at cursor | Value decorations | `debug/cursor.rs` | module `cursor` |
 | Extra breakpoint kinds | Function/data/exception lists | `debug/breakpoints.rs` | `Debug::additional_breakpoints_ui` |
 | Disassembly / memory views | Dialog and tabs | `debug/views.rs` | `Views::dialog`, `Halo::debug_views` |
+| Array view tab | Table or heatmap of a paused array, expression and shape fields | `debug/array.rs` | `ArrayView::ui`, `Debug::serve`, `Halo::debug_arrays` |
 | Process picker | Attach list | `debug/procs.rs` | module `procs` |
 | Per-frame hook | Polling + toolbar + dialogs | `debug.rs` | `Halo::debug_frame` |
 | Adapter protocol | DAP client | `dap.rs` | module `dap` |
@@ -311,6 +323,7 @@ floating: [continue][step][...] toolbar, top-centre
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | Toasts (bottom-right) | Auto-dismiss messages with actions | `notifications.rs` | `toasts_ui`, `show` |
+| Missing language server offer | Toast with Install and Do Not Ask Again | `lsp_install.rs` | `offer_missing` |
 | Notification centre | List opened from bell | `notifications.rs` | `center_ui` |
 | Progress toasts | Spinner/progress | `notifications.rs` | `Progress`, `ui::progress` |
 | Raise a notice from code | Helpers | `ui.rs` | `notify_info`, `notify_warning`, `notify_error`, `notify_with` |
@@ -344,6 +357,7 @@ floating: [continue][step][...] toolbar, top-centre
 | Restart / update dialog | Update ready | `update.rs` | `Halo::restart_dialog` |
 | Workspace trust prompt | Trust folder; until then Source Control says why it is empty and offers Manage Workspace Trust (`scm.rs`, `Scm::ui`) | `trust.rs` | `Prompt::ui` |
 | Profiles dialog | Profile picker/editor | `profiles.rs` | `Dialog::ui` |
+| Import from VS Code dialog | What to import, what to replace; the report opens in a tab | `vscode_import.rs` | `Dialog::ui`, `choices` |
 | Run-with-args form | Parameter form | `run_form.rs` | `Form::ui` |
 | Accessibility help | Keyboard help overlay | `a11y.rs` | `help_ui` |
 | Screencast keys overlay | Pressed keys | `screencast.rs` | `Screencast::frame` |

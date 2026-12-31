@@ -178,7 +178,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn touch() {
+pub fn touch() {
     if let Some(ctx) = &*lock(&REPAINT) {
         ctx.request_repaint();
     }
@@ -189,6 +189,10 @@ pub fn push(severity: Severity, text: String, actions: Vec<(String, Command)>) -
     let id = lock(&STORE).add(severity, text, actions, None, crate::output::now());
     touch();
     id
+}
+
+pub fn toasting(id: u64) -> bool {
+    lock(&STORE).items.iter().any(|n| n.id == id && n.toast)
 }
 
 pub fn exec(cmd: &Command) {

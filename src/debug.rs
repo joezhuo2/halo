@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+mod array;
+pub use array::ArrayView;
 mod procs;
 mod views;
 pub(crate) use views::base64;
@@ -62,6 +64,8 @@ struct Hover {
     since: f64,
     asked: bool,
     value: Option<String>,
+    container: bool,
+    shown: Option<Rect>,
 }
 
 #[derive(Default)]
@@ -79,6 +83,7 @@ pub struct Marks {
     pub cursor: CursorCommands,
     inline: HashMap<String, String>,
     pub band: Option<(String, usize)>,
+    array: Option<String>,
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -529,6 +534,8 @@ struct Var {
     reference: i64,
     expensive: bool,
     memory: Option<String>,
+    indexed: usize,
+    expression: Option<String>,
 }
 
 fn vars(list: &Value, key: &str) -> Vec<Var> {
@@ -541,6 +548,8 @@ fn vars(list: &Value, key: &str) -> Vec<Var> {
         reference: item["variablesReference"].as_i64().unwrap_or(0),
         expensive: item["expensive"] == true,
         memory: item["memoryReference"].as_str().map(str::to_owned),
+        indexed: item["indexedVariables"].as_u64().unwrap_or(0) as usize,
+        expression: item["evaluateName"].as_str().filter(|e| !e.is_empty()).map(str::to_owned),
     };
     items.iter().map(var).collect()
 }
@@ -570,6 +579,7 @@ enum Want {
     Disassemble(String),
     ReadMemory(String),
     MemoryAt(String),
+    Array(u64, u64, array::Ask),
 }
 
 struct Live {
@@ -595,6 +605,7 @@ struct Live {
     restart: bool,
     temporary: Option<(PathBuf, usize)>,
     id: u64,
+    epoch: u64,
     group: Option<String>,
     place: Option<(PathBuf, usize)>,
 }
@@ -989,6 +1000,7 @@ impl Debug {
             restart: false,
             temporary: None,
             id: self.next,
+            epoch: 0,
             group: None,
             place: None,
         };
@@ -1002,6 +1014,7 @@ impl Debug {
             "linesStartAt1": true,
             "columnsStartAt1": true,
             "supportsVariableType": true,
+            "supportsVariablePaging": true,
             "supportsRunInTerminalRequest": true,
             "supportsMemoryReferences": true,
         });
@@ -1152,6 +1165,7 @@ impl Debug {
             }
             OpenDisassembly => self.views.open_disassembly(self.live.get(self.focus)),
             OpenMemory => self.views.ask_memory(self.live.get(self.focus)),
+            OpenArrayView => self.views.arrays.push(String::new()),
             AttachProcess(pid) => {
                 if let Some((mut configs, no_debug, group, _)) = self.picking.take() {
                     configs[0].raw.values_mut().for_each(|v| procs::fill(v, *pid));
@@ -1359,18 +1373,23 @@ impl Debug {
                 live.watch.insert(expression, if success { Ok(body["result"].as_str().unwrap_or_default().to_owned()) } else { Err(message) });
             }
             Want::Repl => match success {
-                true => env.bottom.console.tagged(&tag, "repl", &format!("{}\n", body["result"].as_str().unwrap_or_default())),
+                true => {
+                    live.epoch += 1;
+                    env.bottom.console.tagged(&tag, "repl", &format!("{}\n", body["result"].as_str().unwrap_or_default()));
+                }
                 false => env.bottom.console.tagged(&tag, "stderr", &format!("{message}\n")),
             },
             Want::Hover(word) if success && index == self.focus => {
                 if let Some(hover) = env.marks.hover.as_mut().filter(|h| h.word == word) {
                     hover.value = body["result"].as_str().map(str::to_owned);
+                    hover.container = body["variablesReference"].as_i64().is_some_and(|r| r > 0);
                 }
             }
             Want::SetVariable(reference, name) if success => {
                 if let Some(var) = live.children.get_mut(&reference).into_iter().flatten().find(|v| v.name == name) {
                     var.value = body["value"].as_str().unwrap_or_default().to_owned();
                 }
+                live.epoch += 1;
                 if index == self.focus {
                     live.refresh_inline(env.marks);
                 }
@@ -1413,6 +1432,7 @@ impl Debug {
             Want::Disassemble(ip) => self.views.disassembled(live, &ip, success, &message, &body, env.marks),
             Want::ReadMemory(reference) => self.views.memory_read(&reference, success, &message, &body),
             Want::MemoryAt(expression) => self.views.memory_found(live, &expression, success, &message, &body),
+            Want::Array(view, ticket, ask) => self.views.replies.push(array::Reply { view, ticket, ask, result: if success { Ok(body) } else { Err(message) } }),
             _ => {}
         }
     }
@@ -1426,6 +1446,7 @@ impl Debug {
                 live.clear_temporary(env.marks);
                 live.running((index == self.focus).then_some(env.marks));
                 live.state = State::Stopped;
+                live.epoch += 1;
                 live.reason = body["description"].as_str().or(body["reason"].as_str()).unwrap_or("paused").to_owned();
                 live.thread = body["threadId"].as_i64();
                 live.ask("threads", json!({}), Want::Threads);
@@ -1499,6 +1520,7 @@ enum TreeAction {
     Commit(i64, String, String),
     Cancel,
     Memory(String, String),
+    Array(String),
     BreakOnChange(i64, String),
 }
 
@@ -1568,6 +1590,13 @@ impl Tree<'_> {
                     }
                     if ui::menu_item(ui, "Copy Value").clicked() {
                         ui.ctx().copy_text(var.value.clone());
+                        ui.close();
+                    }
+                    let expression = var.expression.clone().or_else(|| (depth == 1).then(|| var.name.clone()));
+                    if let Some(expression) = expression.filter(|_| var.reference > 0 || var.kind.trim_end().ends_with('*'))
+                        && ui::menu_item(ui, "View as Table or Heatmap").clicked()
+                    {
+                        *self.action = Some(TreeAction::Array(expression));
                         ui.close();
                     }
                     if let Some(reference) = var.memory.as_ref().filter(|_| self.memory)
@@ -1706,6 +1735,7 @@ impl Debug {
                     self.views.open_memory(live, reference, name);
                 }
             }
+            Some(TreeAction::Array(expression)) => self.views.arrays.push(expression),
             Some(TreeAction::Commit(reference, name, value)) => {
                 self.editing = None;
                 if let Some(live) = self.live.get_mut(self.focus) {
@@ -1744,6 +1774,9 @@ impl Debug {
                 }
                 if hover_button(ui, theme, r, 1, icons::PENCIL_SIMPLE, "Edit Expression") {
                     self.editing = Some(Editing::Watch(Some(index), expression.clone()));
+                }
+                if matches!(value, Some(Ok(_))) && hover_button(ui, theme, r, 2, icons::TABLE, "View as Table or Heatmap") {
+                    self.views.arrays.push(expression.clone());
                 }
             }
             if resp.double_clicked() {
@@ -2055,24 +2088,42 @@ pub fn hover_ui(ctx: &egui::Context, theme: &Theme, marks: &mut Marks, owner: (u
     if marks.stopped.is_none() {
         return;
     }
+    let inside = |shown: Rect| ctx.pointer_latest_pos().is_some_and(|pos| shown.expand(18.0).contains(pos));
     match (&marks.hover, &word) {
+        (Some(hover), _) if hover.shown.is_some_and(inside) => {
+            if hover.owner != owner {
+                return;
+            }
+        }
         (Some(hover), Some(word)) if hover.word == *word && hover.owner == owner => {}
         (Some(hover), None) if hover.owner != owner => return,
         (None, None) => return,
         _ => {
-            marks.hover = word.map(|word| Hover { owner, word, since: now, asked: false, value: None });
+            marks.hover = word.map(|word| Hover { owner, word, since: now, asked: false, value: None, container: false, shown: None });
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
         }
     }
-    let Some(Hover { word, value: Some(value), .. }) = &marks.hover else { return };
+    let Some(Hover { word, value: Some(value), container, shown, .. }) = &mut marks.hover else { return };
     let Some(pos) = ctx.pointer_latest_pos() else { return };
-    egui::Area::new(Id::new("debug_hover")).order(egui::Order::Tooltip).fixed_pos(pos + vec2(10.0, 16.0)).show(ctx, |ui| {
+    let (order, pos) = match (*container, *shown) {
+        (true, Some(shown)) => (egui::Order::Foreground, shown.min),
+        (true, None) => (egui::Order::Foreground, pos + vec2(10.0, 16.0)),
+        _ => (egui::Order::Tooltip, pos + vec2(10.0, 16.0)),
+    };
+    let mut open = false;
+    let area = egui::Area::new(Id::new("debug_hover")).order(order).fixed_pos(pos).show(ctx, |ui| {
         egui::Frame::popup(&ctx.global_style()).inner_margin(8.0).show(ui, |ui| {
             ui.set_max_width(520.0);
             let text = format!("{word} = {value}");
             ui.add(egui::Label::new(RichText::new(text).font(FontId::monospace(12.5)).color(theme.text)).wrap());
+            open = *container && ui.button("View as Table or Heatmap").clicked();
         });
     });
+    *shown = container.then_some(area.response.rect);
+    if open {
+        marks.array = Some(word.clone());
+        marks.hover = None;
+    }
 }
 
 impl Halo {
@@ -2119,6 +2170,7 @@ impl Halo {
         debug.dialogs(ctx, &mut env);
         debug.toolbar(ctx, &theme, top, env.marks, env.cmds);
         self.debug_views();
+        self.debug_arrays(ctx);
         if let Some(items) = self.debug.choices.take() {
             self.search.pick("Select the process to attach to", items);
         }
@@ -2312,6 +2364,19 @@ mod tests {
                     ]}))),
                     "scopes" => send(&mut writer, reply(json!({"scopes": [{"name": "Locals", "variablesReference": 100}, {"name": "Arguments", "variablesReference": 150}, {"name": "Globals", "variablesReference": 200, "expensive": true}]}))),
                     "variables" if request["arguments"]["variablesReference"] == 150 => send(&mut writer, reply(json!({"variables": [{"name": "arg", "value": "5"}]}))),
+                    "variables" if request["arguments"]["variablesReference"].as_i64() >= Some(300) => {
+                        let args = &request["arguments"];
+                        let (reference, start, count) = (args["variablesReference"].as_u64().unwrap(), args["start"].as_u64().unwrap(), args["count"].as_u64().unwrap());
+                        let size = match reference { 300 => 1000, 500 => 64, _ => 3 };
+                        let item = |i: u64| match reference {
+                            300 => json!({"name": format!("[{i}]"), "value": "{ size=3 }", "variablesReference": 1000 + i}),
+                            500 => json!({"name": format!("[{i}]"), "value": i.to_string(), "variablesReference": 0}),
+                            row => json!({"name": format!("[{i}]"), "value": ((row - 1000) * 10 + i).to_string(), "variablesReference": 0}),
+                        };
+                        let mut list: Vec<Value> = (start..(start + count).min(size)).map(item).collect();
+                        list.push(json!({"name": "[size]", "value": size.to_string(), "variablesReference": 0}));
+                        send(&mut writer, reply(json!({"variables": list})));
+                    }
                     "variables" => send(&mut writer, reply(json!({"variables": [{"name": "x", "value": x, "type": "int", "variablesReference": 0, "memoryReference": "0x2000"}, {"name": "items", "value": "[2]", "variablesReference": 101}]}))),
                     "disassemble" => send(&mut writer, reply(json!({"instructions": [
                         {"address": "0x0ffe", "instructionBytes": "90", "instruction": "nop", "symbol": "main", "location": {"path": file.to_string_lossy()}, "line": 3},
@@ -2325,7 +2390,17 @@ mod tests {
                     "evaluate" => {
                         let expression = request["arguments"]["expression"].as_str().unwrap_or_default();
                         let result = if expression == "x * 2" { "84" } else { "42" };
-                        send(&mut writer, reply(json!({"result": result, "variablesReference": 0})));
+                        let body = match expression {
+                            "grid" if frame_line == 4 => {
+                                send(&mut writer, json!({"type": "response", "request_seq": request["seq"], "command": command, "success": false, "message": "no symbol grid"}));
+                                continue;
+                            }
+                            "grid" => json!({"result": "{ size=1000 }", "type": "std::vector<std::vector<int>>", "variablesReference": 300}),
+                            "p" => json!({"result": "0x10", "type": "int *", "variablesReference": 7}),
+                            "*(int(*)[64])(p)" => json!({"result": "{...}", "type": "int [64]", "variablesReference": 500, "indexedVariables": 64}),
+                            _ => json!({"result": result, "variablesReference": 0}),
+                        };
+                        send(&mut writer, reply(body));
                     }
                     "gotoTargets" => {
                         let targets = if request["arguments"]["line"] == 2 { json!([{"id": 17}, {"id": 18}]) } else { json!([]) };

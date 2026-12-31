@@ -1,8 +1,10 @@
+use super::gpu::{self, Gpu};
+use super::image_view::size_label;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,38 +135,90 @@ fn kill(pid: u32) -> std::io::Result<std::process::Child> {
     }
 }
 
+const EVERY: Duration = Duration::from_millis(1500);
+
 pub struct ProcessView {
-    rx: Receiver<Vec<Row>>,
+    rx: Receiver<(Vec<Row>, Option<gpu::Sample>)>,
+    ask: Sender<()>,
+    waiting: bool,
     rows: Vec<Row>,
+    gpu: Option<gpu::Sample>,
+}
+
+fn load_text(load: Option<f32>) -> String {
+    load.map_or("-".into(), |load| format!("{load:.1}"))
+}
+
+const COLUMNS: [(&str, f32); 5] = [("CPU %", 80.0), ("Memory", 90.0), ("GPU %", 80.0), ("VRAM", 90.0), ("PID", 80.0)];
+
+fn columns(width: f32, gpu: bool) -> Vec<usize> {
+    let mut shown = if gpu { vec![0, 1, 2, 3, 4] } else { vec![0, 1, 4] };
+    for hidden in [4, 3, 2, 1, 0] {
+        if shown.iter().map(|c| COLUMNS[*c].1).sum::<f32>() + 200.0 <= width {
+            break;
+        }
+        shown.retain(|c| *c != hidden);
+    }
+    shown
 }
 
 impl ProcessView {
     pub fn open(ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
+        let (ask, asked) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let root = std::process::id();
             let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
-            let (mut before, mut at) = (HashMap::new(), Instant::now());
-            loop {
+            let mut gpu = Gpu::open();
+            let (mut before, mut at): (HashMap<u32, f64>, _) = (sample(root).iter().map(|p| (p.pid, p.cpu)).collect(), Instant::now());
+            std::thread::sleep(Duration::from_millis(200));
+            let mut pause = Duration::ZERO;
+            while asked.recv().is_ok() {
+                std::thread::sleep(pause.saturating_sub(at.elapsed()));
+                pause = EVERY;
                 let all = sample(root);
                 let elapsed = at.elapsed().as_secs_f64().max(0.001);
                 let list = rows(&all, root, &before, elapsed, cores);
                 (before, at) = (all.iter().map(|p| (p.pid, p.cpu)).collect(), Instant::now());
-                if tx.send(list).is_err() {
+                if tx.send((list, gpu.as_mut().and_then(Gpu::sample))).is_err() {
                     break;
                 }
                 ctx.request_repaint();
-                std::thread::sleep(Duration::from_millis(1500));
             }
         });
-        Self { rx, rows: vec![] }
+        Self { rx, ask, waiting: false, rows: vec![], gpu: None }
+    }
+
+    fn cards(&self, ui: &mut Ui, theme: &Theme, rect: Rect, font: &FontId) -> f32 {
+        let mut top = rect.top();
+        for card in self.gpu.iter().flat_map(|gpu| &gpu.cards) {
+            let row = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), 28.0));
+            let load = card.load.map_or(String::new(), |load| format!("{load:.0}% load   "));
+            let text = format!("{load}{} of {} VRAM", size_label(card.used), size_label(card.size));
+            let meter = Rect::from_center_size(pos2(row.right() - 52.0, row.center().y), vec2(80.0, 4.0));
+            let narrow = row.width() < 500.0;
+            let end = if narrow { row.right() } else { meter.left() };
+            let shown = ui::fit(ui, pos2(end - 12.0, row.center().y), Align2::RIGHT_CENTER, &text, font.clone(), theme.text_dim, (row.width() * 0.5).max(0.0));
+            ui::fit(ui, row.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, &card.name, font.clone(), theme.text, shown.left() - row.left() - 24.0);
+            top = row.bottom();
+            if narrow {
+                continue;
+            }
+            ui.painter().rect_filled(meter, CornerRadius::same(2), theme.hover);
+            let share = card.load.unwrap_or(0.0) / 100.0;
+            ui.painter().rect_filled(Rect::from_min_size(meter.min, vec2(meter.width() * share, meter.height())), CornerRadius::same(2), theme.accent);
+        }
+        top
     }
 
     pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect, font_size: f32) {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, theme.bg);
-        if let Some(rows) = self.rx.try_iter().last() {
-            self.rows = rows;
+        if let Some((rows, gpu)) = self.rx.try_iter().last() {
+            (self.rows, self.gpu, self.waiting) = (rows, gpu, false);
+        }
+        if !self.waiting && ui.input(|i| i.viewport().minimized) != Some(true) {
+            self.waiting = self.ask.send(()).is_ok();
         }
         if self.rows.is_empty() {
             ui::spinner(ui, rect.center(), 10.0, theme.text_dim);
@@ -172,14 +226,16 @@ impl ProcessView {
         }
         let font = FontId::proportional(font_size.min(ui::BODY));
         let row_h = 24.0;
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), row_h + 4.0));
-        let columns = [("CPU %", 90.0), ("Memory", 110.0), ("PID", 80.0)];
-        let right = |index: usize| header.right() - 40.0 - columns[index + 1..].iter().map(|c| c.1).sum::<f32>();
+        let top = self.cards(ui, theme, rect, &font);
+        let header = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), row_h + 4.0));
+        let columns = columns(rect.width(), self.gpu.is_some());
+        let right = |index: usize| header.right() - 40.0 - columns[index + 1..].iter().map(|c| COLUMNS[*c].1).sum::<f32>();
+        let names = header.right() - 40.0 - columns.iter().map(|c| COLUMNS[*c].1).sum::<f32>();
         ui.painter().rect_filled(header, CornerRadius::ZERO, theme.panel);
         ui.painter().hline(header.x_range(), header.bottom() - 0.5, Stroke::new(1.0, theme.border));
         ui.painter().text(header.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "Name", font.clone(), theme.text_dim);
-        for (index, (label, _)) in columns.iter().enumerate() {
-            ui.painter().text(pos2(right(index) - 8.0, header.center().y), Align2::RIGHT_CENTER, *label, font.clone(), theme.text_dim);
+        for (index, column) in columns.iter().enumerate() {
+            ui.painter().text(pos2(right(index) - 8.0, header.center().y), Align2::RIGHT_CENTER, COLUMNS[*column].0, font.clone(), theme.text_dim);
         }
         let body = rect.with_min_y(header.bottom());
         let mut killed = None;
@@ -192,16 +248,21 @@ impl ProcessView {
                     let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
                     let name = if range.start + index == 0 { format!("{} (Halo)", row.name) } else { row.name.clone() };
                     let x = r.left() + 12.0 + row.depth as f32 * 16.0;
-                    ui::fit(ui, pos2(x, r.center().y), Align2::LEFT_CENTER, &name, font.clone(), theme.text, right(0) - columns[0].1 - 8.0 - x);
-                    let cells = [format!("{:.1}", row.cpu), super::image_view::size_label(row.mem), row.pid.to_string()];
-                    for (k, cell) in cells.into_iter().enumerate() {
-                        painter.text(pos2(right(k) - 8.0, r.center().y), Align2::RIGHT_CENTER, cell, font.clone(), theme.text_dim);
+                    ui::fit(ui, pos2(x, r.center().y), Align2::LEFT_CENTER, &name, font.clone(), theme.text, names - 8.0 - x);
+                    let mut cells = [format!("{:.1}", row.cpu), size_label(row.mem), String::new(), String::new(), row.pid.to_string()];
+                    if let Some(gpu) = &self.gpu {
+                        let share = gpu.processes.get(&row.pid).copied().unwrap_or_default();
+                        let load = if share.load.is_none() && gpu.processes.values().any(|p| p.load.is_some()) { Some(0.0) } else { share.load };
+                        (cells[2], cells[3]) = (load_text(load), size_label(share.memory));
+                    }
+                    for (k, column) in columns.iter().enumerate() {
+                        painter.text(pos2(right(k) - 8.0, r.center().y), Align2::RIGHT_CENTER, &cells[*column], font.clone(), theme.text_dim);
                     }
                     if row.depth == 0 {
                         continue;
                     }
                     let button = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(22.0, 22.0));
-                    if ui.scope_builder(UiBuilder::new().max_rect(button), |ui| ui::icon_button(ui, theme, icons::X, 20.0, false, "Kill Process").clicked()).inner {
+                    if ui::icon_button(&mut ui.new_child(UiBuilder::new().max_rect(button)), theme, icons::X, 20.0, false, "Kill Process").clicked() {
                         killed = Some((row.pid, row.name.clone()));
                     }
                 }
@@ -225,6 +286,12 @@ mod tests {
     }
 
     #[test]
+    fn hides_columns_before_the_names_in_a_narrow_split() {
+        assert_eq!((columns(900.0, true), columns(900.0, false)), (vec![0, 1, 2, 3, 4], vec![0, 1, 4]));
+        assert_eq!((columns(460.0, true), columns(400.0, false), columns(150.0, true)), (vec![0, 1, 2], vec![0, 1], vec![]));
+    }
+
+    #[test]
     fn lists_only_descendants_in_tree_order_with_cpu_share() {
         let all = [raw(1, 0, 0.0), raw(10, 1, 2.0), raw(11, 10, 1.0), raw(12, 1, 0.0), raw(20, 2, 9.0)];
         let before = HashMap::from([(10, 1.0), (11, 1.0)]);
@@ -241,6 +308,27 @@ mod tests {
         let all = sample(std::process::id());
         let me = all.iter().find(|p| p.pid == std::process::id()).expect("own process listed");
         assert!(me.mem > 0 && !me.name.is_empty());
+    }
+
+    #[test]
+    fn samples_only_when_the_view_asks() {
+        let ctx = egui::Context::default();
+        let mut view = ProcessView::open(&ctx);
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(view.rx.try_recv().is_err());
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 300.0));
+        let draw = |view: &mut ProcessView| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| view.ui(ui, &Theme::dark(), rect, 13.0));
+            out.textures_delta.clear();
+        };
+        draw(&mut view);
+        assert!(view.waiting);
+        let first = view.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(!first.0.is_empty());
+        assert!(view.rx.recv_timeout(Duration::from_millis(2500)).is_err());
+        (view.rows, view.gpu, view.waiting) = (first.0, Some(gpu::Sample { cards: vec![gpu::Card { name: "Card".into(), load: Some(40.0), used: 1, size: 2 }], ..Default::default() }), false);
+        draw(&mut view);
+        assert!(view.waiting);
     }
 
     #[cfg(target_os = "linux")]

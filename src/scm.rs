@@ -4,6 +4,8 @@ mod ops;
 mod rebase;
 #[path = "scm_compare.rs"]
 mod compare;
+#[path = "scm_bisect.rs"]
+mod bisect;
 
 use crate::command::{Command, GitCommand};
 use crate::explorer::{file_icon, state_badge, state_color};
@@ -60,6 +62,7 @@ pub struct Scm {
     ops: ops::Ops,
     rebase: Option<rebase::Editor>,
     compare: compare::Compare,
+    bisect: bisect::Panel,
     ai: Option<crate::commit_ai::Job>,
 }
 
@@ -108,7 +111,7 @@ impl Scm {
         Self {
             open: [true; 3], sizes: [None; 4], message: String::new(), committing: None, discard: None, picked: Picked::default(),
             new_branch: None, commit: None, review: None, new_pr: None, ops: ops::Ops::default(), ai: None,
-            rebase: None, compare: compare::Compare::default(),
+            rebase: None, compare: compare::Compare::default(), bisect: bisect::Panel::default(),
         }
     }
 
@@ -118,6 +121,7 @@ impl Scm {
         self.operation_dialogs(ui, theme, git, cmds);
         self.rebase_dialog(ui, theme, git);
         self.compare_picker(ui, theme, git);
+        self.bisect_dialog(ui, theme, git);
         let mut action = None;
         repositories(ui, theme, git, &mut action);
         let Some(top) = git.top().map(Path::to_path_buf) else {
@@ -173,6 +177,7 @@ impl Scm {
         git.load_prs();
         toolbar(ui, theme, git, &mut action, cmds);
         ops::in_progress(ui, theme, git, cmds);
+        self.bisect_strip(ui, theme, cmds);
         Frame::new().inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
             let id = Id::new("scm_message");
             let can_commit = !blocked && self.committing.is_none() && !(git.changes(true).is_empty() && git.changes(false).is_empty()) && !self.message.trim().is_empty();
@@ -261,7 +266,7 @@ impl Scm {
                         1 => pull_requests(ui, theme, git, busy, &mut action, cmds),
                         _ => {
                             self.compare_view(ui, theme, git, cmds);
-                            graph(ui, theme, git, self.commit.as_deref(), &mut action, cmds);
+                            graph(ui, theme, git, self.commit.as_deref(), self.bisect_state(git), &mut action, cmds);
                         }
                     }
                 });
@@ -576,6 +581,7 @@ fn graph(
     theme: &Theme,
     git: &Git,
     open: Option<&str>,
+    bisect: Option<&crate::bisect::State>,
     action: &mut Option<Action>,
     cmds: &mut Vec<Command>,
 ) {
@@ -616,14 +622,15 @@ fn graph(
             true => (icons::ARROW_DOWN, theme.modified, "incoming"),
             false => (icons::ARROW_UP, theme.added, "outgoing"),
         });
+        let mark = bisect.and_then(|b| b.mark(&commit.hash));
         if ui.is_rect_visible(rect) {
             ui::row_bg(ui, theme, rect, id, resp.hovered(), is_open);
-            let marked = side.map_or_else(String::new, |s| format!(", {}", s.2));
+            let marked: String = side.map(|s| s.2).into_iter().chain(mark.map(|m| m.label())).map(|label| format!(", {label}")).collect();
             ui::tree_item(ui, &resp, &format!("{}, {}{marked}", commit.subject, commit.author), is_open, 0, Some(is_open));
             if let Some((icon, color, _)) = side {
                 ui.painter().text(pos2(rect.right() - 14.0, rect.center().y), Align2::CENTER_CENTER, icon, FontId::proportional(ui::NOTE), color);
             }
-            let max = rect.right() - if side.is_some() { 26.0 } else { 12.0 };
+            let mut max = rect.right() - if side.is_some() { 26.0 } else { 12.0 };
             let painter = ui.painter().with_clip_rect(rect.with_max_x(max));
             let dot = pos2(lane_x(rect, commit.col), rect.center().y);
             for lane in &commit.through {
@@ -635,7 +642,10 @@ fn graph(
             for lane in &commit.down {
                 painter.line_segment([dot, pos2(lane_x(rect, *lane), rect.bottom())], stroke(commit.col.max(*lane)));
             }
-            painter.circle_filled(dot, 3.5, palette[commit.col % palette.len()]);
+            match mark {
+                Some(mark) => max = bisect::paint_mark(ui, theme, mark, dot, max),
+                None => drop(painter.circle_filled(dot, 3.5, palette[commit.col % palette.len()])),
+            }
             let mut x = rect.left() + text_x;
             if !commit.refs.is_empty() {
                 let refs = commit.refs.replace("HEAD -> ", "");
@@ -652,7 +662,8 @@ fn graph(
             }
             for (op, label) in [(GitCommand::CherryPick, "Cherry Pick..."), (GitCommand::CreateTag, "Create Tag Here..."),
                 (GitCommand::BranchAt, "Create Branch Here..."), (GitCommand::InteractiveRebase, "Interactive Rebase from Here..."),
-                (GitCommand::Compare, "Compare with...")] {
+                (GitCommand::Compare, "Compare with..."),
+                (GitCommand::BisectGood, "Bisect: This Commit Is Good"), (GitCommand::BisectBad, "Bisect: This Commit Is Bad")] {
                 if ui::menu_item_with(ui, label, label, !git.busy(), "").clicked() {
                     cmds.push(Command::GitAt(op, commit.hash.clone()));
                     ui.close();

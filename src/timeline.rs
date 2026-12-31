@@ -89,6 +89,30 @@ pub fn merge(commits: Vec<Entry>, saves: Vec<(u128, PathBuf)>) -> Vec<Item> {
     items
 }
 
+pub fn steps(file: &Path, count: usize) -> (Vec<Item>, bool, Option<String>) {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { return (vec![], false, None) };
+    let log = fetch(dir, &name.to_string_lossy(), None, 0, count);
+    let expected = |e: &&String| ["not a git repository", "does not have any commits", "is not trusted"].iter().any(|known| e.contains(known));
+    let error = log.as_ref().err().filter(|e| !expected(e)).cloned();
+    let log = log.unwrap_or_default();
+    let more = log.len() >= count;
+    let saves = merge(vec![], history::snapshots(file).unwrap_or_default());
+    (in_order(log, saves, more), more, error)
+}
+
+fn in_order(log: Vec<Entry>, saves: Vec<Item>, more: bool) -> Vec<Item> {
+    let mut latest = 0;
+    let commits: Vec<(u64, Item)> = log.into_iter().rev().map(|entry| {
+        latest = entry.time.max(latest);
+        (latest, Item::Commit(entry))
+    }).collect();
+    let first = commits.first().filter(|_| more).map_or(0, |(time, _)| *time);
+    let saves = saves.into_iter().rev().map(|save| (save.time(), save)).filter(|(time, _)| *time >= first);
+    let mut all: Vec<(u64, Item)> = saves.chain(commits).collect();
+    all.sort_by_key(|(time, _)| *time);
+    all.into_iter().map(|(_, item)| item).collect()
+}
+
 impl Timeline {
     pub fn reload(&mut self) {
         self.loaded = false;
@@ -174,6 +198,10 @@ impl Timeline {
         if *open {
             let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), Vec2::splat(20.0))));
             let refresh = ui::icon_button(&mut child, theme, icons::ARROW_CLOCKWISE, 20.0, false, "Refresh").clicked();
+            let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(pos2(rect.right() - 36.0, rect.center().y), Vec2::splat(20.0))));
+            if active.is_some() && ui::icon_button(&mut child, theme, icons::SLIDERS_HORIZONTAL, 20.0, false, Command::OpenFileHistory.label()).clicked() {
+                cmds.push(Command::OpenFileHistory);
+            }
             if refresh || !self.loaded || self.path.as_deref() != active {
                 self.load(active, ui.ctx(), None);
             }
@@ -401,6 +429,19 @@ mod tests {
             }
         }
         assert!(requested);
+    }
+
+    #[test]
+    fn steps_keep_commit_order_and_place_saves_by_time() {
+        let at = |n: u64, time: u64| Entry { time, ..commit(n) };
+        let saves = || merge(vec![], [5u128, 15, 35].map(|t| (t * 1_000_000_000, PathBuf::from(t.to_string()))).to_vec());
+        let shown = |more| in_order(vec![at(3, 30), at(2, 10), at(1, 20)], saves(), more).iter().map(|i| match i {
+            Item::Commit(e) => e.hash.clone(),
+            Item::Saved(t, _) => format!("save {t}"),
+        }).collect::<Vec<_>>();
+        let hash = |n| commit(n).hash;
+        assert_eq!(shown(false), ["save 5".to_owned(), "save 15".into(), hash(1), hash(2), hash(3), "save 35".into()]);
+        assert_eq!(shown(true), [hash(1), hash(2), hash(3), "save 35".into()]);
     }
 
     #[test]

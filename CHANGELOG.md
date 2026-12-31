@@ -6,6 +6,81 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.32] - 2026-12-31
+
+### Added
+
+- Halo tells you when an AI session you are not looking at finishes, ends or
+  needs an answer, and marks that session's tab until you open it. The taskbar
+  button flashes when Halo is in the background (#118).
+- Agent Changes lists the single changes in a file, each with its own Keep and
+  Undo. An undo keeps every other edit in the file, and refuses a change that
+  includes your own edits or no longer matches (#125).
+- An AI session can run in its own Git worktree, so several agents work without
+  overwriting each other. Review, merge or remove the worktree from the AI
+  panel; a merge that conflicts leaves your checkout as it was (#126).
+- Inline and next edit suggestions can come from a local model server such as
+  llama.cpp or Ollama instead of the CLIs (#127).
+- Edits in a search editor go back to the files: change, add or remove result
+  lines from any number of files and press `Ctrl+S` to save them all. A file
+  that changed since the search is skipped with a message, and its edits stay
+  in the tab (#121).
+- Import settings, keyboard shortcuts and snippets from VS Code (also Insiders,
+  VSCodium and Cursor) with Preferences: Import from VS Code... Halo offers it
+  on the first start of a new install, asks before it replaces anything you
+  already set, and shows what was imported and what was skipped (#122).
+- File history slider: drag through every commit and local save of a file
+  in time order and see what each step changed. Open it with the slider button
+  in the Timeline or with Go Through File History (#130).
+- Git bisect: pick a good commit, a bad commit and a test command, and Halo
+  finds the commit that broke it, with the progress marked in the commit graph.
+  It runs in a temporary worktree, so your files and branch are not touched
+  (#133).
+- The worst error or warning of a line is shown as text at the end of the
+  line, cut short with an ellipsis when it does not fit. Settings > Problems >
+  Inline Problems turns it off (#117).
+- Vim mode has text objects for words, quotes, brackets, tags and paragraphs,
+  registers, marks, visual block mode (`Ctrl+V`) and `:s` with ranges and the
+  flags `g`, `i`, `I`, `c`, `n` and `e`. `.` also repeats visual mode
+  changes, and one undo takes back a whole insert or `c` change (#123).
+- Files can be pinned to hotkeys: `Ctrl+Alt+P` pins the current file, `Alt+1`
+  to `Alt+9` open the pinned files, and `Alt+0` shows the list to reorder or
+  remove them. Each folder keeps its own list (#134).
+- `.safetensors` and `.gguf` files open as a list of their tensors (name,
+  shape, type, size) and their metadata, with a filter and sorting. Only the
+  header is read, so large models open at once (#128).
+- The Process Explorer shows the load and video memory of each graphics card
+  and of each process that Halo started. It measures only while it is
+  visible (#129).
+- Profile: Open Results File tints the hot lines of `perf.data`, `perf script`
+  text, collapsed stacks and `.cpuprofile` files beside the line numbers, with
+  the percentages on hover. Profile: Clear Results removes them (#131).
+- While a program is paused, an array, matrix or pointer can open as a table
+  or a heatmap, from the Variables view, a watch, a hover or Debug: Open Array
+  View. Only the visible part is loaded, and it updates at each stop (#132).
+- View: Open Assembly to the Side shows the assembly of a C, C++, Rust or
+  CUDA file (PTX for `.cu`) next to it and highlights the matching lines both
+  ways. It compiles on this computer again at each save, with the flags from
+  `compile_commands.json` when there is one (#119).
+- When a file's language server is not installed, Halo offers to install it in
+  the terminal, or opens its install page. It asks once per server and can be
+  told not to ask again (#120).
+- Notebook code cells have completion, parameter hints, hover and error
+  squiggles from the Python language server; IPython magics are not reported as
+  errors (#124).
+
+### Fixed
+
+- Bookmarks set in a second Halo window are kept when it closes.
+- In Vim mode, `d3w` runs on into the next line when the first one has too few
+  words (#123).
+- In Vim mode, a count before `i`, `a`, `I`, `A`, `o` or `O` repeats the
+  inserted text, `/` or `?` with nothing typed repeats the last search, and
+  `Escape` in normal mode no longer moves focus to the Explorer (#123).
+- Inline blame that does not fit ends in an ellipsis (#117).
+- Comparing two files on Windows shows their plain paths, without quotes and
+  doubled backslashes.
+
 ## [0.2.31] - 2026-12-27
 
 ### Changed

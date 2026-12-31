@@ -18,6 +18,9 @@ pub struct Views {
     asking: Option<(String, bool)>,
     pub(super) out: Vec<(&'static str, String, Option<usize>, bool)>,
     pub focused: bool,
+    pub(super) arrays: Vec<String>,
+    pub(super) replies: Vec<super::array::Reply>,
+    pub(super) next: u64,
 }
 
 pub fn disassemble_args(ip: &str) -> Value {

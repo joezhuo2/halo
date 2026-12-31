@@ -46,7 +46,7 @@ fn files(top: &Path, left: &str, right: &str, three: bool) -> Files {
     Ok((base, crate::git::parse_name_status(&text)))
 }
 
-fn matching<'a>(items: &'a [(String, String)], query: &str) -> Vec<&'a (String, String)> {
+pub(super) fn matching<'a>(items: &'a [(String, String)], query: &str) -> Vec<&'a (String, String)> {
     let query = query.trim().to_lowercase();
     items.iter().filter(|(_, label)| label.to_lowercase().contains(&query)).take(200).collect()
 }

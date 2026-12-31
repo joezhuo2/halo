@@ -58,6 +58,7 @@ pub struct Halo {
     about: bool,
     confirm_exit: bool,
     pub(crate) profiles: crate::profiles::Dialog,
+    vscode: crate::vscode_import::Dialog,
     sync: crate::sync::Sync,
     edit_sessions: crate::edit_session::EditSessions,
     pub(crate) trust: crate::trust::Prompt,
@@ -124,6 +125,7 @@ impl Halo {
         std::thread::spawn(crate::crash::report);
         crate::login_path::start(ctx);
         crate::trust::seed(session.recent.iter().cloned().chain(session.folder.clone()));
+        std::thread::spawn(crate::bisect::sweep);
         let mut app = Self::build(ctx, settings, session);
         app.explorer.background = true;
         app.reveal_at = Some(ctx.cumulative_frame_nr() + 3);
@@ -248,6 +250,7 @@ impl Halo {
             about: false,
             confirm_exit: false,
             profiles: Default::default(),
+            vscode: Default::default(),
             sync: Default::default(),
             edit_sessions: Default::default(),
             trust: Default::default(),
@@ -368,6 +371,7 @@ impl Halo {
         crate::debug::store(&mut self.session, &self.editors.marks);
         self.session.style_marks.clone_from(&self.editors.style_marks);
         self.editors.bookmarks.store(&mut self.session.bookmarks);
+        self.editors.hotkey_files.store(&mut self.session.hotkey_files);
         self.editors.layouts.store(&mut self.session.layouts);
         if let Some(remembered) = workspace.file.clone().or_else(|| folder.clone().filter(|_| !workspace.is_multi())) {
             self.session.remember(&remembered);
@@ -388,6 +392,7 @@ impl Halo {
         self.session.workspace = workspace;
         crate::debug::restore(&self.session, &mut self.editors.marks);
         self.editors.bookmarks.restore(&self.session.bookmarks, self.session.folder.clone());
+        self.editors.hotkey_files.restore(&self.session.hotkey_files, self.session.folder.clone());
         self.editors.layouts.restore(&self.session.layouts, self.session.folder.clone());
     }
 
@@ -483,6 +488,8 @@ impl Halo {
         }
         self.store_folder_state();
         self.editors.save_learned();
+        self.editors.bookmarks.store(&mut self.session.bookmarks);
+        self.editors.hotkey_files.store(&mut self.session.hotkey_files);
         if crate::windows::secondary() {
             return self.session.save();
         }
@@ -496,7 +503,6 @@ impl Halo {
         }
         crate::debug::store(&mut self.session, &self.editors.marks);
         self.session.style_marks.clone_from(&self.editors.style_marks);
-        self.editors.bookmarks.store(&mut self.session.bookmarks);
         self.editors.layouts.store(&mut self.session.layouts);
         self.session.save();
         crate::terminal_restore::save(&self.bottom, &self.editors, &self.settings, self.session.folder.as_deref());
@@ -572,6 +578,13 @@ impl Halo {
                     None => self.git.diff(title, args),
                 }
             }
+            OpenDiffIn(top, title, args) => {
+                let inline = !self.settings.diff_side_by_side;
+                if !self.editors.compare(&title, &args, &top, inline, ctx) {
+                    self.editors.open_multi_diff(&title, &args, &top, ctx);
+                }
+            }
+            OpenFileHistory => self.editors.open_file_history(ctx),
             OpenProcessExplorer => self.editors.open_process_explorer(ctx),
             OpenRemoteRepository => self.editors.open_remote_repository(),
             OpenText(title, text, path) => self.editors.open_text(&title, &text, Some(&path)),
@@ -690,7 +703,7 @@ impl Halo {
                 }
                 self.debug_exec(&cmd, ctx);
             }
-            OpenDisassembly | OpenMemory | AttachProcess(_) => _ = self.debug_exec(&cmd, ctx),
+            OpenDisassembly | OpenMemory | OpenArrayView | AttachProcess(_) => _ = self.debug_exec(&cmd, ctx),
             ToggleSidebar => self.session.sidebar ^= true,
             TogglePanel => {
                 self.session.panel ^= true;
@@ -704,7 +717,20 @@ impl Halo {
             AgentChangesKeepAll | AgentChangesUndoAll | AgentChangesShow | AgentChangesResetBaseline => {
                 self.reveal(View::Ai);
                 let folder = self.session.folder.clone();
-                self.ai.review.exec(&cmd, folder.as_deref(), ctx);
+                self.ai.review().exec(&cmd, folder.as_deref(), ctx);
+            }
+            AiNewWorktreeSession => {
+                self.reveal(View::Ai);
+                self.ai.new_worktree(None, self.session.folder.as_deref(), ctx);
+            }
+            AiMergeWorktree | AiRemoveWorktree => {
+                self.reveal(View::Ai);
+                self.ai.worktree_exec(&cmd, ctx);
+            }
+            AiShowSession(id) => {
+                if self.ai.show(id) {
+                    self.reveal(View::Ai);
+                }
             }
             AiConfigureMcp => {
                 self.reveal(View::Ai);
@@ -768,6 +794,7 @@ impl Halo {
             }
             SwitchProfile => self.search.pick("Select a profile", crate::profiles::picks(&crate::settings::dir())),
             NewProfile => self.profiles.name(),
+            ImportVsCode => self.vscode.open(ctx),
             CreateProfile(name, copy) => match crate::profiles::create(&crate::settings::dir(), &name, copy) {
                 Ok(()) => {
                     self.profile_changed(ctx);
@@ -815,7 +842,20 @@ impl Halo {
                 self.git.set_roots(self.session.workspace.roots(), ctx);
                 self.editors.refresh_blame();
                 self.timeline.reload();
+                self.editors.reload_histories();
                 self.explorer.rescan(ctx);
+            }
+            OpenProfile => {
+                let folder = self.session.workspace.folders.first().map(|f| f.path.clone()).unwrap_or_default();
+                let active = self.editors.active_path().filter(|path| crate::editor::profile::looks_like(path));
+                if let Some(path) = active.or_else(|| rfd::FileDialog::new().set_directory(folder).pick_file()) {
+                    self.editors.profile.open(path, ctx);
+                }
+            }
+            ClearProfile => {
+                if !self.editors.profile.clear() {
+                    ui::notify_info("No profile is shown.");
+                }
             }
             ReopenInHexEditor => {
                 if !self.editors.hex_active() {
@@ -896,6 +936,7 @@ impl Halo {
                 self.bottom.reveal_task(id);
             }
             RestartLanguageServers => self.editors.lsp.restart(),
+            InstallLanguageServer | InstallServer(..) | DeclineServer(_) => self.install_exec(&cmd, ctx),
             ShowProblems => self.toggle_view(View::Problems),
             ShowOutput | SelectOutputChannel(_) => {
                 if let SelectOutputChannel(name) = cmd {
@@ -1154,6 +1195,7 @@ impl Halo {
 
     fn saved_files(&mut self, ctx: &egui::Context) {
         let saved = self.editors.take_saved_files();
+        self.ai.saved(&saved, ctx);
         self.remote_saved(&saved, ctx);
         self.watchers.update(&saved, &self.settings, &self.session.workspace, &mut self.tasks, &mut self.bottom, ctx);
     }
@@ -1354,6 +1396,10 @@ impl Halo {
         if let Some(cmd) = self.profiles.ui(ctx, &self.theme) {
             self.cmds.push(cmd);
         }
+        if let Some(report) = self.vscode.ui(ctx, &self.theme) {
+            self.profile_changed(ctx);
+            self.editors.open_markdown_text("VS Code Import", &report);
+        }
         self.session.workspace.roots().iter().for_each(|root| self.trust.check(Some(root)));
         if let Some(cmd) = self.trust.ui(ctx, &self.theme) {
             self.cmds.push(cmd);
@@ -1447,6 +1493,7 @@ impl eframe::App for Halo {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let line = ctx.options(|o| o.input_options.line_scroll_speed);
+        crate::windows::drop_alt_codes(&mut raw_input.events);
         if self.startup.is_none() && let Some(replay) = &mut self.replay {
             let run = replay.feed(ctx, raw_input);
             self.cmds.extend(command::all().into_iter().filter(|c| run.contains(&c.id())));
@@ -1520,6 +1567,7 @@ impl Halo {
             self.editors.reload_clean();
             self.editors.refresh_blame();
             self.timeline.reload();
+            self.editors.reload_histories();
         }
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         self.git.watch((!minimized).then_some(std::time::Duration::from_secs(if self.focused { 1 } else { 3 })), &ctx);
@@ -1535,8 +1583,10 @@ impl Halo {
         }
         self.tasks.poll(&mut self.bottom, &ctx);
         self.saved_files(&ctx);
+        self.ai.watch(&self.settings, self.session.folder.as_deref(), &ctx, &mut self.cmds);
         if self.editors.history.changed() {
             self.timeline.reload();
+            self.editors.reload_histories();
         }
         self.poll_compare(&ctx);
         self.poll_github(&ctx);
@@ -1621,6 +1671,7 @@ impl Halo {
         self.floating(&ctx);
         self.debug_frame(&ctx, window.top() + 44.0);
         self.testing_frame(&ctx);
+        self.installs_frame();
         if self.find.replacing() {
             self.find.replace_step(std::time::Duration::from_millis(8), &self.session.workspace.prefixed(), &mut self.editors, &mut self.cmds, &ctx);
         }
@@ -2095,6 +2146,84 @@ mod tests {
         }
         assert_eq!(app.editors.active_path(), Some(dir.join("c.txt")));
         assert_eq!(app.editors.open_paths(), Vec::<std::path::PathBuf>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn headless_file_history_steps_with_the_arrow_keys_and_the_slider() {
+        use crate::command::Command;
+        use eframe::egui::{self, Event, Id, Key, PointerButton, Rect, pos2, vec2};
+        let dir = std::env::temp_dir().join(format!("halo-history-steps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        let git = |args: &[&str]| {
+            let mut all = vec!["-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false"];
+            all.extend(args);
+            crate::git::command("git", &dir, &all).unwrap()
+        };
+        git(&["init", "-q"]);
+        for n in 0..6 {
+            std::fs::write(&file, format!("one\n{n}\n")).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-q", "-m", &format!("Step {n}")]);
+        }
+        let ctx = egui::Context::default();
+        let mut app = super::Halo::build(&ctx, crate::settings::Settings::default(), crate::settings::Session::default());
+        let mut time = 0.0;
+        let mut run = |app: &mut super::Halo, events: Vec<Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), time: Some(time), events, focused: true, ..Default::default() };
+            ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+        };
+        app.set_folder(Some(dir.clone()), &ctx);
+        app.editors.open_kept(&file);
+        for _ in 0..20 {
+            run(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.dispatch(Command::OpenFileHistory, &ctx);
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.editors.history_step().is_none() {
+            assert!(std::time::Instant::now() < limit);
+            run(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (doc, at, count) = app.editors.history_step().unwrap();
+        assert_eq!((at, count), (5, 6));
+        run(&mut app, vec![]);
+        run(&mut app, vec![]);
+        let key = |key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }).to_vec();
+        run(&mut app, key(Key::ArrowLeft));
+        run(&mut app, vec![]);
+        assert_eq!(app.editors.history_step(), Some((doc, 4, 6)));
+        let body = ctx.read_response(Id::new(("file_history", 0usize, doc))).unwrap().rect;
+        let y = body.top() - 50.0;
+        let button = |x, pressed| Event::PointerButton { pos: pos2(x, y), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let (from, to) = (body.left() + 60.0, body.center().x);
+        run(&mut app, vec![Event::PointerMoved(pos2(from, y))]);
+        run(&mut app, vec![button(from, true)]);
+        run(&mut app, vec![]);
+        assert_eq!(app.editors.history_step(), Some((doc, 0, 6)));
+        run(&mut app, vec![Event::PointerMoved(pos2(to, y))]);
+        run(&mut app, vec![button(to, false)]);
+        run(&mut app, vec![]);
+        let dragged = app.editors.history_step().unwrap().1;
+        assert!((2..=3).contains(&dragged), "{dragged}");
+        run(&mut app, key(Key::ArrowRight));
+        run(&mut app, vec![]);
+        assert_eq!(app.editors.history_step(), Some((doc, dragged + 1, 6)));
+        let (x, y) = (body.right() - 49.0, body.top() - 20.0);
+        let click = |pressed| Event::PointerButton { pos: pos2(x, y), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !app.editors.has_title(") ↔ a.txt") {
+            assert!(std::time::Instant::now() < limit);
+            run(&mut app, vec![Event::PointerMoved(pos2(x, y))]);
+            run(&mut app, vec![click(true)]);
+            run(&mut app, vec![click(false)]);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
