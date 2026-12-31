@@ -9,7 +9,7 @@ const MAX_TENSORS: u64 = 1_000_000;
 const MAX_ENTRIES: u64 = 100_000;
 const MAX_NAME: u64 = 64 << 10;
 const MAX_DIMS: u32 = 8;
-const KEEP: u64 = 4096;
+pub const KEEP: u64 = 64 << 10;
 const ITEMS: u64 = 8;
 const NESTING: usize = 4;
 
@@ -107,6 +107,14 @@ impl<'de> serde::Deserialize<'de> for Header {
     }
 }
 
+fn brief(text: &str) -> String {
+    let mut out: String = text.chars().take(200).collect();
+    if out.len() < text.len() {
+        out.push('\u{2026}');
+    }
+    out
+}
+
 fn shorten(text: &str) -> String {
     match text.char_indices().find(|(at, c)| (at + c.len_utf8()) as u64 > KEEP) {
         Some((at, _)) => format!("{}\u{2026} ({} bytes)", &text[..at], text.len()),
@@ -126,11 +134,11 @@ fn safetensors(mut from: impl Read, start: [u8; 4], size: u64) -> Result<Model, 
     }
     let mut text = vec![];
     from.take(length).read_to_end(&mut text).map_err(|e| e.to_string())?;
-    let header: Header = serde_json::from_slice(&text).map_err(|e| format!("The header is damaged: {e}"))?;
+    let header: Header = serde_json::from_slice(&text).map_err(|e| format!("The header is damaged: {}", brief(&e.to_string())))?;
     let data = size - 8 - length;
     let mut entries = header.entries;
     if let Some((name, _)) = entries.iter().find(|(_, e)| e.offsets.0 > e.offsets.1 || e.shape.len() > MAX_DIMS as usize) {
-        return Err(format!("The header is damaged: the tensor \"{}\" has an impossible size.", shorten(name)));
+        return Err(format!("The header is damaged: the tensor \"{}\" has an impossible size.", brief(name)));
     }
     entries.sort_by_key(|(_, e)| e.offsets);
     let missing = entries.iter().filter(|(_, e)| e.offsets.1 > data).count();
@@ -406,6 +414,7 @@ pub mod tests {
         assert!(bad(&u64::MAX.to_le_bytes()).contains("longer than the file"));
         assert!(bad(&safe("{\"a\":", 0)).contains("damaged"));
         assert!(bad(&safe("[1,2]", 0)).contains("damaged"));
+        assert!(bad(&safe(&format!(r#"{{"a":{{"dtype":"F32","shape":"{}","data_offsets":[0,4]}}}}"#, "x".repeat(100_000)), 4)).len() < 300);
         assert!(bad(&safe(&"[".repeat(50_000), 0)).contains("damaged"));
         assert!(bad(&safe(r#"{"a":{"dtype":"F32","shape":[-1],"data_offsets":[0,4]}}"#, 4)).contains("damaged"));
         assert!(bad(&safe(r#"{"a":{"dtype":"F32","shape":[1],"data_offsets":[9,4]}}"#, 9)).contains("impossible size"));
@@ -423,12 +432,12 @@ pub mod tests {
         assert!(model.metadata[3].1.ends_with("(20 items)"));
         assert_eq!(model.tensors[0], Tensor { name: "blk.0.attn_q.weight".into(), shape: vec![64, 32], kind: "Q4_0".into(), bytes: Some(1152) });
         assert_eq!(model.tensors[1].bytes, Some(32));
-        let long = "\u{e9}".repeat(4000);
+        let long = "\u{e9}".repeat(40_000);
         let mut out = head(2, 0, 1);
         out.extend(entry("chat", 8, &text(&long)));
         let value = &load(&out).unwrap().metadata[0].1;
-        assert!(value.starts_with("\u{e9}\u{e9}") && value.ends_with("\u{2026} (8000 bytes)") && !value.contains('\u{fffd}'));
-        assert!(shorten(&long).ends_with("\u{2026} (8000 bytes)"));
+        assert!(value.starts_with("\u{e9}\u{e9}") && value.ends_with("\u{2026} (80000 bytes)") && !value.contains('\u{fffd}'));
+        assert!(shorten(&long).ends_with("\u{2026} (80000 bytes)"));
     }
 
     #[test]

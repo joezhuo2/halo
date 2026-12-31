@@ -71,6 +71,7 @@ impl ImageView {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let _ = tx.send(decode(&path));
+            crate::notifications::touch();
         });
         Self { rx: Some(rx), tex: None, size: [0, 0], bytes: 0, error: None, zoom: None, shown: 1.0, pan: Vec2::ZERO }
     }

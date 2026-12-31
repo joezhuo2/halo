@@ -39,9 +39,14 @@ fn one_line(text: &str) -> String {
 
 impl ModelView {
     pub fn open(path: PathBuf) -> Self {
+        Self::load(path, crate::notifications::touch)
+    }
+
+    fn load(path: PathBuf, wake: impl FnOnce() + Send + 'static) -> Self {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let _ = tx.send(model_file::open(&path));
+            wake();
         });
         Self { rx: Some(rx), model: Model::default(), error: None, page: 0, filter: String::new(), sort: [None; 2], order: None, menu: 0 }
     }
@@ -186,7 +191,12 @@ impl ModelView {
                     resp.context_menu(|ui| {
                         ui::menu_pad(ui);
                         let row = self.menu;
-                        let (first, second) = if self.page == 1 { ("Copy Key", "Copy Value") } else { ("Copy Name", "Copy Shape") };
+                        let cut = self.page == 1 && self.model.metadata[row].1.len() as u64 > model_file::KEEP;
+                        let (first, second) = match self.page {
+                            1 if cut => ("Copy Key", "Copy Shortened Value"),
+                            1 => ("Copy Key", "Copy Value"),
+                            _ => ("Copy Name", "Copy Shape"),
+                        };
                         for (c, label) in [first, second].into_iter().enumerate() {
                             if ui::menu_item(ui, label).clicked() {
                                 ui.ctx().copy_text(self.cell(row, c));
@@ -239,6 +249,14 @@ mod tests {
         assert_eq!(view.arrange(), [2, 3]);
         assert_eq!(view.summary(), format!("GGUF v3   2 tensors   2056 parameters   {}", size_label(1184)));
         assert_eq!(count_label(7_240_000_000), "7.2 billion");
+    }
+
+    #[test]
+    fn asks_for_a_repaint_once_the_file_is_read() {
+        let (woken, wait) = channel();
+        let view = ModelView::load("halo-no-such-model.gguf".into(), move || woken.send(()).unwrap());
+        wait.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        assert!(view.rx.unwrap().try_recv().unwrap().is_err());
     }
 
     #[test]
