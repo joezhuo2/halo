@@ -156,16 +156,17 @@ pub fn path_of(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(if cfg!(windows) { text.replace('/', "\\") } else { text }))
 }
 
+const CELLS: &str = "<cells>.py";
+
 pub fn cells_path(notebook: &Path) -> PathBuf {
     let mut path = notebook.as_os_str().to_owned();
-    path.push(".py");
+    path.push(CELLS);
     path.into()
 }
 
 pub fn notebook_of(path: &Path) -> Option<PathBuf> {
-    let notebook = path.with_extension("");
-    let cells = path.extension().is_some_and(|e| e == "py") && notebook.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"));
-    cells.then_some(notebook)
+    let name = path.file_name()?.to_str()?.strip_suffix(CELLS)?;
+    name.to_ascii_lowercase().ends_with(".ipynb").then(|| path.with_file_name(name))
 }
 
 pub fn language_id(path: &Path) -> String {
@@ -1540,7 +1541,9 @@ mod tests {
         let notebook = std::env::temp_dir().join("a.ipynb");
         let cells = cells_path(&notebook);
         assert_eq!(notebook_of(&cells), Some(notebook.clone()));
-        assert_eq!((notebook_of(&notebook), notebook_of(Path::new("a.py"))), (None, None));
+        assert_eq!((notebook_of(&notebook), notebook_of(Path::new("a.py")), notebook_of(Path::new("a.ipynb.py"))), (None, None, None));
+        assert_eq!((cells.parent(), language_id(&cells).as_str()), (notebook.parent(), "python"));
+        assert_eq!(path_of(&uri(&cells)).map(|p| key(&p)), Some(key(&cells)));
         let mut lsp = Lsp::default();
         let bad = |severity| diagnostic(&json!({"range": range_json((0, 0), (0, 1)), "severity": severity, "message": format!("bad {severity}")}));
         lsp.publish(cells.clone(), "s", vec![bad(1), bad(2)]);
