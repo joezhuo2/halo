@@ -488,6 +488,8 @@ impl Halo {
         }
         self.store_folder_state();
         self.editors.save_learned();
+        self.editors.bookmarks.store(&mut self.session.bookmarks);
+        self.editors.hotkey_files.store(&mut self.session.hotkey_files);
         if crate::windows::secondary() {
             return self.session.save();
         }
@@ -501,8 +503,6 @@ impl Halo {
         }
         crate::debug::store(&mut self.session, &self.editors.marks);
         self.session.style_marks.clone_from(&self.editors.style_marks);
-        self.editors.bookmarks.store(&mut self.session.bookmarks);
-        self.editors.hotkey_files.store(&mut self.session.hotkey_files);
         self.editors.layouts.store(&mut self.session.layouts);
         self.session.save();
         crate::terminal_restore::save(&self.bottom, &self.editors, &self.settings, self.session.folder.as_deref());
@@ -1493,6 +1493,7 @@ impl eframe::App for Halo {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let line = ctx.options(|o| o.input_options.line_scroll_speed);
+        crate::windows::drop_alt_codes(&mut raw_input.events);
         if self.startup.is_none() && let Some(replay) = &mut self.replay {
             let run = replay.feed(ctx, raw_input);
             self.cmds.extend(command::all().into_iter().filter(|c| run.contains(&c.id())));

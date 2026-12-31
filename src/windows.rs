@@ -148,6 +148,63 @@ pub fn wait_for_input(time: Duration) {
 pub fn wait_for_input(_time: Duration) {}
 
 #[cfg(windows)]
+pub fn drop_alt_codes(events: &mut Vec<egui::Event>) {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetWindowsHookExW(id: i32, hook: unsafe extern "system" fn(i32, usize, isize) -> isize, module: isize, thread: u32) -> isize;
+        fn CallNextHookEx(hook: isize, code: i32, w: usize, l: isize) -> isize;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    #[repr(C)]
+    struct Message {
+        _hwnd: isize,
+        id: u32,
+        w: usize,
+    }
+    const GETMESSAGE: i32 = 3;
+    const KEYDOWN: u32 = 0x100;
+    const SYSKEYDOWN: u32 = 0x104;
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    static NUMPAD: AtomicU16 = AtomicU16::new(0);
+    unsafe extern "system" fn hook(code: i32, w: usize, l: isize) -> isize {
+        if code >= 0 {
+            let message = unsafe { &*(l as *const Message) };
+            if matches!(message.id, KEYDOWN | SYSKEYDOWN) {
+                let held = NUMPAD.load(Ordering::Relaxed);
+                let held = match message.w {
+                    key @ 0x30..=0x39 => held & !(1 << (key - 0x30)),
+                    key @ 0x60..=0x69 => held | 1 << (key - 0x60),
+                    _ => held,
+                };
+                NUMPAD.store(held, Ordering::Relaxed);
+            }
+        }
+        unsafe { CallNextHookEx(0, code, w, l) }
+    }
+    HOOK.call_once(|| {
+        unsafe { SetWindowsHookExW(GETMESSAGE, hook, 0, GetCurrentThreadId()) };
+    });
+    without_alt_codes(events, NUMPAD.load(Ordering::Relaxed));
+}
+
+#[cfg(not(windows))]
+pub fn drop_alt_codes(_events: &mut Vec<egui::Event>) {}
+
+#[cfg(windows)]
+fn without_alt_codes(events: &mut Vec<egui::Event>, numpad: u16) {
+    use egui::Key::*;
+    let digits = [Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
+    events.retain(|event| match event {
+        egui::Event::Key { key, modifiers, .. } if modifiers.alt && !modifiers.ctrl => !digits.iter().position(|d| d == key).is_some_and(|d| numpad >> d & 1 == 1),
+        _ => true,
+    });
+}
+
+#[cfg(windows)]
 pub fn conceal(on: bool) {
     use std::sync::atomic::{AtomicIsize, Ordering};
     #[link(name = "user32")]
@@ -432,6 +489,21 @@ mod tests {
         assert_eq!(until_beat(us(8_433), us(8_333), us(8_233)), Some(us(8_233)));
         assert_eq!(until_beat(us(13_000), us(8_333), us(3_666)), None);
         assert_eq!(until_beat(us(1_000), us(4_166), us(3_166)), Some(us(15_664)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn alt_codes_on_the_numpad_are_not_shortcuts() {
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let all = [key(egui::Key::Num0, egui::Modifiers::ALT), key(egui::Key::Num2, egui::Modifiers::ALT), key(egui::Key::Num0, egui::Modifiers::NONE)];
+        let left = |numpad| {
+            let mut events = all.to_vec();
+            without_alt_codes(&mut events, numpad);
+            events
+        };
+        assert_eq!(left(0), all);
+        assert_eq!(left(1), all[1..]);
+        assert_eq!(left(0b101), all[2..]);
     }
 
     #[cfg(windows)]

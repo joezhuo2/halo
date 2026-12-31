@@ -74,7 +74,7 @@ impl Sub {
     pub fn edits(&self, buf: &Document, (first, last): (usize, usize)) -> Result<Vec<(usize, usize, String)>, String> {
         let (source, ignore) = translate(&self.pattern)?;
         let flags = if self.ignore.or(ignore).unwrap_or(false) { "(?mi)" } else { "(?m)" };
-        let re = fancy_regex::Regex::new(&format!("{flags}{source}")).map_err(|e| format!("The pattern {} is not valid: {e}", self.pattern))?;
+        let re = fancy_regex::RegexBuilder::new(&format!("{flags}{source}")).backtrack_limit(1_000_000 + buf.rope.len_bytes() * 8).build().map_err(|e| format!("The pattern {} is not valid: {e}", self.pattern))?;
         let base = buf.line_start(first);
         let end = buf.line_end(last);
         let limit = buf.rope.char_to_byte(end) - buf.rope.char_to_byte(base);
