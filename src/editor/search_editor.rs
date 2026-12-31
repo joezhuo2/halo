@@ -7,6 +7,7 @@ use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui;
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Rect, Ui, pos2, vec2};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{TryRecvError, channel};
@@ -129,13 +130,27 @@ pub(crate) fn results(roots: &[(PathBuf, String)], header: &Header) -> (String, 
     (format!("\n{summary}{limit}\n{body}"), files)
 }
 
+fn file_names(buf: &Document) -> Option<HashSet<&str>> {
+    buf.results().filter(|found| !found.is_empty()).map(|found| found.iter().map(Found::name).collect())
+}
+
+fn file_name_of<'a>(buf: &Document, names: Option<&HashSet<&str>>, line: usize, text: &'a str) -> Option<&'a str> {
+    let name = text.strip_suffix(':').filter(|name| !name.is_empty() && !name.starts_with(' '))?;
+    let real = match names {
+        Some(names) => names.contains(name),
+        None => line > 0 && buf.line_len(line - 1) == 0 && (line + 1 >= buf.lines() || numbered(&buf.line_text(line + 1)).is_some()),
+    };
+    real.then_some(name)
+}
+
 pub(super) fn target(buf: &Document, line: usize) -> Option<(String, usize, usize)> {
     let (header, top) = header_of(buf);
     let text = buf.line_text(line);
     let (number, matched, prefix) = numbered(&text).filter(|_| line >= top)?;
-    let file = (top..line).rev().map(|above| buf.line_text(above)).find(|above| !above.is_empty() && !above.starts_with(' '))?;
+    let names = file_names(buf);
+    let file = (top..line).rev().find_map(|above| file_name_of(buf, names.as_ref(), above, &buf.line_text(above)).map(str::to_owned))?;
     let found = header.pattern().filter(|_| matched).and_then(|p| p.find(&text[prefix..]).first().copied());
-    Some((file.strip_suffix(':')?.to_owned(), number, found.map_or(0, |m| text[prefix..prefix + m.0].chars().count()) + 1))
+    Some((file, number, found.map_or(0, |m| text[prefix..prefix + m.0].chars().count()) + 1))
 }
 
 pub(super) fn enter_reruns(buf: &Document, sels: &[Sel], event: &Event) -> bool {
@@ -160,11 +175,12 @@ impl Sources {
     pub(super) fn update(&mut self, buf: &Document) {
         if self.version == Some(buf.version) { return }
         self.headers.clear();
+        let names = file_names(buf);
         for (line, slice) in buf.rope.lines().enumerate() {
             if matches!(slice.chars().next(), None | Some(' ' | '\n')) { continue }
             let text = slice.to_string();
-            let kind = text.trim_end().strip_suffix(':').and_then(|p| crate::secrets::kind(std::path::Path::new(p)));
-            self.headers.push((line, kind));
+            let Some(name) = file_name_of(buf, names.as_ref(), line, text.trim_end_matches(['\r', '\n'])) else { continue };
+            self.headers.push((line, crate::secrets::kind(std::path::Path::new(name))));
         }
         self.version = Some(buf.version);
     }

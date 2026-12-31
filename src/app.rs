@@ -140,7 +140,6 @@ impl Halo {
         let restore = app.settings.restore_session && !args.new_window;
         let startup = std::env::var("HALO_COMMANDS").unwrap_or_default();
         let mut cmds: Vec<Command> = command::all().into_iter().filter(|c| startup.split(',').any(|id| id == c.id())).collect();
-        crate::vscode_import::offer(ctx);
         if crate::update::upgraded() && app.settings.show_release_notes {
             cmds.push(Command::ShowReleaseNotes);
         }

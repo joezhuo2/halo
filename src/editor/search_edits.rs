@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 
@@ -21,7 +21,7 @@ struct Shown {
 
 impl Shown {
     fn cut(&self) -> String {
-        self.text.chars().take(MAX_LINE).collect()
+        self.text.chars().take(MAX_LINE).map(|c| if c == '\r' { ' ' } else { c }).collect()
     }
 }
 
@@ -43,6 +43,8 @@ pub(crate) struct Found {
     name: String,
     hash: u64,
     runs: Vec<Run>,
+    old_breaks: bool,
+    taken: Arc<OnceLock<()>>,
 }
 
 pub(super) type Results = Receiver<(String, Vec<Found>)>;
@@ -70,7 +72,7 @@ fn labels(text: &str) -> Vec<usize> {
     let (mut out, mut rest, mut first) = (vec![], text.trim_start(), true);
     while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
         let end = rest[at..].find(|c: char| !c.is_ascii_digit()).map_or(rest.len(), |end| at + end);
-        if (first && at == 0) || rest[end..].starts_with(':') {
+        if (first && at == 0) || rest[end..].is_empty() || rest[end..].starts_with([':', ' ']) {
             out.extend(rest[at..end].parse::<usize>().ok());
         }
         first = false;
@@ -104,7 +106,11 @@ impl Found {
                 None => runs.push(Run { first: at, lines: vec![line] }),
             }
         }
-        Self { path: path.to_path_buf(), name, hash: hash_of(text), runs }
+        Self { path: path.to_path_buf(), name, hash: hash_of(text), runs, old_breaks: text.contains('\r'), taken: Arc::default() }
+    }
+
+    pub(super) fn name(&self) -> &str {
+        &self.name
     }
 
     fn width(&self) -> usize {
@@ -112,9 +118,8 @@ impl Found {
     }
 
     fn body(&self) -> String {
-        let width = self.width();
         let run = |run: &Run| {
-            let line = |(at, line): (usize, &Shown)| format!("  {at:>width$}{} {}", if line.matched { ':' } else { ' ' }, line.cut());
+            let line = |(at, line): (usize, &Shown)| format!("{}{}", self.prefix(at, line.matched), line.cut());
             (run.first..).zip(&run.lines).map(line).collect::<Vec<_>>().join("\n")
         };
         self.runs.iter().map(run).collect::<Vec<_>>().join(&format!("\n{GAP}\n"))
@@ -128,10 +133,47 @@ impl Found {
         self.runs.iter().find(|run| run.range().contains(&number)).map(|run| &run.lines[number - run.first])
     }
 
+    fn prefix(&self, number: usize, matched: bool) -> String {
+        format!("  {number:>0$}{1} ", self.width(), if matched { ':' } else { ' ' })
+    }
+
     fn strip<'a>(&self, text: &'a str, number: usize) -> Option<&'a str> {
-        let rest = text.strip_prefix(&format!("  {number:>0$}", self.width()))?;
-        let rest = rest.strip_prefix([':', ' ']).unwrap_or(rest);
-        if rest.is_empty() { Some(rest) } else { rest.strip_prefix(' ') }
+        let prefix = self.prefix(number, self.line(number)?.matched);
+        text.strip_prefix(&prefix).or_else(|| (text.trim_end() == prefix.trim_end()).then_some(""))
+    }
+
+    fn unclear(&self, parts: &[Vec<(Option<usize>, String)>]) -> Option<usize> {
+        let whole = parts.len() == self.runs.len();
+        let lines: Vec<(usize, usize, bool)> = parts
+            .iter()
+            .enumerate()
+            .flat_map(|(part, lines)| lines.iter().map(move |line| (part, line)))
+            .filter_map(|(part, (number, text))| Some((part, (*number)?, text)))
+            .map(|(part, number, text)| (part, number, self.line(number).is_some_and(|line| line.cut() == *text)))
+            .collect();
+        let mut least = vec![usize::MAX; lines.len() + 1];
+        for (at, line) in lines.iter().enumerate().rev() {
+            least[at] = least[at + 1].min(line.1);
+        }
+        let mut most = 0;
+        for (at, &(part, number, same)) in lines.iter().enumerate() {
+            let inside = !whole || self.runs[part].range().contains(&number);
+            if !same && (number <= most || number >= least[at + 1] || !inside) {
+                return Some(number);
+            }
+            most = most.max(number);
+        }
+        None
+    }
+
+    fn cut_off(&self, parts: &[Vec<(Option<usize>, String)>], missing: &[usize]) -> Option<usize> {
+        let lines: Vec<&(Option<usize>, String)> = parts.iter().flatten().collect();
+        let edited = |line: &&(Option<usize>, String)| line.0.and_then(|number| self.line(number)).is_none_or(|source| source.cut() != line.1);
+        missing.iter().copied().filter(|number| self.line(*number).is_some_and(|line| line.text.chars().count() > MAX_LINE)).find(|number| {
+            let from = lines.iter().rposition(|line| line.0.is_some_and(|other| other < *number)).unwrap_or(0);
+            let to = lines.iter().position(|line| line.0.is_some_and(|other| other > *number)).unwrap_or(lines.len());
+            lines.iter().skip(from.min(to)).take(from.abs_diff(to) + 1).copied().any(|line| edited(&line))
+        })
     }
 
     fn read(&self, lines: &[String]) -> Result<Vec<Vec<Shown>>, String> {
@@ -149,9 +191,18 @@ impl Found {
             }
             parts.last_mut().unwrap().push(known.unwrap_or_else(|| (None, text.clone())));
         }
+        if parts.len() > self.runs.len() {
+            return Err(format!("{name}: there is a new \"...\" line between its results, so it is not clear where its lines belong. Remove it, then save again."));
+        }
+        if let Some(number) = self.unclear(&parts) {
+            return Err(format!("{name}: an edited line has the number {number}, but it is there twice or not in its place. Remove that number or undo the change, then save again."));
+        }
         let used: BTreeSet<usize> = parts.iter().flatten().filter_map(|line| line.0).collect();
         let mut missing: Vec<usize> = self.runs.iter().flat_map(Run::range).filter(|number| !used.contains(number)).collect();
-        let width = self.width();
+        let long = |number: usize| format!("{name}: line {number} is longer than {MAX_LINE} characters. Edit it in the file.");
+        if let Some(number) = self.cut_off(&parts, &missing) {
+            return Err(long(number));
+        }
         for (number, text) in parts.iter_mut().flatten() {
             if missing.is_empty() {
                 break;
@@ -160,9 +211,9 @@ impl Found {
                 continue;
             }
             missing.retain(|number| {
-                let mark = if self.line(*number).is_some_and(|line| line.matched) { ':' } else { ' ' };
-                let prefix = format!("  {number:>width$}{mark} ");
-                let Some(at) = text.find(&prefix) else { return true };
+                let Some(line) = self.line(*number) else { return true };
+                let prefix = self.prefix(*number, line.matched);
+                let Some(at) = text.find(&format!("{prefix}{}", line.cut())) else { return true };
                 text.replace_range(at..at + prefix.len(), "");
                 false
             });
@@ -176,7 +227,7 @@ impl Found {
                 if source.cut() == text {
                     return Ok(source.clone());
                 }
-                return Err(format!("{name}: line {} is longer than {MAX_LINE} characters. Edit it in the file.", number.unwrap_or_default()));
+                return Err(long(number.unwrap_or_default()));
             }
             Ok(Shown { text, matched: source.is_some_and(|source| source.matched) })
         };
@@ -216,7 +267,7 @@ impl Found {
             shift += new.len() as isize - old.lines.len() as isize;
         }
         out.retain(|run| !run.lines.is_empty());
-        Self { path: self.path.clone(), name: self.name.clone(), hash: hash_of(text), runs: out }
+        Self { path: self.path.clone(), name: self.name.clone(), hash: hash_of(text), runs: out, old_breaks: false, taken: Arc::default() }
     }
 }
 
@@ -286,6 +337,10 @@ fn plan(lines: &[String], found: &[Found]) -> Plan {
         let mixed = || shown.last().map(String::as_str) != last || found[section.file + 1..next].iter().any(|lost| lost.body().lines().any(|line| Some(line) == last));
         if next > section.file + 1 && mixed() {
             plan.failed.push(gone(section.file + 1));
+            continue;
+        }
+        if file.old_breaks {
+            plan.failed.push(old_breaks(&file.name));
             continue;
         }
         match file.read(shown) {
@@ -528,6 +583,9 @@ impl Editors {
             false if hash_of(disk) == file.hash => diff::lines(disk, &text),
             false => return Err(changed(name)),
         };
+        if !hunks.is_empty() && file.taken.get().is_some() {
+            return Err(format!("{name} already took edits from these results. Use Redo, or undo the edits here and search again."));
+        }
         let firsts: Vec<Option<usize>> = file.runs.iter().map(|run| moved(&hunks, run.first - 1..run.range().end - 1).map(|at| at + 1)).collect();
         let mut splices = vec![];
         for ((run, new), first) in file.runs.iter().zip(runs).zip(&firsts) {
@@ -543,6 +601,7 @@ impl Editors {
         let mut none = vec![Sel::caret(0)];
         let sels = self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id).map_or(&mut none, |tab| &mut tab.sels);
         doc.buf.apply(sels, edits, Kind::Other, After::Map);
+        let _ = file.taken.set(());
         let waits = !clean || !self.save_doc(id, false);
         let text = self.docs.get(&id).map(|doc| doc.buf.rope.to_string()).unwrap_or_default();
         Ok(Saved { text, firsts, waits })
@@ -691,6 +750,15 @@ mod tests {
             ("  2: two", "  2two", "line 2"),
             ("  3  three", "  9  nine", "do not show"),
             ("  ...\n", "new\n", "\"...\""),
+            ("two foo\n  3  three", "two foo 3  three", "line 3"),
+            ("two foo\n  3  three", "two foo 3 three", "line 3"),
+            ("  1  one", "  // 1  one", "line 1"),
+            ("  1  one", "  1 one", "line 1"),
+            ("  2: two foo", "  2: b\n  2: two foo", "number 2"),
+            ("  2: two foo", "  2: two foo\n  2: b", "number 2"),
+            ("  2: two foo\n  3  three", "  3  three\n  2: b", "number 2"),
+            ("  3  three\n  ...\n", "  ...\n  3  b\n", "number 3"),
+            ("  2: two foo", "  2: two foo\n  ...", "new \"...\""),
         ] {
             let error = after(&body.replace(from, to)).unwrap_err();
             assert!(error.contains(why), "{to}: {error}");
@@ -700,6 +768,21 @@ mod tests {
         let shown = vec![file.body()];
         assert!(file.splices(&file.read(&shown).unwrap()).is_empty());
         assert!(file.read(&[shown[0].replacen('x', "y", 1)]).unwrap_err().contains("longer"));
+        let text = format!("a foo\n{long}b foo\n");
+        let file = Found::new(Path::new("l"), "l".into(), &text, &[1, 2, 3], 0);
+        let read = |body: String| file.read(&body.lines().map(str::to_owned).collect::<Vec<_>>());
+        for (from, to) in [("  2: ", ""), ("  2: ", "  2 "), ("a foo\n  2: ", "a foo"), ("a foo\n", "a foo")] {
+            assert!(read(file.body().replace(from, to)).unwrap_err().contains("line 2 is longer"), "{from:?} {to:?}");
+        }
+        let gone: String = file.body().lines().filter(|line| !line.starts_with("  2: ")).map(|line| format!("{line}\n")).collect();
+        assert_eq!(splice(&text, &file.splices(&read(gone).unwrap())), "a foo\nb foo\n");
+    }
+
+    #[test]
+    fn a_line_that_only_looks_like_a_result_is_saved_as_it_was_typed() {
+        let body = found().body();
+        assert_eq!(after(&body.replace("two foo\n", "two foo\n  3: b\n  2two\n")).unwrap(), TEXT.replace("two foo\n", "two foo\n  3: b\n  2two\n"));
+        assert_eq!(after(&body.replace("  2: two foo\n  3  three", "  2: two foo  3  three")).unwrap(), TEXT.replace("two foo\nthree", "two foothree"));
     }
 
     #[test]
@@ -916,6 +999,54 @@ mod tests {
         assert_eq!(bench.read("b.txt"), b"one\nfoo\nend\n", "a tab with other unsaved changes is not saved");
         assert_eq!((bench.editors.docs[&clash].buf.rope.to_string().as_str(), bench.read("c.txt")), ("mine\n", b"foo\n".to_vec()));
         assert!(bench.dirty() && bench.text().contains("b.txt:\n  3: bar\n") && bench.text().contains("c.txt:\n  1: bar\n"), "{}", bench.text());
+    }
+
+    #[test]
+    fn a_tab_never_takes_the_same_edits_twice() {
+        let mut bench = Bench::new("twice", &[("a.txt", b"one\nfoo\nend\nlast\n")]);
+        let path = bench.dir.join("a.txt");
+        bench.editors.open_kept(&path);
+        let tab = bench.editors.find_doc(&path).unwrap();
+        bench.editors.load_now(tab);
+        bench.editors.docs.get_mut(&tab).unwrap().buf.apply(&mut vec![Sel::caret(0)], vec![(0, 0, "zero\n".into())], Kind::Other, After::Map);
+        bench.change("foo", "foo\nnew");
+        bench.save();
+        let once = "zero\none\nfoo\nnew\nend\nlast\n";
+        assert_eq!(bench.editors.docs[&tab].buf.rope.to_string(), once);
+        let results = bench.id;
+        bench.editors.docs.get_mut(&results).unwrap().buf.undo(&mut vec![Sel::caret(0)]);
+        assert!(pending(&bench.editors.docs[&results].buf));
+        assert_eq!(bench.editors.save_results_now(results), Some(false));
+        assert_eq!(bench.editors.docs[&tab].buf.rope.to_string(), once);
+        assert!(pending(&bench.editors.docs[&results].buf), "the edits stay in the results");
+    }
+
+    #[test]
+    fn a_file_with_lone_cr_breaks_is_shown_but_not_edited() {
+        let mut bench = Bench::new("cr", &[("a.txt", b"a\rb foo\n"), ("b.txt", b"foo\n")]);
+        assert!(bench.text().contains("a.txt:\n  1: a b foo\n"), "{}", bench.text());
+        assert!(!pending(&bench.editors.docs[&bench.id].buf));
+        bench.change("foo", "bar");
+        bench.save();
+        assert_eq!((bench.read("a.txt"), bench.read("b.txt")), (b"a\rb foo\n".to_vec(), b"bar\n".to_vec()));
+        assert!(bench.dirty());
+    }
+
+    #[test]
+    fn a_typed_line_does_not_show_the_secrets_below_it() {
+        let mut bench = Bench::new("masked", &[(".env", b"A_foo=hunter2hunter2\nB_foo=hunter3hunter3\n"), ("b.txt", b"foo\n")]);
+        let masked = |bench: &Bench, text: &str| {
+            let buf = &bench.editors.docs[&bench.id].buf;
+            let mut sources = super::super::search_editor::Sources::default();
+            sources.update(buf);
+            let line = (0..buf.lines()).find(|line| buf.line_text(*line).contains(text)).unwrap();
+            super::super::search_editor::Marks::of(buf).unwrap().masked(buf, line, &sources).is_some()
+        };
+        assert!(masked(&bench, "B_foo") && !masked(&bench, "  1: foo"));
+        for typed in ["X=1", "X:", "note"] {
+            bench.change("  2: B_foo", &format!("{typed}\n  2: B_foo"));
+            assert!(masked(&bench, "B_foo") && !masked(&bench, "  1: foo"), "{typed}");
+        }
     }
 
     #[test]
