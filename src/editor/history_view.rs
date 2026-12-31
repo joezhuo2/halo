@@ -1,7 +1,7 @@
 use super::diff::{self, Hunk};
 use super::diff_view::line_text;
 use super::highlight::Highlighter;
-use super::{Editors, MAX_COLS, job, load::Content, prefs, typography};
+use super::{Editors, Encoding, MAX_COLS, job, load::Content, prefs, typography};
 use crate::command::Command;
 use crate::history::{self, Temp};
 use crate::settings::Settings;
@@ -14,13 +14,12 @@ use ropey::Rope;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
 
 const FIRST: usize = 50;
 const LIMIT: usize = 1000;
 const MAX_TEXT: usize = 5 * 1024 * 1024;
-const MAX_MAPPED: usize = 20_000;
 const CACHED_BYTES: usize = 48 * 1024 * 1024;
 const CACHED_PAGES: usize = 64;
 const TEXTS: usize = 8;
@@ -29,7 +28,8 @@ const BAR: f32 = 68.0;
 type PageKey = (String, String);
 type Listed = (Vec<Item>, bool);
 type Want = (Arc<Vec<Item>>, Vec<usize>);
-type Text = Result<Arc<str>, String>;
+type Text = Result<(Arc<str>, bool), String>;
+type Aligning = (PageKey, Arc<Page>, Receiver<Vec<Hunk>>);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Row {
@@ -42,6 +42,8 @@ struct Page {
     text: Arc<str>,
     old: Rope,
     new: Rope,
+    latin: bool,
+    hunks: Vec<Hunk>,
     rows: Vec<Row>,
     changes: Vec<usize>,
     added: usize,
@@ -63,15 +65,21 @@ fn key_of(items: &[Item], at: usize) -> PageKey {
 }
 
 fn read(dir: &Path, item: &Item) -> Text {
-    let text = match item {
-        Item::Saved(_, path) => history::snapshot_text(path)?,
-        Item::Commit(entry) => match crate::git::read(dir, &["cat-file", "blob", &format!("{}:{}", entry.hash, entry.name)]) {
-            Ok(text) => text,
-            Err(error) => match crate::git::read(dir, &["ls-tree", "--full-tree", &entry.hash, "--", &format!(":(top,literal){}", entry.name)]) {
-                Ok(found) if found.trim().is_empty() => String::new(),
-                _ => return Err(error),
-            },
-        },
+    let (text, latin) = match item {
+        Item::Saved(_, path) => (history::snapshot_text(path)?, false),
+        Item::Commit(entry) => {
+            let bytes = match crate::git::read_bytes(dir, &["cat-file", "blob", &format!("{}:{}", entry.hash, entry.name)]) {
+                Ok(bytes) => bytes,
+                Err(error) => match crate::git::read(dir, &["ls-tree", "--full-tree", &entry.hash, "--", &format!(":(top,literal){}", entry.name)]) {
+                    Ok(found) if found.trim().is_empty() => vec![],
+                    _ => return Err(error),
+                },
+            };
+            match Encoding::detect(&bytes).decode(&bytes) {
+                (_, true) => (Encoding::Latin1.decode(&bytes).0, true),
+                decoded => decoded,
+            }
+        }
     };
     if text.len() > MAX_TEXT {
         return Err("This version is too large to show.".into());
@@ -79,7 +87,7 @@ fn read(dir: &Path, item: &Item) -> Text {
     if text.as_bytes().iter().take(8000).any(|b| *b == 0) {
         return Err("This version is a binary file.".into());
     }
-    Ok(text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n").into())
+    Ok((text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n").into(), latin))
 }
 
 fn rows(hunks: &[Hunk], lines: usize) -> (Vec<Row>, Vec<usize>) {
@@ -100,11 +108,11 @@ fn rows(hunks: &[Hunk], lines: usize) -> (Vec<Row>, Vec<usize>) {
 }
 
 fn build(kind: Option<crate::secrets::Kind>, before: Option<Text>, after: Text) -> Page {
-    let after = match after {
+    let (after, latin) = match after {
         Ok(after) => after,
         Err(note) => return Page { note: Some(note), ..Page::default() },
     };
-    let before = before.and_then(Result::ok).unwrap_or_else(|| after.clone());
+    let before = before.and_then(Result::ok).map_or_else(|| after.clone(), |(before, _)| before);
     let hunks = diff::lines(&before, &after);
     let (rows, changes) = rows(&hunks, diff::split(&after).len());
     let width = |line: &str| line.chars().take(MAX_COLS).map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>();
@@ -117,6 +125,8 @@ fn build(kind: Option<crate::secrets::Kind>, before: Option<Text>, after: Text) 
         secret: [&before, &after].map(|text| crate::secrets::line_states(kind, text.lines())),
         note: rows.is_empty().then(|| "The file is empty in this version.".to_owned()),
         text: after,
+        latin,
+        hunks,
         rows,
         changes,
     }
@@ -177,10 +187,18 @@ fn work(file: PathBuf, rx: Receiver<Want>, tx: Sender<(PageKey, Page)>, ctx: egu
     }
 }
 
-fn list(file: PathBuf, ctx: &egui::Context) -> Receiver<Listed> {
+fn title(file: &Path) -> String {
+    let shown = crate::workspace::current().relative(file).unwrap_or_else(|| file.to_string_lossy().replace('\\', "/"));
+    match shown.rsplit_once('/') {
+        Some((folder, name)) => format!("{name} (History, {folder})"),
+        None => format!("{shown} (History)"),
+    }
+}
+
+fn list(file: PathBuf, ctx: &egui::Context, counts: &'static [usize]) -> Receiver<Listed> {
     let ((tx, rx), ctx) = (channel(), ctx.clone());
     std::thread::spawn(move || {
-        for count in [FIRST, LIMIT] {
+        for &count in counts {
             let (items, more, error) = timeline::steps(&file, count);
             if let Some(error) = error {
                 ui::notify_warning(format!("The file history shows only versions saved in Halo: {}", error.lines().next().unwrap_or_default()));
@@ -209,6 +227,7 @@ pub struct HistoryView {
     asked: Option<PageKey>,
     pages: HashMap<PageKey, Arc<Page>>,
     shown: Option<(PageKey, Arc<Page>)>,
+    aligning: Option<Aligning>,
     colors: [Highlighter; 2],
     scroll: f32,
     jump: Option<f32>,
@@ -224,7 +243,7 @@ impl HistoryView {
         let colors = [Highlighter::new(Some(file), &Rope::new()), Highlighter::new(Some(file), &Rope::new())];
         Self {
             file: file.to_path_buf(),
-            listing: Some(list(file.to_path_buf(), ctx)),
+            listing: Some(list(file.to_path_buf(), ctx, &[FIRST, LIMIT])),
             loaded: false,
             stale: false,
             items: Arc::default(),
@@ -236,6 +255,7 @@ impl HistoryView {
             asked: None,
             pages: HashMap::new(),
             shown: None,
+            aligning: None,
             colors,
             scroll: 0.0,
             jump: None,
@@ -249,9 +269,9 @@ impl HistoryView {
     }
 
     fn listed(&mut self, (items, more): Listed) {
-        let current = self.items.get(self.at).map(id_of);
-        let last = items.len().saturating_sub(1);
-        self.at = current.and_then(|id| items.iter().position(|i| id_of(i) == id)).unwrap_or(last);
+        let places: HashMap<String, usize> = items.iter().enumerate().map(|(i, item)| (id_of(item), i)).collect();
+        let kept = self.items.iter().skip(self.at).find_map(|item| places.get(&id_of(item)).copied());
+        self.at = kept.unwrap_or(items.len().saturating_sub(1));
         (self.items, self.more, self.loaded, self.asked) = (Arc::new(items), more, true, None);
     }
 
@@ -292,7 +312,13 @@ impl HistoryView {
         self.pages.retain(|key, _| keep.contains(key));
     }
 
-    fn swap(&mut self, row_h: f32) {
+    fn swap(&mut self, row_h: f32, ctx: &egui::Context) {
+        if let Some((key, page, hunks)) = self.aligning.take() {
+            match hunks.try_recv() {
+                Err(TryRecvError::Empty) => return self.aligning = Some((key, page, hunks)),
+                done => self.show(key, page, &done.unwrap_or_default(), row_h),
+            }
+        }
         if self.items.is_empty() {
             return;
         }
@@ -301,14 +327,33 @@ impl HistoryView {
             return;
         }
         let Some(page) = self.pages.get(&key).cloned() else { return };
+        let hunks = match &self.shown {
+            Some((from, old)) if old.note.is_none() && page.note.is_none() => {
+                if key.1 == from.0 {
+                    page.hunks.clone()
+                } else if from.1 == key.0 {
+                    old.hunks.iter().map(|h| Hunk { left: h.right.clone(), right: h.left.clone() }).collect()
+                } else {
+                    let ((tx, rx), ctx) = (channel(), ctx.clone());
+                    let (old, new) = (old.text.clone(), page.text.clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(diff::lines(&old, &new));
+                        ctx.request_repaint();
+                    });
+                    self.aligning = Some((key, page, rx));
+                    return;
+                }
+            }
+            _ => vec![],
+        };
+        self.show(key, page, &hunks, row_h);
+    }
+
+    fn show(&mut self, key: PageKey, page: Arc<Page>, hunks: &[Hunk], row_h: f32) {
         let mut first = 0;
         if let Some((_, old)) = self.shown.as_ref().filter(|(_, old)| old.note.is_none() && page.note.is_none()) {
-            let small = old.new.len_lines().max(page.new.len_lines()) <= MAX_MAPPED;
-            let hunks = if small { diff::lines(&old.text, &page.text) } else { vec![] };
-            if small {
-                first = hunks.first().map_or(old.new.len_lines(), |h| h.right.start);
-            }
-            self.jump = Some(steady(old, &page, &hunks, self.scroll, row_h));
+            first = hunks.first().map_or(old.new.len_lines(), |h| h.right.start);
+            self.jump = Some(steady(old, &page, hunks, self.scroll, row_h));
         }
         self.colors[0].invalidate(0);
         self.colors[1].invalidate(first);
@@ -320,7 +365,7 @@ impl HistoryView {
         if let Some(Item::Saved(_, path)) = self.items.get(self.at) {
             return Ok(path.clone());
         }
-        let temp = Temp::text(&page.new).map_err(|e| format!("Cannot prepare this version: {e}"))?;
+        let temp = if page.latin { Temp::latin(&page.new) } else { Temp::text(&page.new) }.map_err(|e| format!("Cannot prepare this version: {e}"))?;
         let path = temp.0.clone();
         self.temps.push(temp);
         Ok(path)
@@ -348,7 +393,7 @@ impl HistoryView {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, theme.bg);
         self.focus |= focus;
         if std::mem::take(&mut self.stale) {
-            self.listing = Some(list(self.file.clone(), ui.ctx()));
+            self.listing = Some(list(self.file.clone(), ui.ctx(), if self.loaded { &[LIMIT] } else { &[FIRST, LIMIT] }));
         }
         while let Some(Ok(listed)) = self.listing.as_ref().map(Receiver::try_recv) {
             self.listed(listed);
@@ -382,7 +427,7 @@ impl HistoryView {
         }
         self.header(ui, theme, bar, id, cmds);
         self.request();
-        self.swap(row_h);
+        self.swap(row_h, ui.ctx());
         self.body(ui, theme, body, settings, (&font, char_w, row_h), id);
     }
 
@@ -563,7 +608,7 @@ impl HistoryView {
 impl Editors {
     pub fn open_file_history(&mut self, ctx: &egui::Context) {
         let Some(file) = self.active_path() else { return ui::notify_warning("Open a saved file to go through its history.") };
-        let title = format!("{} (History)", history::name(&file));
+        let title = title(&file);
         self.open_text_as(&title, " ", None, false);
         if let Some(doc) = self.text_doc(&title).and_then(|id| self.docs.get_mut(&id)) {
             doc.content = Content::History(Box::new(HistoryView::open(&file, ctx)));
@@ -599,7 +644,78 @@ mod tests {
     use std::time::Instant;
 
     fn page(before: &str, after: &str) -> Page {
-        build(None, Some(Ok(before.into())), Ok(after.into()))
+        build(None, Some(Ok((before.into(), false))), Ok((after.into(), false)))
+    }
+
+    fn frame(ctx: &egui::Context, view: &mut HistoryView, key: Option<Key>) {
+        let events = key.into_iter().flat_map(|key| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE })).collect();
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 400.0));
+        let input = egui::RawInput { screen_rect: Some(area), events, focused: true, ..Default::default() };
+        let (theme, settings) = (Theme::dark(), Settings::default());
+        ctx.run_ui(input, |ui| view.ui(ui, &theme, area, &settings, Id::new("history"), !view.loaded, &mut vec![])).textures_delta.clear();
+    }
+
+    fn settle(ctx: &egui::Context, view: &mut HistoryView, key: Option<Key>) -> String {
+        frame(ctx, view, key);
+        let limit = Instant::now() + Duration::from_secs(20);
+        loop {
+            frame(ctx, view, None);
+            if !view.items.is_empty() && view.shown.as_ref().is_some_and(|(key, _)| *key == key_of(&view.items, view.at)) {
+                return view.shown.as_ref().unwrap().1.text.lines().last().unwrap().to_owned();
+            }
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_reload_keeps_an_old_step_of_a_long_history_and_latin_1_text_comes_back_whole() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("halo-history-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::git::exec(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        let mut import = std::process::Command::new("git").args(["fast-import", "--quiet"]).current_dir(&dir).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut stream = import.stdin.take().unwrap();
+        let text = |n: usize| [b"caf\xe9 ".as_slice(), n.to_string().as_bytes(), b"\n"].concat();
+        for n in 0..FIRST + 10 {
+            write!(stream, "commit refs/heads/main\ncommitter t <t@example.com> {} +0000\ndata 1\nx\nM 100644 inline a.txt\ndata {}\n", 1_000_000_000 + n, text(n).len()).unwrap();
+            stream.write_all(&text(n)).unwrap();
+        }
+        drop(stream);
+        assert!(import.wait().unwrap().success());
+        let file = dir.join("a.txt");
+        std::fs::write(&file, text(FIRST + 9)).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut view = HistoryView::open(&file, &ctx);
+        let limit = Instant::now() + Duration::from_secs(20);
+        while view.items.len() < FIRST + 10 {
+            assert!(Instant::now() < limit);
+            settle(&ctx, &mut view, None);
+        }
+        view.go(3);
+        assert_eq!(settle(&ctx, &mut view, None), "caf\u{e9} 3");
+        let before = view.items.clone();
+        view.reload();
+        while Arc::ptr_eq(&view.items, &before) {
+            assert!(Instant::now() < limit);
+            settle(&ctx, &mut view, None);
+        }
+        assert_eq!((view.at, view.items.len()), (3, FIRST + 10));
+
+        let page = view.shown.clone().unwrap().1;
+        let version = view.version(&page).unwrap();
+        assert_eq!(std::fs::read(&version).unwrap(), text(3));
+        assert_eq!(history::snapshot_text(&version).unwrap(), "caf\u{e9} 3\n");
+        drop(view);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_with_the_same_name_get_their_own_tabs() {
+        let [a, b] = ["a", "b"].map(|folder| title(&std::env::temp_dir().join(folder).join("mod.rs")));
+        assert!(a.starts_with("mod.rs (History, ") && a.ends_with("a)") && b.ends_with("b)"), "{a} {b}");
     }
 
     #[test]
@@ -608,7 +724,7 @@ mod tests {
         let shown: Vec<_> = page.rows.iter().map(|r| (r.old, r.new)).collect();
         assert_eq!(shown, [(Some(0), Some(0)), (Some(1), None), (None, Some(1)), (None, Some(2)), (Some(2), Some(3))]);
         assert_eq!((page.changes.as_slice(), page.added, page.removed), (&[1][..], 2, 1));
-        let first = build(None, None, Ok("a\nb\n".into()));
+        let first = build(None, None, Ok(("a\nb\n".into(), false)));
         assert!(first.changes.is_empty() && first.rows.len() == 2);
         let gone = self::page("a\nb\n", "");
         assert!(gone.rows.iter().all(|r| r.new.is_none()) && gone.rows.len() == 2);
@@ -656,33 +772,12 @@ mod tests {
         }
 
         let mut view = HistoryView::open(&file, &ctx);
-        let (theme, settings) = (Theme::dark(), Settings::default());
-        let frame = |view: &mut HistoryView, key: Option<Key>| {
-            let events = key.into_iter().flat_map(|key| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE })).collect();
-            let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 400.0));
-            let input = egui::RawInput { screen_rect: Some(area), events, focused: true, ..Default::default() };
-            let mut cmds = vec![];
-            ctx.run_ui(input, |ui| view.ui(ui, &theme, area, &settings, Id::new("history"), !view.loaded, &mut cmds)).textures_delta.clear();
-            cmds
-        };
-        let settle = |view: &mut HistoryView, key: Option<Key>| {
-            frame(view, key);
-            let limit = Instant::now() + Duration::from_secs(20);
-            loop {
-                frame(view, None);
-                if !view.items.is_empty() && view.shown.as_ref().is_some_and(|(key, _)| *key == key_of(&view.items, view.at)) {
-                    return view.shown.as_ref().unwrap().1.text.lines().last().unwrap().to_owned();
-                }
-                assert!(Instant::now() < limit);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        assert_eq!(settle(&mut view, None), "c");
+        assert_eq!(settle(&ctx, &mut view, None), "c");
         assert_eq!((view.items.len(), view.at, view.more), (3, 2, false));
-        assert_eq!(settle(&mut view, Some(Key::ArrowLeft)), "b");
-        assert_eq!(settle(&mut view, Some(Key::ArrowLeft)), "a");
-        assert_eq!(settle(&mut view, Some(Key::ArrowLeft)), "a");
-        assert_eq!(settle(&mut view, Some(Key::ArrowRight)), "b");
+        assert_eq!(settle(&ctx, &mut view, Some(Key::ArrowLeft)), "b");
+        assert_eq!(settle(&ctx, &mut view, Some(Key::ArrowLeft)), "a");
+        assert_eq!(settle(&ctx, &mut view, Some(Key::ArrowLeft)), "a");
+        assert_eq!(settle(&ctx, &mut view, Some(Key::ArrowRight)), "b");
         let page = view.shown.clone().unwrap().1;
         assert_eq!((page.added, page.removed), (1, 1));
 

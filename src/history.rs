@@ -83,7 +83,7 @@ fn record(dir: &Path, bytes: &[u8], latin: bool, time: u128) -> io::Result<()> {
     }
     let mut time = list.last().map_or(time, |last| time.max(last.0 + 1));
     let ext = if latin { "latin1" } else { "snap" };
-    let (temp, mut handle) = Temp::new(dir)?;
+    let (temp, mut handle) = Temp::new(dir, "tmp")?;
     handle.write_all(bytes)?;
     drop(handle);
     loop {
@@ -149,10 +149,10 @@ impl Recorder {
 pub struct Temp(pub PathBuf);
 
 impl Temp {
-    fn new(dir: &Path) -> io::Result<(Self, File)> {
+    fn new(dir: &Path, extension: &str) -> io::Result<(Self, File)> {
         loop {
             let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!("halo-{}-{}-{id}.tmp", std::process::id(), now()));
+            let path = dir.join(format!("halo-{}-{}-{id}.{extension}", std::process::id(), now()));
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
@@ -169,8 +169,14 @@ impl Temp {
     }
 
     pub fn text(rope: &Rope) -> io::Result<Self> {
-        let (temp, mut file) = Self::new(&std::env::temp_dir())?;
+        let (temp, mut file) = Self::new(&std::env::temp_dir(), "tmp")?;
         rope.write_to(&mut file)?;
+        Ok(temp)
+    }
+
+    pub fn latin(rope: &Rope) -> io::Result<Self> {
+        let (temp, mut file) = Self::new(&std::env::temp_dir(), "latin1")?;
+        file.write_all(&rope.chars().map(|c| c as u8).collect::<Vec<_>>())?;
         Ok(temp)
     }
 }
