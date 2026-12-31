@@ -703,7 +703,7 @@ impl Halo {
                 }
                 self.debug_exec(&cmd, ctx);
             }
-            OpenDisassembly | OpenMemory | AttachProcess(_) => _ = self.debug_exec(&cmd, ctx),
+            OpenDisassembly | OpenMemory | OpenArrayView | AttachProcess(_) => _ = self.debug_exec(&cmd, ctx),
             ToggleSidebar => self.session.sidebar ^= true,
             TogglePanel => {
                 self.session.panel ^= true;
@@ -844,6 +844,18 @@ impl Halo {
                 self.timeline.reload();
                 self.editors.reload_histories();
                 self.explorer.rescan(ctx);
+            }
+            OpenProfile => {
+                let folder = self.session.workspace.folders.first().map(|f| f.path.clone()).unwrap_or_default();
+                let active = self.editors.active_path().filter(|path| crate::editor::profile::looks_like(path));
+                if let Some(path) = active.or_else(|| rfd::FileDialog::new().set_directory(folder).pick_file()) {
+                    self.editors.profile.open(path, ctx);
+                }
+            }
+            ClearProfile => {
+                if !self.editors.profile.clear() {
+                    ui::notify_info("No profile is shown.");
+                }
             }
             ReopenInHexEditor => {
                 if !self.editors.hex_active() {

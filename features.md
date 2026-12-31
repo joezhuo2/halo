@@ -303,6 +303,10 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   view as the file grows; a truncated or rotated file is read again. View:
   Open Active File in Log Viewer (or Log Viewer on the light mode bar)
   opens a smaller saved file the same way.
+- **Model files:** `.safetensors` and `.gguf` files open as a list of tensors
+  (name, shape, type, size) and a Metadata tab, with a filter and sorting by
+  column. Only the header is read, and long metadata such as token lists is
+  shortened.
 - **Hex editor:** binary files offer Open in Hex Editor, and View: Reopen
   Active File in Hex Editor opens any saved file as bytes (up to 256 MB).
   Type hex digits to overwrite bytes, or click the text column (or press
@@ -323,7 +327,10 @@ version, [settings.md](settings.md) covers settings, profiles and sync, and
   Use Disk Version and Overwrite.
 - **Process Explorer** (Developer: Open Process Explorer): CPU and memory of
   Halo and every process it started (language servers, terminals, debug
-  adapters, AI CLIs) as a tree, with a button to stop each one.
+  adapters, AI CLIs) as a tree, with a button to stop each one. With a
+  graphics card it also shows load and dedicated video memory, for each card
+  and each process: on Windows for any card, elsewhere through `nvidia-smi`,
+  which gives no load per process. It measures only while it is visible.
 - **Auto update** (on by default): when Halo opens it looks for a newer
   release, checks its SHA-256, installs it in the background and uses it the
   next time Halo opens. It needs `curl` on `PATH`. Click the update item in
@@ -919,6 +926,18 @@ what it searches:
   and Jump to Cursor, function and data breakpoints, disassembly and memory
   views, several sessions at once with compound configurations, and a
   process picker for `${command:pickProcess}`.
+- **Array view:** while a program is paused, right-click a variable, or use
+  the button on a watch or in the value hover, to see an array or matrix as a
+  table or heatmap. It reads C and C++ arrays, `std::vector` and nested
+  arrays, a pointer once you type its length or shape (`64`, `8x8`), and
+  Python lists, NumPy arrays and PyTorch tensors. Arrays with more than two
+  dimensions show one slice at a time. Only the visible part is loaded, and
+  the heatmap colours span the values loaded so far.
+- **Profiler results:** Profile: Open Results File reads `perf.data` (it runs
+  `perf script`, on Linux or in a WSL folder, only in a trusted folder),
+  `perf script` text, collapsed stacks and `.cpuprofile` files. Hot lines are
+  tinted beside their line numbers; hover for the percentages. A profile
+  without line numbers tints the function's first line instead.
 - **Tasks** from `.vscode/tasks.json`, plus npm, yarn, pnpm, bun and cargo
   tasks found in the folder. `Ctrl+Shift+B` runs the build task. Problem
   matchers send compiler errors to the Problems panel.

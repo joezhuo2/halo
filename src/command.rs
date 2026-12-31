@@ -500,6 +500,9 @@ pub enum Command {
     ToggleOpenEditorsTree,
     OpenDisassembly,
     OpenMemory,
+    OpenArrayView,
+    OpenProfile,
+    ClearProfile,
     AttachProcess(u32),
     RunAllTests,
     RunFailedTests,
@@ -1049,7 +1052,7 @@ pub fn all() -> Vec<Command> {
         TriggerInlineSuggestion, SuggestNextEdit,
         RunFile, StartDebugging, RunWithoutDebugging, StopDebugging, RestartDebugging, PauseDebugging, StepOver, StepInto, StepOut, RunToCursor, JumpToCursor,
         ToggleBreakpoint, EditBreakpoint, AddFunctionBreakpoint, BreakOnValueChange, RemoveAllBreakpoints, AddWatch, AddConfiguration,
-        EditLaunchForm, OpenDisassembly, OpenMemory, SelectAndStartDebugging,
+        EditLaunchForm, OpenDisassembly, OpenMemory, OpenArrayView, OpenProfile, ClearProfile, SelectAndStartDebugging,
         RunTaskPicker, RunBuildTask, RunTestTask, RerunLastTask, RestRequest, RestRerun, RestCancel, TerminateTask, ShowRunningTasks, ConfigureDefaultBuildTask,
         EditTaskForm, OpenTasksJson, RunAllTests, RunFailedTests, RunTestAtCursor, DebugTestAtCursor, RerunLastTestRun, CancelTestRun, RefreshTests,
         ShowTestOutput, RunAllTestsWithCoverage, ToggleCoverageDisplay, OpenWithLiveServer, StopLiveServer, NewTerminal, SplitTerminal, KillTerminal, ScrollToPrevMark, ScrollToNextMark, RunRecentLine,
@@ -1358,7 +1361,7 @@ impl Command {
             | StepInto | StepOut | RunToCursor | JumpToCursor | ToggleBreakpoint | EditBreakpoint | AddFunctionBreakpoint | BreakOnValueChange | RemoveAllBreakpoints | AddWatch | AddConfiguration | RunAllTests
             | RunFailedTests | RunTestAtCursor | DebugTestAtCursor | RerunLastTestRun | CancelTestRun | RefreshTests | ShowTestOutput
             | RunAllTestsWithCoverage | ToggleCoverageDisplay | SelectAndStartDebugging | StartDebuggingWith(_) | OpenWithLiveServer | OpenWithLiveServerAt(_) | StopLiveServer => "Run",
-            OpenDisassembly | OpenMemory | AttachProcess(_) | EditLaunchForm | EditTaskForm | RunForm(..) => "Run",
+            OpenDisassembly | OpenMemory | OpenArrayView | OpenProfile | ClearProfile | AttachProcess(_) | EditLaunchForm | EditTaskForm | RunForm(..) => "Run",
             NewTerminal | NewTerminalWith(_) | NewTerminalIn(_) | SplitTerminal | KillTerminal | ScrollToPrevMark | ScrollToNextMark | RunRecentLine
             | RunCommandLine(_) | CopyLastCommandOutput | RenameTerminal | ChangeTerminalColor | SetTerminalColor(_)
             | NewTerminalInEditor | MoveTerminalToEditor | MoveTerminalToPanel | ClearRestoredHistory | OpenInTerminal(_) | QuickOpenTerminal | FocusTerminal(_) => "Terminal",
@@ -1871,6 +1874,9 @@ impl Command {
             ToggleOpenEditorsTree => "View: Toggle Open Editors Tree",
             OpenDisassembly => "Debug: Open Disassembly View",
             OpenMemory => "Debug: Open Memory View...",
+            OpenArrayView => "Debug: Open Array View",
+            OpenProfile => "Profile: Open Results File...",
+            ClearProfile => "Profile: Clear Results",
             AttachProcess(_) => "Debug: Attach to Process",
             RunAllTests => "Test: Run All Tests",
             RunFailedTests => "Test: Run Failed Tests",
