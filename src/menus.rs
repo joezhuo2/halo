@@ -71,7 +71,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             None,
             Some(ShowExplorer), Some(ShowSourceControl), Some(ShowRunAndDebug), Some(ShowTesting), Some(ShowDocker), Some(ShowDatabase), Some(ShowRemote), None,
             Some(ToggleSidebar), Some(TogglePanel), Some(ToggleAi), Some(ShowProblems), Some(ShowOutput), Some(ShowNotifications), None,
-            Some(SplitEditor), Some(SplitEditorDown), Some(ToggleMaximizeGroup), Some(ResetGroupSizes), Some(ToggleMinimap), Some(ToggleHideSecrets), Some(MarkdownPreview), Some(MarkdownPreviewSide), None,
+            Some(SplitEditor), Some(SplitEditorDown), Some(ToggleMaximizeGroup), Some(ResetGroupSizes), Some(ToggleMinimap), Some(ToggleHideSecrets), Some(MarkdownPreview), Some(MarkdownPreviewSide), Some(ShowAssembly), None,
             Some(ToggleTheme), Some(ZoomIn), Some(ZoomOut), Some(ZoomReset),
         ]),
         "menubar.go" => (&[], vec![

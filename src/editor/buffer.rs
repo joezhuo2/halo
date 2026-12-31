@@ -795,6 +795,10 @@ impl Document {
         true
     }
 
+    pub fn edits_since(&self, since: u64) -> Option<&[(usize, usize, String)]> {
+        self.moves.iter().find(|m| (m.0, m.1) == (since, self.version)).map(|m| m.2.as_slice())
+    }
+
     pub fn touched(&self, since: u64) -> Option<Vec<(usize, &str)>> {
         let (mut version, mut lines) = (since, Vec::<(usize, &str)>::new());
         for (from, to, _, was) in &self.moves {

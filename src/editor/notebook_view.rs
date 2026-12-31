@@ -76,7 +76,7 @@ struct Cache {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Target {
+pub(super) enum Target {
     List,
     Cell(u64, Option<(usize, usize)>),
     Input,
@@ -97,17 +97,22 @@ pub struct Pass {
     pressed: bool,
     cmds: Vec<Command>,
     outs: Vec<Out>,
+    changed: bool,
 }
 
 pub struct View {
+    pub(super) shadow: Option<Box<super::notebook_lsp::Shadow>>,
+    pub(super) marks: HashMap<u64, Vec<(usize, usize, Color32)>>,
+    pub(super) caret: Option<(u64, usize, egui::Pos2)>,
+    pub(super) over: Option<(u64, usize, Arc<egui::Galley>, egui::Pos2)>,
     uid: u64,
     pub book: Book,
     version: u64,
     last: String,
     dir: PathBuf,
     pub interactive: Option<PathBuf>,
-    selected: usize,
-    editing: bool,
+    pub(super) selected: usize,
+    pub(super) editing: bool,
     kernel: Option<Kernel>,
     label: Option<String>,
     queue: VecDeque<u64>,
@@ -121,16 +126,45 @@ pub struct View {
     typed: Option<u64>,
     sels: Vec<Sel>,
     keys: Option<(Key, f64)>,
-    focus: Option<Target>,
+    pub(super) focus: Option<Target>,
     clicked: Option<Command>,
-    had_focus: bool,
+    pub(super) had_focus: bool,
     batch: Option<(usize, usize)>,
     pending: bool,
     flushed: f64,
-    edits: u64,
+    pub(super) edits: u64,
     orphan: String,
     #[cfg(test)]
     pub drawn: usize,
+}
+
+pub(super) fn changed(old: &str, new: &str) -> (usize, usize) {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let mut start = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    while !(new.is_char_boundary(start) && old.is_char_boundary(start)) {
+        start -= 1;
+    }
+    let room = a.len().min(b.len()) - start;
+    let mut end = a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count().min(room);
+    while !(new.is_char_boundary(b.len() - end) && old.is_char_boundary(a.len() - end)) {
+        end -= 1;
+    }
+    (start, end)
+}
+
+fn underline(ui: &Ui, galley: &egui::Galley, origin: egui::Pos2, (a, b, color): (usize, usize, Color32)) {
+    let (from, to) = (galley.pos_from_cursor(CCursor::new(a)), galley.pos_from_cursor(CCursor::new(b)));
+    for row in &galley.rows {
+        let rect = row.rect();
+        let y = rect.center().y;
+        if y < from.min.y || y > to.max.y {
+            continue;
+        }
+        let left = if from.y_range().contains(y) { from.min.x } else { rect.left() };
+        let right = if to.y_range().contains(y) { to.min.x } else { rect.right() };
+        let at = origin.to_vec2();
+        super::intel::squiggle(ui.painter(), left + at.x, right.max(left + 6.0) + at.x, rect.bottom() + at.y - 2.5, color);
+    }
 }
 
 fn hash_of(text: &str, salt: impl Hash) -> u64 {
@@ -381,6 +415,10 @@ struct Paint<'a> {
 impl View {
     pub fn new(book: Book, version: u64, last: String) -> Self {
         Self {
+            shadow: None,
+            marks: HashMap::new(),
+            caret: None,
+            over: None,
             uid: notebook::fresh(),
             book,
             version,
@@ -419,7 +457,7 @@ impl View {
         Self { dir: folder.clone(), interactive: Some(folder), focus: Some(Target::Input), ..Self::new(Book::empty(), 0, String::new()) }
     }
 
-    fn index(&self, id: u64) -> Option<usize> {
+    pub(super) fn index(&self, id: u64) -> Option<usize> {
         self.book.cells.iter().position(|c| c.id == id)
     }
 
@@ -453,21 +491,12 @@ impl View {
             return false;
         }
         let text = self.book.text();
-        let (old, new) = (self.last.as_bytes(), text.as_bytes());
-        if old == new {
+        if self.last == text {
             return false;
         }
-        let mut start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-        while !(text.is_char_boundary(start) && self.last.is_char_boundary(start)) {
-            start -= 1;
-        }
-        let room = old.len().min(new.len()) - start;
-        let mut end = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count().min(room);
-        while !(text.is_char_boundary(new.len() - end) && self.last.is_char_boundary(old.len() - end)) {
-            end -= 1;
-        }
-        let (from, to) = (buf.rope.byte_to_char(start), buf.rope.byte_to_char(old.len() - end));
-        let insert = text[start..new.len() - end].to_owned();
+        let (start, end) = changed(&self.last, &text);
+        let (from, to) = (buf.rope.byte_to_char(start), buf.rope.byte_to_char(self.last.len() - end));
+        let insert = text[start..text.len() - end].to_owned();
         let applied = buf.apply(&mut self.sels, vec![(from, to, insert)], kind, After::Carets);
         if applied {
             (self.last, self.version) = (text, buf.version);
@@ -475,7 +504,7 @@ impl View {
         applied
     }
 
-    fn edit(&mut self, buf: &mut Document, typed: Option<u64>) {
+    pub(super) fn edit(&mut self, buf: &mut Document, typed: Option<u64>) {
         self.edits += 1;
         if typed.is_none() || typed != self.typed {
             self.sels = vec![Sel::caret(0)];
@@ -639,7 +668,7 @@ impl View {
         self.run(added, env);
     }
 
-    fn select(&mut self, at: usize) {
+    pub(super) fn select(&mut self, at: usize) {
         self.selected = at.min(self.book.cells.len().saturating_sub(1));
         let height = |c: &notebook::Cell| self.cache.get(&c.id).map_or(0.0, |c| c.height);
         let y = 8.0 + self.book.cells[..self.selected].iter().map(|c| height(c) + GAP).sum::<f32>();
@@ -959,7 +988,7 @@ impl View {
         let selected = self.book.cells.get(self.selected).map(|c| ids.cell(c.id));
         let focused = ui.memory(|m| m.focused()).is_some_and(|f| f == ids.list || f == ids.input || f == ids.find || Some(f) == selected);
         self.had_focus = focused;
-        Ok(Pass { focused, pressed, cmds, outs })
+        Ok(Pass { focused, pressed, cmds, outs, changed: typed.is_some() })
     }
 
     fn toolbar(&mut self, ui: &mut Ui, bar: Rect, theme: &Theme, cmds: &mut Vec<Command>) {
@@ -1206,7 +1235,7 @@ impl View {
             Kind::Raw => "",
         };
         let eid = ids.cell(id);
-        let View { book, cache, focus, search, interactive, .. } = self;
+        let View { book, cache, focus, search, interactive, marks, caret, over, .. } = self;
         let entry = cache.entry(id).or_default();
         let stroke = if editing { theme.accent } else { theme.border };
         let mut changed = false;
@@ -1245,6 +1274,25 @@ impl View {
                     ui.ctx().request_repaint();
                 }
                 *focus = None;
+            }
+            let place = |at: usize| out.galley.pos_from_cursor(CCursor::new(at)).translate(out.galley_pos.to_vec2());
+            for mark in marks.get(&id).into_iter().flatten() {
+                underline(ui, &out.galley, out.galley_pos, *mark);
+            }
+            if let Some(range) = out.cursor_range.filter(|r| r.is_empty() && out.response.has_focus()) {
+                let at = range.primary.index.into();
+                *caret = Some((id, at, place(at).min));
+            }
+            if let Some(pos) = out.response.hover_pos().filter(|_| lang == "python" && !ui.input(|i| i.pointer.any_down())) {
+                let at: usize = out.galley.cursor_from_pos(pos - out.galley_pos).index.into();
+                let (left, right) = (place(at.saturating_sub(1)), place(at + 1));
+                let near = place(at);
+                if near.y_range().contains(pos.y) && (pos.x - near.min.x).abs() <= paint.size {
+                    let before = at > 0 && pos.x < near.min.x && left.y_range().contains(pos.y);
+                    if before || right.min.x > pos.x {
+                        *over = Some((id, at - usize::from(before), out.galley.clone(), out.galley_pos));
+                    }
+                }
             }
             for &(_, a, b) in search.hits.iter().filter(|h| search.open && h.0 == id) {
                 let (start, end) = (out.galley.pos_from_cursor(CCursor::new(a)), out.galley.pos_from_cursor(CCursor::new(b)));
@@ -1353,6 +1401,8 @@ impl Editors {
         let Slot::On(view) = &mut doc.nb else { return false };
         let want = g == self.active && std::mem::take(&mut self.want_focus);
         let ctx = ui.ctx().clone();
+        (view.caret, view.over) = (None, None);
+        self.cells_before(ui, doc_id, view, &mut doc.buf, theme, settings);
         let env = Env::new(&self.python, &self.python_label, settings, &ctx);
         let pass = match view.ui(ui, body, theme, &mut doc.buf, &env, want) {
             Ok(pass) => pass,
@@ -1368,6 +1418,7 @@ impl Editors {
         if pass.pressed || !pass.cmds.is_empty() {
             self.active = g;
         }
+        self.cells_after(ui, g, doc_id, view, &mut doc.buf, theme, settings, pass.changed);
         pending.extend(pass.cmds);
         self.previews.extend(pass.outs.into_iter().filter(|o| !matches!(o, Out::Reveal(_))).map(|o| (g, doc_id, o)));
         true

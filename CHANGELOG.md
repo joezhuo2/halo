@@ -6,6 +6,19 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **View: Open Assembly to the Side** shows the assembly of a C, C++, Rust or
+  CUDA file (PTX for `.cu`) next to it and highlights the matching lines both
+  ways. It compiles on this computer again at each save, with the flags from
+  `compile_commands.json` when there is one (#119).
+- When a file's language server is not installed, Halo offers to install it in
+  the terminal, or opens its install page. It asks once per server and can be
+  told not to ask again (#120).
+- Notebook code cells have completion, parameter hints, hover and error
+  squiggles from the Python language server; IPython magics are not reported as
+  errors (#124).
+
 ## [0.2.31] - 2026-12-27
 
 ### Changed

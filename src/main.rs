@@ -41,6 +41,7 @@ mod live_share;
 mod login_path;
 mod icon_theme;
 mod lsp;
+mod lsp_install;
 mod notifications;
 mod orb;
 mod output;

@@ -219,6 +219,8 @@ pub const SETTINGS: &[Meta] = &[
     m("markdown_toc_update_on_save", 5, "Markdown", "Update Table of Contents on Save", "Rewrite an existing table of contents when a Markdown file is saved.", Kind::Toggle),
     m("markdown_toc_levels", 5, "Markdown", "Table of Contents Levels", "The heading levels a table of contents lists.", Kind::Choice(&[("1..6", "All headings"), ("2..6", "Levels 2 to 6"), ("1..3", "Levels 1 to 3"), ("2..3", "Levels 2 to 3"), ("1..2", "Levels 1 and 2")])),
     m("lsp", 5, "Language Servers", "Enabled", "Start the language server of a file for diagnostics, completion, hover, navigation, rename and formatting.", Kind::Toggle),
+    m("offer_language_servers", 5, "Language Servers", "Offer to Install", "When a file opens and its language server is not installed, offer to install it. Asked once per language server until Halo restarts.", Kind::Toggle),
+    m("declined_servers", 5, "Language Servers", "Do Not Offer", "Language servers Halo no longer offers to install. Remove one to be asked again.", Kind::Custom),
     m("servers", 5, "Language Servers", "Commands", "The command that starts the server for each file extension. It must be on PATH and speak LSP over standard input and output.", Kind::Custom),
     m("python_default_interpreter", 5, "Python", "Default Interpreter Path", "The Python interpreter used when none is selected with Python: Select Interpreter. ${workspaceFolder} is replaced by the folder.", Kind::Custom),
     m("python_activate_environment", 5, "Python", "Activate Environment in Terminals", "Start new terminals with the selected virtual or conda environment active.", Kind::Toggle),
@@ -725,10 +727,31 @@ fn custom(ui: &mut Ui, theme: &Theme, key: &str, s: &mut Settings, page: &mut Se
         "grammars" => grammars(ui, s),
         "associations" => map_editor(ui, theme, "settings_associations", &mut s.associations, &mut page.new_association, "language"),
         "servers" => map_editor(ui, theme, "settings_servers", &mut s.servers, &mut page.new_server, "command"),
+        "declined_servers" => declined(ui, theme, &mut s.declined_servers),
         "debug_adapters" => map_editor(ui, theme, "settings_adapters", &mut s.debug_adapters, &mut page.new_adapter, "command"),
         "code_actions_on_save" => map_editor(ui, theme, "settings_save_actions", &mut s.code_actions_on_save, &mut page.new_save_action, "explicit, always or never"),
         "file_nesting_patterns" => map_editor(ui, theme, "settings_nesting", &mut s.file_nesting_patterns, &mut page.new_nesting, "child patterns"),
         _ => {}
+    }
+}
+
+fn declined(ui: &mut Ui, theme: &Theme, list: &mut Vec<String>) {
+    if list.is_empty() {
+        ui.label(RichText::new("None").color(theme.text_dim));
+        return;
+    }
+    let mut remove = None;
+    grid(ui, "settings_declined_servers", 2, |ui| {
+        for (at, name) in list.iter().enumerate() {
+            ui.label(RichText::new(name).color(theme.text));
+            if remove_button(ui, theme) {
+                remove = Some(at);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(at) = remove {
+        list.remove(at);
     }
 }
 

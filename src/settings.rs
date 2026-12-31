@@ -71,6 +71,8 @@ pub struct Settings {
     pub watchers: Vec<Watcher>,
     pub lsp: bool,
     pub servers: BTreeMap<String, String>,
+    pub offer_language_servers: bool,
+    pub declined_servers: Vec<String>,
     pub inline_values: bool,
     pub debug_adapters: BTreeMap<String, String>,
     pub python_default_interpreter: String,
@@ -296,6 +298,8 @@ impl Default for Settings {
             ]
             .map(|(ext, command)| (ext.to_owned(), command.to_owned()))
             .into(),
+            offer_language_servers: true,
+            declined_servers: vec![],
             inline_values: true,
             debug_adapters: [
                 ("lldb", "codelldb"),

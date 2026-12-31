@@ -896,6 +896,7 @@ impl Halo {
                 self.bottom.reveal_task(id);
             }
             RestartLanguageServers => self.editors.lsp.restart(),
+            InstallLanguageServer | InstallServer(..) | DeclineServer(_) => self.install_exec(&cmd, ctx),
             ShowProblems => self.toggle_view(View::Problems),
             ShowOutput | SelectOutputChannel(_) => {
                 if let SelectOutputChannel(name) = cmd {
@@ -1621,6 +1622,7 @@ impl Halo {
         self.floating(&ctx);
         self.debug_frame(&ctx, window.top() + 44.0);
         self.testing_frame(&ctx);
+        self.installs_frame();
         if self.find.replacing() {
             self.find.replace_step(std::time::Duration::from_millis(8), &self.session.workspace.prefixed(), &mut self.editors, &mut self.cmds, &ctx);
         }

@@ -156,6 +156,18 @@ pub fn path_of(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(if cfg!(windows) { text.replace('/', "\\") } else { text }))
 }
 
+pub fn cells_path(notebook: &Path) -> PathBuf {
+    let mut path = notebook.as_os_str().to_owned();
+    path.push(".py");
+    path.into()
+}
+
+pub fn notebook_of(path: &Path) -> Option<PathBuf> {
+    let notebook = path.with_extension("");
+    let cells = path.extension().is_some_and(|e| e == "py") && notebook.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"));
+    cells.then_some(notebook)
+}
+
 pub fn language_id(path: &Path) -> String {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ext.as_str() {
@@ -776,6 +788,8 @@ fn capability(method: &str) -> Option<&'static str> {
     })
 }
 
+const NOT_FOUND: &str = "was not found on PATH";
+
 type Newest = Arc<Mutex<HashMap<String, Value>>>;
 
 const NEWEST: &str = "$/newestDiagnostics";
@@ -791,6 +805,7 @@ struct Server {
     init: u64,
     ready: bool,
     dead: bool,
+    missing: bool,
     queued: Vec<Value>,
     caps: Value,
     open: HashMap<String, (String, i64)>,
@@ -876,8 +891,8 @@ fn connect(mut stdin: impl Write + Send + 'static, stdout: impl Read + Send + 's
     (tx, rx, in_tx)
 }
 
-const LINUX_PATH_ONLY: &str =
-    r#"p=$(command -v "$0") || p=$0; k=; IFS=:; for d in $PATH; do case $d in /mnt/*) ;; *) k=${k:+$k:}$d ;; esac; done; unset IFS; export PATH="$k"; exec "$p" "$@""#;
+pub(crate) const LINUX_PATH_ONLY: &str =
+    r#"PATH=$PATH:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.dotnet/tools; p=$(command -v "$0") || { printf 'Content-Length: 22\r\n\r\n{"method":"$/missing"}'; exit 127; }; k=; IFS=:; for d in $PATH; do case $d in /mnt/*) ;; *) k=${k:+$k:}$d ;; esac; done; unset IFS; export PATH="$k"; exec "$p" "$@""#;
 
 fn split_command(command: &str) -> Vec<String> {
     let command = command.trim();
@@ -913,7 +928,7 @@ fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, Stri
             process
         }
         None => {
-            let program = find_program(name).ok_or_else(|| format!("{name} was not found on PATH"))?;
+            let program = crate::lsp_install::locate(name).ok_or_else(|| format!("{name} {NOT_FOUND}"))?;
             let mut process = crate::terminal::hidden_command(&program.to_string_lossy());
             process.args(parts).current_dir(root);
             process
@@ -950,6 +965,7 @@ fn spawn(command: &str, root: &Path, ctx: &egui::Context) -> Result<Server, Stri
         init: 0,
         ready: false,
         dead: false,
+        missing: false,
         queued: vec![],
         caps: Value::Null,
         open: HashMap::new(),
@@ -976,9 +992,37 @@ pub struct Lsp {
     pub log: Vec<String>,
     pub epoch: u64,
     pub settled: u64,
+    pub missing: Vec<(String, Option<PathBuf>)>,
+    asked: HashSet<String>,
+    pub installing: Vec<(u64, String)>,
+    installed: HashSet<String>,
 }
 
 impl Lsp {
+    fn is_missing(&mut self, program: String, folder: Option<PathBuf>) {
+        if self.installed.remove(&program) {
+            crate::ui::notify_warning(format!("{program} was installed, but Halo does not find it on PATH yet. Restart Halo to use it."));
+        } else if self.asked.insert(program.clone()) {
+            self.missing.push((program, folder));
+        }
+    }
+
+    pub fn installed(&mut self, program: &str) {
+        self.installed.insert(program.to_owned());
+        self.failed.clear();
+        self.epoch += 1;
+    }
+
+    pub fn retain(&mut self, path: &Path, keep: impl Fn(&Diagnostic) -> bool) {
+        let at = key(path);
+        let Some(entry) = self.problems.get_mut(&at) else { return };
+        entry.items.retain(&keep);
+        entry.own.iter_mut().for_each(|own| own.retain(&keep));
+        if entry.items.is_empty() {
+            self.problems.remove(&at);
+        }
+    }
+
     pub fn configure(&mut self, settings: &Settings, root: Option<&Path>) {
         if !self.login_path && crate::login_path::found() {
             self.login_path = true;
@@ -1075,6 +1119,10 @@ impl Lsp {
                     Err(error) => {
                         self.note(format!("{command} did not start: {error}"));
                         self.failed.insert(command);
+                        if error.ends_with(NOT_FOUND) {
+                            let name = split_command(&program).into_iter().next().unwrap_or_default();
+                            self.is_missing(Path::new(&name).file_stem().unwrap_or_default().to_string_lossy().into_owned(), None);
+                        }
                         return false;
                     }
                 }
@@ -1228,7 +1276,7 @@ impl Lsp {
         let ((tx, out), (back, rx)) = (channel(), channel());
         let open = HashMap::from([(key(path), (uri(path), 1))]);
         let (command, name) = ("fake".to_owned(), "fake".to_owned());
-        self.servers.push(Server { newest: Newest::default(), command, name, wsl: None, child: None, tx, rx, init: 0, ready: true, dead: false, queued: vec![], caps, open, progress: BTreeMap::new() });
+        self.servers.push(Server { newest: Newest::default(), command, name, wsl: None, child: None, tx, rx, init: 0, ready: true, dead: false, missing: false, queued: vec![], caps, open, progress: BTreeMap::new() });
         (out, back)
     }
 
@@ -1270,7 +1318,7 @@ impl Lsp {
 
     pub fn severities(&self) -> BTreeMap<String, u8> {
         let worst = |p: &FileProblems| p.items.iter().map(|d| d.severity).filter(|s| *s <= 2).min();
-        self.problems.iter().filter_map(|(k, p)| Some((k.clone(), worst(p)?))).collect()
+        self.problems.values().filter_map(|p| Some((key(&notebook_of(&p.path).unwrap_or_else(|| p.path.clone())), worst(p)?))).collect()
     }
 
     pub fn counts(&self) -> (usize, usize) {
@@ -1301,10 +1349,16 @@ impl Lsp {
             }
         }
         if self.servers.iter().any(|s| s.dead) {
+            let absent: Vec<(String, PathBuf)> = self.servers.iter().filter(|s| s.dead && s.missing).filter_map(|s| Some((s.name.clone(), crate::wsl::to_windows(s.wsl.as_deref()?, "/")))).collect();
             for server in self.servers.iter().filter(|s| s.dead) {
                 self.failed.insert(server.command.clone());
                 self.problems.retain(|_, p| p.server != server.command);
-                crate::ui::notify(format!("The language server {} stopped. Its messages are in the Output panel.", server.name));
+                if !server.missing {
+                    crate::ui::notify(format!("The language server {} stopped. Its messages are in the Output panel.", server.name));
+                }
+            }
+            for (program, folder) in absent {
+                self.is_missing(program, Some(folder));
             }
             self.servers.retain(|s| !s.dead);
             self.epoch += 1;
@@ -1346,7 +1400,7 @@ impl Lsp {
         });
         let (name, open, progress) = (command.to_owned(), HashMap::new(), BTreeMap::new());
         let caps = if pull { json!({"diagnosticProvider": {"interFileDependencies": false, "workspaceDiagnostics": false}}) } else { json!({}) };
-        self.servers.push(Server { newest, command: name.clone(), name, wsl: None, child: None, tx, rx, init: 0, ready: true, dead: false, queued: vec![], caps, open, progress });
+        self.servers.push(Server { newest, command: name.clone(), name, wsl: None, child: None, tx, rx, init: 0, ready: true, dead: false, missing: false, queued: vec![], caps, open, progress });
         (seen, go)
     }
 
@@ -1428,9 +1482,13 @@ impl Lsp {
                     _ => {}
                 }
             }
+            ("$/missing", None) => self.servers[index].missing = true,
             ("$/exit", None) => {
                 self.servers[index].dead = true;
-                self.note(format!("[{name}] the server exited"));
+                self.note(match self.servers[index].missing {
+                    true => format!("[{name}] was not found in the WSL distribution"),
+                    false => format!("[{name}] the server exited"),
+                });
             }
             _ => {}
         }
@@ -1454,6 +1512,41 @@ mod tests {
         assert_eq!(split_command(&format!("{exe} --stdio")), [exe, "--stdio"]);
         assert_eq!(split_command(exe), [exe]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_server_is_reported_once_and_again_after_a_failed_install() {
+        let line = r#"{"method":"$/missing"}"#;
+        assert!(LINUX_PATH_ONLY.contains(&format!("Content-Length: {}\\r\\n\\r\\n{line}", line.len())));
+        let mut lsp = Lsp { config: (true, BTreeMap::from([("zz".to_owned(), "halo-no-such-server --stdio".to_owned())])), ..Default::default() };
+        let (ctx, path) = (egui::Context::default(), std::env::temp_dir().join("a.zz"));
+        assert!(!lsp.open(&path, String::new, &ctx) && !lsp.open(&path, String::new, &ctx));
+        assert_eq!(std::mem::take(&mut lsp.missing), [("halo-no-such-server".to_owned(), None)]);
+        let epoch = lsp.epoch;
+        lsp.installed("halo-no-such-server");
+        assert!(lsp.epoch > epoch && !lsp.open(&path, String::new, &ctx) && lsp.missing.is_empty());
+
+        let (_out, back) = lsp.fake(&path, Value::Null);
+        lsp.servers[0].wsl = Some("Ubuntu".into());
+        back.send(json!({"method": "$/missing"})).unwrap();
+        back.send(json!({"method": "$/exit"})).unwrap();
+        lsp.poll();
+        assert_eq!(lsp.missing, [("fake".to_owned(), Some(PathBuf::from(r"\\wsl.localhost\Ubuntu")))]);
+        assert!(lsp.servers.is_empty());
+    }
+
+    #[test]
+    fn notebook_cells_count_for_their_notebook() {
+        let notebook = std::env::temp_dir().join("a.ipynb");
+        let cells = cells_path(&notebook);
+        assert_eq!(notebook_of(&cells), Some(notebook.clone()));
+        assert_eq!((notebook_of(&notebook), notebook_of(Path::new("a.py"))), (None, None));
+        let mut lsp = Lsp::default();
+        let bad = |severity| diagnostic(&json!({"range": range_json((0, 0), (0, 1)), "severity": severity, "message": "bad"}));
+        lsp.publish(cells.clone(), "s", vec![bad(1), bad(2)]);
+        assert_eq!(lsp.severities(), BTreeMap::from([(key(&notebook), 1)]));
+        lsp.retain(&cells, |d| d.severity == 2);
+        assert_eq!(lsp.counts(), (0, 1));
     }
 
     #[test]

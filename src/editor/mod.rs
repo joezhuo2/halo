@@ -1,4 +1,5 @@
 mod ai_inline;
+mod asm;
 pub mod bookmarks;
 pub mod mark_style;
 mod elastic;
@@ -38,6 +39,7 @@ mod merge;
 mod merge_view;
 mod multi_diff;
 mod notebook;
+mod notebook_lsp;
 mod notebook_view;
 mod process_view;
 mod remote_view;
@@ -145,6 +147,7 @@ struct Doc {
     nb: notebook_view::Slot,
     cells: (u64, Vec<usize>),
     share: Option<share::Mark>,
+    asm: Option<Box<asm::View>>,
 }
 
 impl Doc {
@@ -351,6 +354,7 @@ fn tab_rows(tabs: &[(f32, bool)], lefts: &[f32], hidden: Option<usize>, wrap: f3
 
 pub struct Editors {
     docs: HashMap<u64, Doc>,
+    asm: asm::Link,
     next_id: u64,
     untitled: usize,
     groups: Vec<Group>,
@@ -764,6 +768,7 @@ impl Editors {
     pub fn new() -> Self {
         Self {
             docs: HashMap::new(),
+            asm: Default::default(),
             next_id: 1,
             untitled: 0,
             groups: vec![Group::default()],
@@ -902,7 +907,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None , transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default() });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None , transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default(), asm: None });
         id
     }
 
@@ -917,6 +922,10 @@ impl Editors {
     }
 
     pub fn open(&mut self, path: &Path) {
+        if let Some(id) = self.cells_doc(path) {
+            self.intel.cell_jump = Some(id);
+            return self.show_doc(id, false);
+        }
         if self.active_path().as_deref() != Some(path) {
             self.remember();
         }
@@ -1280,7 +1289,11 @@ impl Editors {
                 }
                 self.lsp.save(doc.buf.path.as_deref().unwrap_or(Path::new("")));
                 self.intel.saved_files.extend(doc.buf.path.clone());
+                let saved = doc.buf.path.clone();
                 self.groups.iter_mut().flat_map(|group| &mut group.tabs).filter(|tab| tab.doc == id).for_each(|tab| tab.preview = false);
+                if let Some(path) = saved {
+                    self.assembly_saved(&path);
+                }
                 true
             }
             Err(error) => {
@@ -1421,6 +1434,13 @@ impl Editors {
             return true;
         }
         if let GoTo(line, column) = cmd
+            && let Some(id) = self.intel.cell_jump.take()
+            && self.active_tab().is_some_and(|(g, t)| self.groups[g].tabs[t].doc == id)
+            && self.goto_cell(id, (line.max(&1) - 1, column.max(&1) - 1))
+        {
+            return true;
+        }
+        if let GoTo(line, column) = cmd
             && self.pend_place(Place::Goto(line.max(&1) - 1, column.max(&1) - 1))
         {
             return true;
@@ -1443,6 +1463,7 @@ impl Editors {
             }
             CloseEditor if self.groups[g].tabs[t].pinned => {}
             CloseEditor => self.request_close(g, t),
+            ShowAssembly => self.open_assembly(),
             MarkdownPreview | MarkdownPreviewSide => self.open_preview(*cmd == MarkdownPreviewSide),
             _ if markdown_edit::COMMANDS.contains(cmd) => {
                 if let Some(doc) = self.docs.get_mut(&doc_id).filter(|d| d.content.is_text() && !d.buf.read_only && d.hl.language == "Markdown") {
@@ -2968,6 +2989,7 @@ impl Editors {
         let bookmarked = path.as_deref().map(|p| self.bookmarks.lines(p)).unwrap_or_default();
         let stopped = path.as_deref().and_then(|p| self.marks.stopped_line(p));
         let band = self.marks.band.as_ref().filter(|b| path.is_none() && buf.read_only && b.0 == buf.title).map(|b| b.1);
+        let (linking, linked, mut linked_over) = (self.asm.on, std::mem::take(&mut self.asm.now), None);
         let (mut bp_action, bp_w) = (None, glyph_w * 2.2 + 2.0);
         let (test_marks, mut test_click) = (path.as_deref().and_then(|p| self.tests.of(p)).cloned(), None);
         let test_at = |line: usize| test_marks.as_ref()?.tests.iter().find(|t| t.0 == line && !marks.as_ref().is_some_and(|m| m.0.iter().any(|b| b.line == line)));
@@ -3369,6 +3391,7 @@ impl Editors {
                             let p = hit(&painter, pos);
                             let (a, b) = buf_ref.word_at(p);
                             let (line, _, piece) = row_at(pos.y);
+                            linked_over = Some(line);
                             let row = layout(&painter, line, &tab.sels);
                             let inside = row.pieces.get(piece).is_some_and(|part| pos.x - text_x <= part.galley.size().x);
                             if inside && a < b && buf_ref.rope.get_char(a).is_some_and(is_word) {
@@ -3582,6 +3605,10 @@ impl Editors {
                         if marks.as_ref().is_some_and(|m| m.1.contains(&line)) || band == Some(line) {
                             let band = Rect::from_min_max(pos2(clip.left(), y), pos2(clip.right(), bottom));
                             painter.rect_filled(band, CornerRadius::ZERO, ui::with_alpha(theme.warning, 0.14));
+                        }
+                        if linked.binary_search(&line).is_ok() {
+                            let band = Rect::from_min_max(pos2(clip.left(), y), pos2(clip.right(), bottom));
+                            painter.rect_filled(band, CornerRadius::ZERO, ui::with_alpha(theme.accent, 0.16));
                         }
                         if let Some(d) = &shown {
                             diff_view::tint(&painter, theme, d, line, Rect::from_min_max(pos2(clip.left(), y), pos2(clip.right(), bottom)), &|column| at(column).x);
@@ -4173,6 +4200,9 @@ impl Editors {
         {
             let title = if impls { "Implementations" } else { "References" };
             self.intel.queued.push(Queued::Peek(doc_id, from_lsp(buf, (lens.symbol.line, lens.symbol.col)), title, found.clone()));
+        }
+        if linking {
+            self.asm.over(doc_id, linked_over, &ctx);
         }
         self.track_hover(over_spell.or(over_word).or(over_problem), over_spell, g, doc_id, buf, lang, now, &ctx);
         let debug_word = over_word.filter(|(a, _)| masked(buf, buf.line_of(*a), &tab.sels).is_none()).map(|(a, b)| buf.text_of(a, b));

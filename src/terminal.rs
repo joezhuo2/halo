@@ -2435,7 +2435,7 @@ fn problems_ui(
     let active = active.map(crate::lsp::key);
     let files: Vec<_> = all
         .into_iter()
-        .filter(|(path, _)| !filter.active_only || active.as_ref().is_some_and(|a| *a == crate::lsp::key(path)))
+        .filter(|(path, _)| !filter.active_only || active.as_ref().is_some_and(|a| *a == crate::lsp::key(crate::lsp::notebook_of(path).as_ref().unwrap_or(path))))
         .map(|(path, items)| (path, items.iter().filter(|d| filter.shows(path, d)).collect::<Vec<_>>()))
         .filter(|(_, items)| !items.is_empty())
         .collect();
@@ -2445,7 +2445,9 @@ fn problems_ui(
     ScrollArea::vertical().id_salt("problems").auto_shrink(false).show(ui, |ui| {
         ui.add_space(4.0);
         for (path, items) in files {
-            let shown = cwd.and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path);
+            let notebook = crate::lsp::notebook_of(path);
+            let path_shown = notebook.as_ref().unwrap_or(path);
+            let shown = cwd.and_then(|root| path_shown.strip_prefix(root).ok()).unwrap_or(path_shown);
             let name = shown.file_name().unwrap_or(shown.as_os_str()).to_string_lossy();
             let folder = shown.parent().map(|dir| dir.to_string_lossy()).unwrap_or_default();
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
@@ -2470,7 +2472,10 @@ fn problems_ui(
                 let galley = ui::elide(ui, message, FontId::proportional(ui::BODY), theme.text, max - r.left() - 50.0);
                 let end = r.left() + 50.0 + galley.size().x;
                 painter.galley(pos2(r.left() + 50.0, r.center().y - galley.size().y / 2.0), galley, theme.text);
-                let place = format!("{}  [Ln {}, Col {}]", problem.source, problem.start.0 + 1, problem.start.1 + 1);
+                let place = match &notebook {
+                    Some(_) => problem.source.clone(),
+                    None => format!("{}  [Ln {}, Col {}]", problem.source, problem.start.0 + 1, problem.start.1 + 1),
+                };
                 ui::fit(ui, pos2(end + 10.0, r.center().y), Align2::LEFT_CENTER, &place, FontId::proportional(ui::NOTE), theme.text_dim, max - end - 10.0);
                 if row.clicked() {
                     cmds.push(Command::OpenPath(path.clone()));

@@ -426,6 +426,10 @@ pub enum Command {
     InlineChat,
     ShowProblems,
     RestartLanguageServers,
+    InstallLanguageServer,
+    InstallServer(String, Option<PathBuf>),
+    DeclineServer(String),
+    ShowAssembly,
     SelectPythonInterpreter,
     SetPythonInterpreter(Option<PathBuf>),
     BrowsePythonInterpreter,
@@ -1016,7 +1020,7 @@ pub fn all() -> Vec<Command> {
         ToggleBookmark, LabelBookmark, NextBookmark, PrevBookmark, ListBookmarks, ClearBookmarks, JumpToVisible, ShowTodos, ReopenClosed,
         KeepEditor, FindInFolder(None), CountLines(None), ShowAllEditors, NextChange, PrevChange, ShowNextChange, ShowPrevChange, AccessibleDiffViewerNext, AccessibleDiffViewerPrev, GoToDefinition, PeekDefinition, GoToDeclaration, GoToTypeDefinition, GoToImplementation, FindReferences,
         GoToWorkspaceSymbol, ShowCallHierarchy, ShowTypeHierarchy, CursorWordPartLeft, CursorWordPartRight,
-        ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers, SelectPythonInterpreter,
+        ShowHover, ShowColorPicker, TriggerSuggest, TriggerParameterHints, RestartLanguageServers, InstallLanguageServer, ShowAssembly, SelectPythonInterpreter,
         TriggerInlineSuggestion, SuggestNextEdit,
         RunFile, StartDebugging, RunWithoutDebugging, StopDebugging, RestartDebugging, PauseDebugging, StepOver, StepInto, StepOut, RunToCursor, JumpToCursor,
         ToggleBreakpoint, EditBreakpoint, AddFunctionBreakpoint, BreakOnValueChange, RemoveAllBreakpoints, AddWatch, AddConfiguration,
@@ -1313,7 +1317,7 @@ impl Command {
             | GoToNextFunction | GoToPrevFunction | GoToNextClass | GoToPrevClass | GoToNextParameter | GoToPrevParameter | GoToNextComment | GoToPrevComment => "Go",
             NewSearchEditor | OpenSearchEditor | RerunSearchEditorSearch | ToggleSearchEditorContextLines | ToggleSearchEditorCaseSensitive
             | ToggleSearchEditorWholeWord | ToggleSearchEditorRegex => "Go",
-            ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers
+            ShowHover | ShowColorPicker | TriggerSuggest | TriggerParameterHints | RestartLanguageServers | InstallLanguageServer | InstallServer(..) | DeclineServer(_) | ShowAssembly
             | SelectPythonInterpreter | SetPythonInterpreter(_) | BrowsePythonInterpreter => "Language",
             TriggerInlineSuggestion | SuggestNextEdit => "Language",
             RunFile | RunTask(_) | RunTaskPicker | RunBuildTask | RunTestTask | RerunLastTask | RestRequest | RestRerun | RestCancel | TerminateTask | ShowRunningTasks
@@ -1753,6 +1757,9 @@ impl Command {
             InlineChat => "Inline Chat: Start",
             ShowProblems => "Problems",
             RestartLanguageServers => "Restart Language Servers",
+            InstallLanguageServer | InstallServer(..) => "Install Language Server...",
+            DeclineServer(_) => "Do Not Offer This Language Server",
+            ShowAssembly => "View: Open Assembly to the Side",
             SelectPythonInterpreter => "Python: Select Interpreter",
             SetPythonInterpreter(_) => "Python: Use Interpreter",
             BrowsePythonInterpreter => "Python: Enter Interpreter Path...",
