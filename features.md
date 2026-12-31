@@ -490,7 +490,9 @@ Each of these can be switched off under **Settings > Text Editor**.
   right-clicking a commit, takes a good commit, a bad commit and a test
   command, and tests commits between them until it finds the first bad one.
   Exit code 0 is good, 1 to 124 is bad and 125 skips the commit; other codes
-  stop the bisect. Leave the command empty to mark each commit Good, Bad or
+  and a command that cannot be found stop the bisect. On Windows a program
+  that is missing later in the command, after `&&` for example, counts as bad
+  when its errors go to a file or to `nul`. Leave the command empty to mark each commit Good, Bad or
   Skip by hand. The commit graph marks good, bad, skipped and current commits
   and the culprit. It runs in a temporary worktree without your untracked files
   (such as `node_modules`), so your changes and branch are never touched; Halo
