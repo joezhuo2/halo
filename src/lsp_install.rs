@@ -1,5 +1,6 @@
 use crate::app::Halo;
 use crate::command::Command;
+use crate::lsp::Lsp;
 use crate::settings::Settings;
 use crate::ui::{self, Severity};
 use eframe::egui;
@@ -49,7 +50,7 @@ const fn same(program: &'static str, languages: &'static str, line: &'static str
 const SERVERS: [Server; 12] = [
     same("rust-analyzer", "Rust", "rustup component add rust-analyzer", "https://rust-analyzer.github.io/book/installation.html"),
     same("pyright-langserver", "Python", "npm install -g pyright", "https://microsoft.github.io/pyright/#/installation"),
-    same("typescript-language-server", "TypeScript and JavaScript", "npm install -g typescript-language-server typescript", "https://github.com/typescript-language-server/typescript-language-server#installing"),
+    same("typescript-language-server", "TypeScript and JavaScript", "npm install -g typescript-language-server typescript@6", "https://github.com/typescript-language-server/typescript-language-server#installing"),
     same("gopls", "Go", "go install golang.org/x/tools/gopls@latest", "https://go.dev/gopls/#installation"),
     Server { program: "clangd", languages: "C, C++ and CUDA", windows: "winget install --exact --id LLVM.clangd", mac: "", linux: CLANGD_LINUX, page: "https://clangd.llvm.org/installation" },
     same("csharp-ls", "C#", "dotnet tool install --global csharp-ls", "https://github.com/razzmatazz/csharp-language-server#quick-start"),
@@ -125,11 +126,21 @@ fn offer(program: &str, folder: Option<&Path>, settings: &Settings) -> Option<Of
     Some((text, vec![(button.into(), install), ("Do Not Ask Again".into(), Command::DeclineServer(program.to_owned()))]))
 }
 
-pub fn offer_missing(lsp: &mut crate::lsp::Lsp, settings: &Settings) {
-    for (program, folder) in std::mem::take(&mut lsp.missing) {
-        if let Some((text, actions)) = offer(&program, folder.as_deref(), settings) {
-            ui::notify_with(Severity::Warning, text, actions);
-        }
+fn next(lsp: &mut Lsp, front: &Path) -> Option<(String, Option<PathBuf>)> {
+    let distro = |path: &Path| crate::wsl::parse(path).map(|w| w.0);
+    let program = lsp.program_for(front)?;
+    let at = lsp.missing.iter().position(|m| m.0 == program && m.1.as_deref().and_then(distro) == distro(front))?;
+    Some(lsp.missing.remove(at))
+}
+
+pub fn offer_missing(lsp: &mut Lsp, settings: &Settings, front: &Path) {
+    if lsp.offered.is_some_and(crate::notifications::toasting) {
+        return;
+    }
+    if let Some((program, folder)) = next(lsp, front)
+        && let Some((text, actions)) = offer(&program, folder.as_deref(), settings)
+    {
+        lsp.offered = Some(crate::notifications::push(Severity::Warning, text, actions));
     }
 }
 
@@ -162,7 +173,7 @@ impl Halo {
         };
         let (exe, args) = launch(line, folder);
         let args = if exe == "wsl.exe" { crate::docker::native(args) } else { args };
-        match self.bottom.run_task(&format!("Install {program}"), (exe.as_str(), args.as_slice()), &Default::default(), None, true, ctx) {
+        match self.bottom.run_task(&format!("Install {program}"), (exe.as_str(), args.as_slice()), &Default::default(), folder.filter(|f| crate::wsl::parse(f).is_none()), true, ctx) {
             Ok(id) => {
                 self.session.panel = true;
                 self.editors.lsp.installing.push((id, program.to_owned()));
@@ -216,6 +227,8 @@ mod tests {
         assert_eq!(plan(pyright, Os::Windows, |_| true), Plan::Run("npm install -g pyright"));
         assert!(matches!(plan(pyright, Os::Windows, |_| false), Plan::Page(_)), "without npm the command cannot work");
         assert!(server("my-own-server").is_none());
+        let Plan::Run(line) = plan(server("typescript-language-server").unwrap(), Os::Linux, |_| true) else { panic!("npm installs it") };
+        assert!(line.ends_with(" typescript@6"), "typescript 7 has no tsserver.js");
     }
 
     #[test]
@@ -226,6 +239,19 @@ mod tests {
         assert_eq!(program, "wsl.exe");
         assert_eq!(args[..6], ["-d", "Ubuntu", "--cd", "/home/joe", "-e", "sh"]);
         assert_eq!(args.last().unwrap(), "npm install -g pyright");
+    }
+
+    #[test]
+    fn only_the_server_of_the_file_in_front_is_offered() {
+        let mut lsp = Lsp::default();
+        lsp.configure(&Settings::default(), None);
+        let ubuntu = PathBuf::from(r"\\wsl.localhost\Ubuntu");
+        lsp.missing = vec![("gopls".into(), None), ("clangd".into(), Some(ubuntu.clone())), ("clangd".into(), None)];
+        assert_eq!(next(&mut lsp, Path::new("notes.txt")), None);
+        assert_eq!(next(&mut lsp, Path::new("a.cpp")), Some(("clangd".into(), None)));
+        assert_eq!(next(&mut lsp, Path::new("b.cpp")), None);
+        assert_eq!(next(&mut lsp, Path::new(r"\\wsl.localhost\Ubuntu\a.cpp")), Some(("clangd".into(), Some(ubuntu))));
+        assert_eq!(lsp.missing, [("gopls".to_owned(), None)], "the others wait until their file is in front");
     }
 
     #[test]

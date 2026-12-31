@@ -349,7 +349,7 @@ JSON, HTML and CSS servers; `clangd` also covers CUDA (`.cu`, `.cuh`), which
 is coloured as C++. **Settings > Languages** sets the command for each
 file extension.
 
-When you open a file whose server is missing, a notification offers to install
+When the server of the file in front is missing, a notification offers to install
 it: **Install** runs the usual command (`npm`, `rustup`, `go`, `dotnet`,
 `winget`, `brew` or the distro's package manager) in the terminal, inside the
 distro for a WSL folder, and the server starts when it ends. If there is no such
