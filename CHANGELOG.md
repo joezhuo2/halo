@@ -40,7 +40,7 @@ All notable changes to Halo are documented here. The format follows
 - Vim mode has text objects for words, quotes, brackets, tags and paragraphs,
   registers, marks, visual block mode (`Ctrl+V`) and `:s` with ranges and the
   flags `g`, `i`, `I`, `c`, `n` and `e`. `.` also repeats visual mode
-  changes, and one undo takes back a whole `c` change. (#123)
+  changes, and one undo takes back a whole insert or `c` change. (#123)
 - Files can be pinned to hotkeys: `Ctrl+Alt+P` pins the current file, `Alt+1`
   to `Alt+9` open the pinned files, and `Alt+0` shows the list to reorder or
   remove them. Each folder keeps its own list. (#134)
@@ -72,6 +72,10 @@ All notable changes to Halo are documented here. The format follows
 - Bookmarks set in a second Halo window are kept when it closes.
 - In Vim mode, `d3w` runs on into the next line when the first one has too few
   words (#123).
+- In Vim mode, a count before `i`, `a`, `I`, `A`, `o` or `O` repeats the
+  inserted text, `/` or `?` with nothing typed repeats the last search, and
+  `Escape` in normal mode no longer moves focus to the Explorer (#123).
+- Inline blame that does not fit ends in an ellipsis (#117).
 
 ## [0.2.31] - 2026-12-27
 

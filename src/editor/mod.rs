@@ -2838,7 +2838,6 @@ impl Editors {
             self.popup_keys(&mut events, doc_id, buf, tab);
             self.ai_keys(&mut events, doc_id, buf, tab);
             self.peek_escape(&mut events, doc_id);
-            let vim_idle = !settings.vim || diffed || self.vim.idle();
             if settings.vim && !diffed {
                 self.vim.place(doc_id, ui.input(|i| i.modifiers.ctrl && !i.modifiers.shift && !i.modifiers.alt));
                 let out = self.vim.keys(&mut events, buf, syntax, &mut tab.sels, &unit, settings.tab_size);
@@ -2860,7 +2859,7 @@ impl Editors {
                 tab.reveal = tab.sels.last().map(|s| s.head);
             }
             let (mut typed, mut pasted, mut entered) = (None, None, false);
-            self.escaped |= vim_idle && !self.find.open && self.intel.picker.is_none() && tab.snippet.is_none() && tab.sels.len() == 1 && tab.sels[0].is_empty()
+            self.escaped |= (!settings.vim || diffed) && !self.find.open && self.intel.picker.is_none() && tab.snippet.is_none() && tab.sels.len() == 1 && tab.sels[0].is_empty()
                 && events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if modifiers.is_none()));
             for event in &events {
                 if search_editor::enter_reruns(buf, &tab.sels, event) {
