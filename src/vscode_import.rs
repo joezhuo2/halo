@@ -822,6 +822,7 @@ fn choices(ui: &mut Ui, theme: &Theme, plan: &Plan, on: &mut [bool; 3], replace:
         (true, 0) => "There is nothing new to import.".to_owned(),
         (true, n) => format!("There is nothing new to import. Halo cannot use {n} of the entries."),
         (_, 0) => String::new(),
+        (_, 1) => "Halo cannot use 1 other entry. A report lists it after the import.".to_owned(),
         (_, n) => format!("Halo cannot use {n} other entries. A report lists them after the import."),
     };
     if !note.is_empty() {
