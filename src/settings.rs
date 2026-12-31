@@ -674,6 +674,15 @@ fn merge_changed<V: Clone + PartialEq>(mine: &mut BTreeMap<PathBuf, V>, known: &
     known.clone_from(mine);
 }
 
+fn sync_changed<V: Clone + PartialEq>(mine: &mut BTreeMap<PathBuf, V>, known: &mut BTreeMap<PathBuf, V>, disk: BTreeMap<PathBuf, V>, open: &Path) {
+    let here = (mine.remove(open), known.remove(open));
+    merge_changed(mine, known, &mut disk.clone(), open);
+    *known = disk;
+    known.remove(open);
+    mine.extend(here.0.map(|value| (open.to_path_buf(), value)));
+    known.extend(here.1.map(|value| (open.to_path_buf(), value)));
+}
+
 fn merge_states(mine: &mut BTreeMap<PathBuf, FolderState>, theirs: BTreeMap<PathBuf, FolderState>) {
     for (key, state) in theirs {
         if mine.get(&key).is_none_or(|m| m.used < state.used) {
@@ -799,8 +808,13 @@ impl Session {
     }
 
     pub fn sync_states(&mut self) {
-        if Self::shares_recent() {
-            merge_states(&mut self.folder_states, Self::load().folder_states);
+        if Self::shares_recent()
+            && let Some(disk) = Self::on_disk()
+        {
+            merge_states(&mut self.folder_states, disk.folder_states);
+            let open = self.folder.clone().unwrap_or_default();
+            sync_changed(&mut self.bookmarks, &mut self.known_bookmarks, disk.bookmarks, &open);
+            sync_changed(&mut self.hotkey_files, &mut self.known_hotkey_files, disk.hotkey_files, &open);
         }
     }
 
@@ -894,6 +908,19 @@ mod tests {
         assert_eq!((&one, &one_known), (&disk, &disk));
         merge_changed(&mut two, &mut two_known, &mut disk, Path::new("b"));
         assert_eq!(two, map(&[("a", 3), ("b", 2), ("new", 2)]));
+    }
+
+    #[test]
+    fn opening_a_folder_takes_the_pins_another_window_saved() {
+        let map = |list: &[(&str, u8)]| list.iter().map(|(f, v)| (PathBuf::from(f), *v)).collect::<BTreeMap<_, _>>();
+        let mut known = map(&[("x", 1), ("z", 1)]);
+        let mut mine = map(&[("x", 1), ("z", 5)]);
+        let mut disk = map(&[("x", 2), ("y", 2), ("z", 1)]);
+        sync_changed(&mut mine, &mut known, disk.clone(), Path::new("x"));
+        assert_eq!(mine, map(&[("x", 1), ("y", 2), ("z", 5)]));
+        mine.insert("y".into(), 3);
+        merge_changed(&mut mine, &mut known, &mut disk, Path::new("y"));
+        assert_eq!(disk, map(&[("x", 2), ("y", 3), ("z", 5)]));
     }
 
     #[test]

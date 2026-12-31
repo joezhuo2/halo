@@ -110,6 +110,14 @@ struct Confirm {
     shown: (usize, usize),
 }
 
+struct Repeat {
+    doc: u64,
+    times: usize,
+    at: usize,
+    lines: bool,
+    rope: ropey::Rope,
+}
+
 #[derive(Default)]
 pub struct Vim {
     pub mode: Mode,
@@ -141,6 +149,7 @@ pub struct Vim {
     last: Option<Again>,
     change: Option<(String, Option<Extent>)>,
     undo: Option<(u64, (usize, usize))>,
+    repeat: Option<Repeat>,
     inserted: String,
 }
 
@@ -413,6 +422,26 @@ fn edges(old: &ropey::Rope, new: &ropey::Rope) -> (usize, usize) {
     (head, tail)
 }
 
+impl Repeat {
+    fn finish(&self, cx: &mut Ctx) {
+        let Some(grown) = cx.buf.len().checked_sub(self.rope.len_chars()) else { return };
+        let (at, end, now) = (self.at, self.at + grown, &cx.buf.rope);
+        let inside = matches!(cx.sels[..], [s] if s.is_empty() && (at..=end).contains(&s.head));
+        if !inside || now.slice(..at) != self.rope.slice(..at) || now.slice(end..) != self.rope.slice(at..) {
+            return;
+        }
+        let mut text = cx.buf.text_of(at, end);
+        if self.lines {
+            text = format!("\n{}{text}", cx.buf.text_of(cx.buf.line_start(cx.buf.line_of(at)), at));
+        }
+        let reg = Reg { text, shape: Shape::Chars };
+        if !reg.text.is_empty() && put_fits(&reg, self.times - 1, 1) {
+            cx.set(end);
+            cx.buf.apply(cx.sels, vec![(end, end, reg.text.repeat(self.times - 1))], Kind::Type, After::Carets);
+        }
+    }
+}
+
 impl Vim {
     pub fn reset(&mut self) {
         let old = std::mem::take(self);
@@ -425,10 +454,6 @@ impl Vim {
 
     pub fn forget(&mut self, doc: u64) {
         self.marks.remove(&doc);
-    }
-
-    pub fn idle(&self) -> bool {
-        self.mode == Mode::Normal && self.keys.is_empty() && !self.asking()
     }
 
     pub fn asking(&self) -> bool {
@@ -756,8 +781,17 @@ impl Vim {
         let (kind, body) = line.split_at(1);
         self.follow(cx.buf);
         if kind != ":" {
-            self.pattern = Some(substitute::literal(body));
-            self.search = Some(Search { text: body.to_owned(), back: kind == "?", whole: false });
+            match &mut self.search {
+                Some(search) if body.is_empty() => search.back = kind == "?",
+                None if body.is_empty() => {
+                    crate::ui::notify("There is no earlier search to repeat.");
+                    return;
+                }
+                _ => {
+                    self.pattern = Some(substitute::literal(body));
+                    self.search = Some(Search { text: body.to_owned(), back: kind == "?", whole: false });
+                }
+            }
             self.feed('n', cx, out);
             return;
         }
@@ -915,6 +949,9 @@ impl Vim {
         self.mode = Mode::Normal;
         if let Some((keys, extent)) = self.change.take() {
             self.last = Some(Again { keys, text: std::mem::take(&mut self.inserted), extent });
+        }
+        if let Some(repeat) = self.repeat.take().filter(|r| r.doc == self.doc) {
+            repeat.finish(cx);
         }
         if let Some((_, mark)) = self.undo.take().filter(|u| u.0 == self.doc) {
             cx.buf.squash(mark);
@@ -1097,8 +1134,10 @@ impl Vim {
         }
     }
 
-    fn insert(&mut self, keys: &str, at: usize, cx: &mut Ctx) -> Step<bool> {
+    fn insert(&mut self, keys: &str, at: usize, times: usize, mark: (usize, usize), cx: &mut Ctx) -> Step<bool> {
         cx.set(at);
+        self.undo = Some((self.doc, mark));
+        self.repeat = (times > 1).then(|| Repeat { doc: self.doc, times, at, lines: keys.ends_with(['o', 'O']), rope: cx.buf.rope.clone() });
         self.mode = Mode::Insert;
         self.change = Some((keys.to_owned(), None));
         self.inserted.clear();
@@ -1485,16 +1524,17 @@ impl Vim {
             };
         }
         let record = |me: &mut Self| me.last = Some(Again { keys: keys.to_owned(), text: String::new(), extent: None });
+        let mark = cx.buf.undo_mark();
         match c {
-            'i' => return self.insert(keys, head, cx),
-            'a' => return self.insert(keys, (head + 1).min(cx.buf.line_end(line)), cx),
-            'I' => return self.insert(keys, cx.first_nonblank(line), cx),
-            'A' => return self.insert(keys, cx.buf.line_end(line), cx),
+            'i' => return self.insert(keys, head, k, mark, cx),
+            'a' => return self.insert(keys, (head + 1).min(cx.buf.line_end(line)), k, mark, cx),
+            'I' => return self.insert(keys, cx.first_nonblank(line), k, mark, cx),
+            'A' => return self.insert(keys, cx.buf.line_end(line), k, mark, cx),
             'o' | 'O' => {
                 cx.set(head);
                 cx.buf.insert_line(cx.sels, c == 'O');
                 let at = cx.sels[0].head;
-                return self.insert(keys, at, cx);
+                return self.insert(keys, at, k, mark, cx);
             }
             'v' | 'V' | BLOCK => {
                 let mode = match c {
@@ -1737,6 +1777,37 @@ mod tests {
     }
 
     #[test]
+    fn one_undo_takes_back_a_whole_insert() {
+        assert_eq!(run("one", 0, "o|foo|<esc>|u").0, "one");
+        assert_eq!(run("one", 0, "O|foo|<esc>|u").0, "one");
+        assert_eq!(run("one", 0, "o|foo|<esc>|.u").0, "one\nfoo");
+        assert_eq!(run("one", 0, "i|a|\n|b|<esc>|u").0, "one");
+    }
+
+    #[test]
+    fn a_count_repeats_the_inserted_text() {
+        let (text, at, _) = run("ab", 0, "2i|x|<esc>");
+        assert_eq!((text.as_str(), at), ("xxab", 1));
+        assert_eq!(run("ab", 0, "3a|x|y|<esc>").0, "axyxyxyb");
+        assert_eq!(run("ab", 0, "2A|!|<esc>").0, "ab!!");
+        assert_eq!(run("  ab", 3, "2I|-|<esc>").0, "  --ab");
+        assert_eq!(run("  a\nb", 2, "2o|x|<esc>").0, "  a\n  x\n  x\nb");
+        assert_eq!(run("  a", 2, "2O|x|<esc>").0, "  x\n  x\n  a");
+        assert_eq!(run("ab", 0, "2i|x|<esc>|u").0, "ab");
+        assert_eq!(run("ab", 0, "2o|x|<esc>|u").0, "ab");
+        assert_eq!(run("ab", 0, "2i|x|<esc>|.").0, "xxxxab");
+        assert_eq!(run("ab", 0, "2i|<esc>").0, "ab");
+    }
+
+    #[test]
+    fn an_empty_search_repeats_the_last_one() {
+        assert_eq!(run("a foo foo", 0, "/|foo|<cr>|/|<cr>").1, 6);
+        assert_eq!(run("foo a foo", 4, "/|foo|<cr>|?|<cr>").1, 0);
+        assert_eq!(run("xz", 0, "/|x|<cr>|/|<cr>|:|%s//y/g|<cr>").0, "yz");
+        assert_eq!(run("xz", 0, "/|<cr>|:|%s//x/g|<cr>").0, "xz");
+    }
+
+    #[test]
     fn syntax_text_objects_and_motions() {
         let text = "struct S;\nimpl S {\n    fn f(a: u8, b: u8) {\n        g(a);\n    }\n}\nfn h() {}\n";
         let at = |s: &str| text.find(s).unwrap();
@@ -1974,6 +2045,7 @@ mod tests {
         assert_eq!(run(text, 0, ":|%s/\\n/,/|<cr>").0, "aa ab,aa,ba a\n");
         assert_eq!(run(text, 0, ":|%s/^/- /|<cr>").1, 13);
         assert_eq!(run("a b", 0, ":|s/ /\\r/|<cr>").0, "a\nb");
+        assert_eq!(run("axb\n\nc", 0, ":|%s/x*/-/g|<cr>").0, "-a-b\n-\n-c");
         assert_eq!(run("a/b", 0, ":|s/\\//./|<cr>").0, "a.b");
         assert_eq!(run("", 0, ":|%s/^/x/|<cr>").0, "x");
         assert_eq!(run("a\nb\nc", 0, ":|999|<cr>").1, 4);

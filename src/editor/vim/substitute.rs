@@ -84,14 +84,18 @@ impl Sub {
         let mut out = vec![];
         let (mut from, mut taken, mut line) = (0, None, None);
         let (mut byte, mut chars) = (0, base);
+        let (mut seen, mut start) = (0, 0);
         while from <= limit {
             let found = re.captures_from_pos(&hay, from).map_err(|e| format!("The pattern {} is too slow to match: {e}", self.pattern))?;
             let Some(caps) = found else { break };
             let Some(m) = caps.get(0).filter(|m| m.start() <= limit) else { break };
             let (a, b) = (m.start(), m.end());
-            let start = hay[..a].rfind('\n').map_or(0, |i| i + 1);
+            if let Some(i) = hay[seen..a].rfind('\n') {
+                start = seen + i + 1;
+            }
+            seen = a;
             let eol = |at: usize| hay[at..].find('\n').map_or(hay.len(), |i| at + i);
-            let skip = a == b && (taken == Some(a) || (a == eol(a) && line == Some(start)));
+            let skip = a == b && (taken == Some(a) || (line == Some(start) && matches!(hay.as_bytes().get(a), None | Some(b'\n'))));
             if !skip {
                 chars += hay[byte..a].chars().count();
                 let to = chars + hay[a..b].chars().count();

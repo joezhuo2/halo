@@ -451,7 +451,7 @@ Each of these can be switched off under **Settings > Text Editor**.
   lines, spaces, size and a table per file type.
 - `Escape` in the editor, when it has nothing else to close, moves focus to
   the current file in the Explorer, so `Delete`, `Backspace`, `F2` and the
-  arrow keys act on the file.
+  arrow keys act on the file. In Vim mode it stays in the editor.
 - The Open Editors, folder, Outline and Timeline sections are resized by
   dragging the line between them; double-click the line to reset.
 - Select several files (`Ctrl+Click`, `Shift+Click`), cut, copy and paste

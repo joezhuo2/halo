@@ -2838,7 +2838,6 @@ impl Editors {
             self.popup_keys(&mut events, doc_id, buf, tab);
             self.ai_keys(&mut events, doc_id, buf, tab);
             self.peek_escape(&mut events, doc_id);
-            let vim_idle = !settings.vim || diffed || self.vim.idle();
             if settings.vim && !diffed {
                 self.vim.place(doc_id, ui.input(|i| i.modifiers.ctrl && !i.modifiers.shift && !i.modifiers.alt));
                 let out = self.vim.keys(&mut events, buf, syntax, &mut tab.sels, &unit, settings.tab_size);
@@ -2860,7 +2859,7 @@ impl Editors {
                 tab.reveal = tab.sels.last().map(|s| s.head);
             }
             let (mut typed, mut pasted, mut entered) = (None, None, false);
-            self.escaped |= vim_idle && !self.find.open && self.intel.picker.is_none() && tab.snippet.is_none() && tab.sels.len() == 1 && tab.sels[0].is_empty()
+            self.escaped |= (!settings.vim || diffed) && !self.find.open && self.intel.picker.is_none() && tab.snippet.is_none() && tab.sels.len() == 1 && tab.sels[0].is_empty()
                 && events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if modifiers.is_none()));
             for event in &events {
                 if search_editor::enter_reruns(buf, &tab.sels, event) {
@@ -3814,10 +3813,18 @@ impl Editors {
                         if is_active && settings.inline_blame && !buf_ref.large && buf_ref.line_of(tab.sels[0].head) == line
                             && let Some(label) = doc.blame.inline(line)
                         {
-                            let drawn = painter.text(after, Align2::LEFT_CENTER, label, FontId::proportional(settings.font_size), ui::with_alpha(theme.text_dim, 0.75));
-                            after.x = drawn.right() + char_w * 3.0;
-                            if matches!(doc.blame.line(line), Some(Some(_))) {
-                                ui.interact(drawn, id.with("blame_card"), Sense::hover()).on_hover_ui(|ui| doc.blame.card(ui, theme, line, pending));
+                            let room = clip.right() - after.x - char_w;
+                            if room > char_w * 6.0 {
+                                let color = ui::with_alpha(theme.text_dim, 0.75);
+                                let galley = ui::elide(ui, &label, FontId::proportional(settings.font_size), color, room);
+                                let drawn = Align2::LEFT_CENTER.anchor_size(after, galley.size());
+                                after.x = drawn.right() + char_w * 3.0;
+                                if matches!(doc.blame.line(line), Some(Some(_))) {
+                                    ui.interact(drawn, id.with("blame_card"), Sense::hover()).on_hover_ui(|ui| doc.blame.card(ui, theme, line, pending));
+                                } else {
+                                    ui::elided_tip(ui, drawn, &galley, &label);
+                                }
+                                painter.galley(drawn.min, galley, color);
                             }
                         }
                         if let Some((_, message)) = test_marks.as_ref().and_then(|m| m.failures.iter().find(|f| f.0 == line)) {
