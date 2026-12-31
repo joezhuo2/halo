@@ -616,7 +616,12 @@ fn write_keys(base: &Path, items: &[&Item]) -> Result<(), String> {
     let mut mine = my_keys(base)?;
     let new: Vec<&Entry> = items.iter().filter_map(|item| if let What::Key(entry) = &item.what { Some(entry) } else { None }).collect();
     mine.retain(|old| old.command.starts_with('-') || !new.iter().any(|entry| !entry.command.starts_with('-') && keys_of(&old.key).as_ref() == Some(&entry.key)));
-    let all: Vec<Entry> = new.into_iter().cloned().chain(mine).collect();
+    let undoes_new = |old: &Entry| {
+        let same = |entry: &&Entry| old.key.trim().is_empty() || keys_of(&old.key).as_ref() == Some(&entry.key);
+        old.command.strip_prefix('-').is_some_and(|id| new.iter().filter(|entry| entry.command == id).any(same))
+    };
+    let (mut all, rest): (Vec<Entry>, Vec<Entry>) = new.iter().copied().cloned().chain(mine).partition(undoes_new);
+    all.extend(rest);
     command::store_entries(&base.join("keybindings.json"), &all).map_err(|error| format!("keybindings.json could not be written: {error}"))
 }
 
@@ -973,6 +978,21 @@ mod tests {
         assert_eq!(folder.read("keybindings.json").as_array().unwrap().len(), 1);
         apply(source.name, &plan, &folder.halo(), [true; 3], true);
         assert_eq!(folder.read("keybindings.json").as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_key_whose_when_was_changed_keeps_its_new_entry() {
+        let folder = Folder::new("same-key");
+        let entries = r#"[{"key": "f2", "command": "editor.action.rename", "when": "editorTextFocus"}, {"key": "f2", "command": "-editor.action.rename", "when": "editorHasRenameProvider && editorTextFocus"}]"#;
+        folder.put("Code/User/keybindings.json", entries);
+        for mine in ["[]", r#"[{"key": "f2", "command": "-renameSymbol"}]"#, r#"[{"key": "", "command": "-renameSymbol"}]"#] {
+            folder.put("halo/keybindings.json", mine);
+            let (source, plan) = folder.plan();
+            apply(source.name, &plan, &folder.halo(), [true; 3], false);
+            let now = folder.read("keybindings.json");
+            let commands: Vec<&str> = now.as_array().unwrap().iter().map(|entry| entry["command"].as_str().unwrap()).collect();
+            assert_eq!(commands.iter().rposition(|id| *id == "-renameSymbol").map(|at| at + 1), commands.iter().position(|id| *id == "renameSymbol"), "{commands:?}");
+        }
     }
 
     #[test]
