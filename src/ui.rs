@@ -723,7 +723,8 @@ pub fn checkbox(ui: &mut Ui, theme: &Theme, value: &mut bool, text: impl Into<eg
     }
     let painter = ui.painter();
     let s = 16.0 * (1.0 - 0.15 * press);
-    let center = egui::pos2(rect.left() + 8.0, rect.center().y);
+    let first = galley.rows.first().map_or(0.0, |r| r.height());
+    let center = egui::pos2(rect.left() + 8.0, rect.top() + first.max(16.0) / 2.0);
     let bx = Rect::from_center_size(center, Vec2::splat(s));
     let scale = if *value { back_out(fill) } else { fill * fill };
     if scale > 0.0 {

@@ -641,7 +641,10 @@ fn row(ui: &mut Ui, theme: &Theme, meta: &Meta, view: &View, query: &[String], v
     match meta.kind {
         Kind::Toggle => {
             let mut on = value.as_bool().unwrap_or(false);
-            if ui::checkbox(ui, theme, &mut on, highlight(meta.about, query, theme.text_dim, theme.accent, 13.0)).changed() {
+            let mut about = highlight(meta.about, query, theme.text_dim, theme.accent, 13.0);
+            about.wrap.max_width = ui.available_width() - 24.0;
+            let about = ui.painter().layout_job(about);
+            if ui::checkbox(ui, theme, &mut on, about).changed() {
                 *value = json!(on);
             }
         }
