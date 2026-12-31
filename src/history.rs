@@ -215,7 +215,8 @@ pub fn name(path: &Path) -> String {
 
 pub fn diff_args(left: &Path, right: &Path) -> Vec<String> {
     let args = ["diff", "--no-index", "--no-color", "--no-ext-diff", "--ignore-cr-at-eol", "--"].map(str::to_owned);
-    [args.to_vec(), vec![left.to_string_lossy().into_owned(), right.to_string_lossy().into_owned()]].concat()
+    let plain = |path: &Path| if cfg!(windows) { path.to_string_lossy().replace('\\', "/") } else { path.to_string_lossy().into_owned() };
+    [args.to_vec(), vec![plain(left), plain(right)]].concat()
 }
 
 enum Side {
@@ -527,6 +528,7 @@ mod tests {
         fs::write(&left, "one\n").unwrap();
         fs::write(&right, "two\n").unwrap();
         let text = diff_text(&root, &diff_args(&left, &right)).unwrap();
+        assert!(!text.lines().any(|line| line.starts_with("+++ \"")), "{text}");
         assert!(text.contains("-one") && text.contains("+two"), "{text}");
         fs::remove_dir_all(&root).unwrap();
     }

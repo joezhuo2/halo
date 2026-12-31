@@ -76,6 +76,8 @@ All notable changes to Halo are documented here. The format follows
   inserted text, `/` or `?` with nothing typed repeats the last search, and
   `Escape` in normal mode no longer moves focus to the Explorer (#123).
 - Inline blame that does not fit ends in an ellipsis (#117).
+- Comparing two files on Windows shows their plain paths, without quotes and
+  doubled backslashes.
 
 ## [0.2.31] - 2026-12-27
 
