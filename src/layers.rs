@@ -277,11 +277,14 @@ pub fn split(raw: &Map<String, Value>) -> (Map<String, Value>, BTreeMap<String, 
 }
 
 fn defaults() -> Map<String, Value> {
-    serde_json::to_string(&Settings::default()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    match serde_json::to_value(Settings::default()) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
 }
 
 pub fn is_default(key: &str, value: &Value) -> bool {
-    let read = |value: &Value| serde_json::from_str::<Value>(&value.to_string()).ok();
+    let read = |value: &Value| value.as_f64().map_or_else(|| value.clone(), |number| Value::from(number as f32));
     defaults().remove(key).is_some_and(|default| read(&to_halo(key, default)) == read(value))
 }
 
