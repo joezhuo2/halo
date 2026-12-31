@@ -2213,6 +2213,16 @@ mod tests {
         run(&mut app, key(Key::ArrowRight));
         run(&mut app, vec![]);
         assert_eq!(app.editors.history_step(), Some((doc, dragged + 1, 6)));
+        let (x, y) = (body.right() - 49.0, body.top() - 20.0);
+        let click = |pressed| Event::PointerButton { pos: pos2(x, y), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !app.editors.has_title(") ↔ a.txt") {
+            assert!(std::time::Instant::now() < limit);
+            run(&mut app, vec![Event::PointerMoved(pos2(x, y))]);
+            run(&mut app, vec![click(true)]);
+            run(&mut app, vec![click(false)]);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

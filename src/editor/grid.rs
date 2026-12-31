@@ -274,11 +274,9 @@ impl Editors {
     pub(super) fn run_pending(&mut self, pending: Vec<Command>, settings: &Settings, ctx: &egui::Context, cmds: &mut Vec<Command>) {
         let mut outer = false;
         for cmd in pending {
-            outer |= matches!(cmd, Command::ToggleAi | Command::OpenPath(_));
+            outer = outer || matches!(cmd, Command::ToggleAi | Command::OpenPath(_) | Command::OpenDiff(..)) || !self.exec(&cmd, settings, ctx);
             if outer {
                 cmds.push(cmd);
-            } else {
-                self.exec(&cmd, settings, ctx);
             }
         }
     }
@@ -544,6 +542,19 @@ mod tests {
         let (theme, git, settings) = (Theme::dark(), Git::new(), Settings::default());
         let mut out = ctx.run_ui(input(vec![]), |ui| editors.window_ui(ui, id, &theme, &settings, &git, &mut vec![]));
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn commands_the_editor_cannot_run_reach_the_app_in_order() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::new();
+        editors.exec(&NewFile, &Settings::default(), &ctx);
+        let diff = OpenDiff("a.rs".into(), vec!["diff".into()]);
+        for (pending, left) in [(vec![SelectAll, diff.clone(), GoTo(1, 1)], vec![diff, GoTo(1, 1)]), (vec![SelectAll, OpenSettings], vec![OpenSettings]), (vec![SelectAll], vec![])] {
+            let mut cmds = vec![];
+            editors.run_pending(pending, &Settings::default(), &ctx, &mut cmds);
+            assert_eq!(cmds, left);
+        }
     }
 
     fn run(editors: &mut Editors, ctx: &egui::Context, cmds: &[Command]) {
