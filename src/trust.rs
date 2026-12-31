@@ -45,6 +45,14 @@ pub fn trusted(folder: &Path) -> bool {
     cfg!(test) || with(|list| covers(list, folder))
 }
 
+pub fn trusted_inside(folder: &Path) -> bool {
+    with(|list| holds(list, folder))
+}
+
+fn holds(trusted: &[PathBuf], folder: &Path) -> bool {
+    trusted.iter().any(|t| covers(&[folder.to_path_buf()], t))
+}
+
 fn blocks(roots: &[PathBuf], trusted: impl Fn(&Path) -> bool, dir: &Path) -> bool {
     let near = |root: &PathBuf| covers(std::slice::from_ref(root), dir) || covers(&[dir.to_path_buf()], root);
     !trusted(dir) && roots.iter().any(|root| near(root) && !trusted(root))
@@ -135,6 +143,7 @@ mod tests {
         assert!(covers(&list, Path::new("/home/a/code/x/")));
         assert!(!covers(&list, Path::new("/home/a/codex")));
         assert!(!covers(&list, Path::new("/home/a")));
+        assert!(holds(&list, Path::new("/home/a")) && !holds(&list, Path::new("/home/a/code/x")));
         assert_eq!(covers(&[PathBuf::from("C:\\Work")], Path::new("c:/work/app")), cfg!(windows));
     }
 

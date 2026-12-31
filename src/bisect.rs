@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -255,6 +256,27 @@ fn shell(command: &str, tree: &Path, tag: &str) -> std::process::Command {
     child
 }
 
+#[cfg(windows)]
+fn unknown(command: &str, tree: &Path, line: &[u8]) -> bool {
+    const NAME: &str = "halo-bisect-missing";
+    static SAID: std::sync::OnceLock<[Vec<u8>; 2]> = std::sync::OnceLock::new();
+    let [program, folder] = SAID.get_or_init(|| [NAME.to_owned(), format!("{NAME}\\x")].map(|probe| {
+        let said = crate::terminal::hidden_command("cmd.exe").args(["/d", "/c", &probe]).output().map(|o| o.stderr).unwrap_or_default();
+        said.split(|b| *b == b'\n').next().unwrap_or_default().trim_ascii().to_vec()
+    }));
+    let line = line.trim_ascii();
+    let named = program.windows(NAME.len()).position(|w| w == NAME.as_bytes())
+        .and_then(|at| line.strip_prefix(&program[..at])?.strip_suffix(&program[at + NAME.len()..]));
+    let lost = |word: &str| Path::new(word).parent().is_some_and(|dir| !tree.join(dir).is_dir());
+    named.is_some_and(|name| !name.is_ascii() || command.contains(&*String::from_utf8_lossy(name)))
+        || (!folder.is_empty() && line == folder && command.split([' ', '"', '>', '&', '|', '(']).any(lost))
+}
+
+#[cfg(not(windows))]
+fn unknown(_: &str, _: &Path, _: &[u8]) -> bool {
+    false
+}
+
 fn test(command: &str, top: &Path, tree: &Path, control: &Control) -> Result<Option<i32>, String> {
     if trust::locked(top) {
         return Err("The folder is no longer trusted.".into());
@@ -271,10 +293,15 @@ fn test(command: &str, top: &Path, tree: &Path, control: &Control) -> Result<Opt
         child
     };
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [child.stdout.take().map(|p| Box::new(p) as _), child.stderr.take().map(|p| Box::new(p) as _)];
-    for pipe in pipes.into_iter().flatten() {
-        let done = done.clone();
+    let missing = Arc::<AtomicBool>::default();
+    for (errors, pipe) in [false, true].into_iter().zip(pipes).filter_map(|(errors, pipe)| Some((errors, pipe?))) {
+        let (done, missing) = (done.clone(), missing.clone());
+        let (command, tree, local) = (command.to_owned(), tree.to_path_buf(), wsl::parse(tree).is_none());
         std::thread::spawn(move || {
             for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
+                if errors && local && unknown(&command, &tree, &line) {
+                    missing.store(true, Ordering::Relaxed);
+                }
                 output::log(CHANNEL, String::from_utf8_lossy(&line).trim_end_matches('\r'));
             }
             let _ = done.send(());
@@ -288,7 +315,8 @@ fn test(command: &str, top: &Path, tree: &Path, control: &Control) -> Result<Opt
     for _ in 0..2 {
         let _ = ended.recv_timeout(Duration::from_secs(1));
     }
-    Ok(status?.code())
+    let code = status?.code();
+    Ok(if code == Some(1) && missing.load(Ordering::Relaxed) { Some(127) } else { code })
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -370,6 +398,9 @@ fn discard(top: &Path, tree: &Path, trusted: bool) -> Result<(), String> {
     if !gone() {
         return Err(format!("The temporary worktree {} is still in use. Close the programs that use it; Halo removes it at the next start.", tree.display()));
     }
+    if !trusted && !matches!(top.try_exists(), Ok(false)) {
+        return Err(format!("Git may still list the temporary worktree {}. Trust {} and Halo removes the entry at the next start.", tree.display(), top.display()));
+    }
     if repo && !removed {
         let _ = forget();
         if exec(top, &["worktree", "list", "--porcelain"])?.contains(&*name) {
@@ -396,7 +427,7 @@ fn sweep_in(records: &Path) {
         let read = file.rewind().and_then(|()| file.read_to_string(&mut text)).is_ok();
         let record = serde_json::from_str::<Record>(&text).ok().filter(|_| read);
         let done = match &record {
-            Some(record) => discard(&record.top, &record.tree, trust::trusted(&record.top)),
+            Some(record) => discard(&record.top, &record.tree, trust::trusted(&record.top) || trust::trusted_inside(&record.top)),
             None => Ok(()),
         };
         match done {
@@ -761,6 +792,33 @@ mod tests {
     }
 
     #[test]
+    fn a_command_missing_in_some_commits_stops_the_bisect() {
+        let mut repo = Repo::new("missing", &["ok"]);
+        let script = repo.dir.join("check.cmd");
+        for n in 1..8 {
+            if n == 3 || n == 4 {
+                let _ = std::fs::remove_file(&script);
+            } else {
+                std::fs::write(&script, if cfg!(windows) { "@findstr bad value.txt >nul && exit /b 1\r\n@exit /b 0\r\n" } else { "! grep -q bad value.txt\n" }).unwrap();
+            }
+            std::fs::write(repo.dir.join("value.txt"), if n < 6 { "ok" } else { "bad" }).unwrap();
+            std::fs::write(repo.dir.join("n.txt"), n.to_string()).unwrap();
+            exec(&repo.dir, &["add", "--chmod=+x", "."]).unwrap();
+            exec(&repo.dir, &["commit", "-qm", &format!("commit {n}")]).unwrap();
+            repo.commits.push(exec(&repo.dir, &["rev-parse", "HEAD"]).unwrap().trim().to_owned());
+        }
+        let command = if cfg!(windows) { ".\\check.cmd" } else { "./check.cmd" };
+        let stopped = |state: &State| matches!(&state.stage, Stage::Failed(e) if e.contains("could not be started"));
+        let state = repo.auto(1, 7, command);
+        assert!(stopped(&state), "{:?}", state.stage);
+        let state = repo.auto(5, 7, command);
+        assert_eq!((state.stage.clone(), state.current.as_ref().unwrap().subject.as_str()), (Stage::Found, "commit 6"));
+        let state = repo.auto(5, 7, if cfg!(windows) { "tools\\check.cmd" } else { "tools/check.cmd" });
+        assert!(stopped(&state), "{:?}", state.stage);
+        repo.clean(&state);
+    }
+
+    #[test]
     fn marks_by_hand_find_the_commit_too() {
         let repo = Repo::new("hand", &["ok", "ok", "ok", "bad", "bad", "bad"]);
         let (votes, voted) = channel();
@@ -816,6 +874,9 @@ mod tests {
         sweep_in(&repo.records);
         assert!(tree.path.exists());
         drop(tree);
+        assert!(discard(&repo.dir, &state.tree, false).is_err());
+        assert!(!state.tree.exists());
+        assert_eq!(exec(&repo.dir, &["worktree", "list", "--porcelain"]).unwrap().matches("worktree ").count(), 2);
         std::fs::write(repo.records.join("broken.json"), "{").unwrap();
         sweep_in(&repo.records);
         repo.clean(&state);
