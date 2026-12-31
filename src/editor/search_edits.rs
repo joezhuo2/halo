@@ -1035,18 +1035,21 @@ mod tests {
     #[test]
     fn a_typed_line_does_not_show_the_secrets_below_it() {
         let mut bench = Bench::new("masked", &[(".env", b"A_foo=hunter2hunter2\nB_foo=hunter3hunter3\n"), ("b.txt", b"foo\n")]);
-        let masked = |bench: &Bench, text: &str| {
-            let buf = &bench.editors.docs[&bench.id].buf;
+        let hidden = |buf: &Document, text: &str| {
             let mut sources = super::super::search_editor::Sources::default();
             sources.update(buf);
             let line = (0..buf.lines()).find(|line| buf.line_text(*line).contains(text)).unwrap();
             super::super::search_editor::Marks::of(buf).unwrap().masked(buf, line, &sources).is_some()
         };
+        let masked = |bench: &Bench, text: &str| hidden(&bench.editors.docs[&bench.id].buf, text);
         assert!(masked(&bench, "B_foo") && !masked(&bench, "  1: foo"));
         for typed in ["X=1", "X:", "note"] {
             bench.change("  2: B_foo", &format!("{typed}\n  2: B_foo"));
             assert!(masked(&bench, "B_foo") && !masked(&bench, "  1: foo"), "{typed}");
         }
+        let restored = Document::from_text(&bench.text().replace(".env:\n", ".env:\nX=1\n"), "Search: foo".into());
+        assert!(restored.results().is_none() && restored.line_text(0).starts_with("# Query"));
+        assert!(hidden(&restored, "A_foo") && hidden(&restored, "B_foo") && !hidden(&restored, "  1: foo"));
     }
 
     #[test]
