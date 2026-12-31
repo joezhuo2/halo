@@ -2777,7 +2777,7 @@ impl Editors {
         }
         if let (Some((line, delta)), Some(path)) = (settle(buf, hl, lang, &mut self.lsp, folds, ranges), &buf.path) {
             self.marks.shift(path, line, delta);
-            self.profile.shift(path, line, delta, buf.version);
+            self.profile.shift(path, line, delta, buf);
             self.bookmarks.shift(path, line, delta);
             self.tests.edited(path, line, delta);
         }
@@ -2906,7 +2906,7 @@ impl Editors {
             }
             if let (Some((line, delta)), Some(path)) = (settle(buf, hl, lang, &mut self.lsp, folds, ranges), &buf.path) {
                 self.marks.shift(path, line, delta);
-                self.profile.shift(path, line, delta, buf.version);
+                self.profile.shift(path, line, delta, buf);
                 self.bookmarks.shift(path, line, delta);
             self.tests.edited(path, line, delta);
             }

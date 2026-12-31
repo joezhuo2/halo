@@ -2,6 +2,7 @@ use super::buffer::Document;
 use crate::theme::Theme;
 use crate::ui;
 use eframe::egui::{self, Color32};
+use ropey::Rope;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -40,6 +41,13 @@ struct Frame {
     place: Option<(String, usize)>,
 }
 
+#[derive(Default)]
+struct Wanted<'a> {
+    any: Cost,
+    owners: HashMap<&'a str, Cost>,
+    crates: HashSet<&'a str>,
+}
+
 #[derive(Debug, Default)]
 pub struct Profile {
     samples: u64,
@@ -47,6 +55,12 @@ pub struct Profile {
     files: HashMap<String, HashMap<usize, Cost>>,
     names: HashMap<String, Cost>,
     places: usize,
+}
+
+impl Cost {
+    fn plus(self, other: Self) -> Self {
+        Self { own: self.own + other.own, total: self.total + other.total }
+    }
 }
 
 impl Profile {
@@ -110,14 +124,27 @@ impl Profile {
     }
 
     fn functions(&self, path: &Path, buf: &Document) -> Vec<(usize, Cost)> {
-        let mut wanted: HashMap<&str, Vec<(Option<String>, Cost)>> = HashMap::new();
-        let short: Vec<(Vec<String>, Cost)> = self.names.iter().map(|(name, cost)| (segments(name), *cost)).collect();
-        for (parts, cost) in &short {
-            if let Some((last, rest)) = parts.split_last() {
-                wanted.entry(last.as_str()).or_default().push((rest.last().cloned(), *cost));
+        let short: Vec<(Vec<String>, bool, Cost)> = self.names.iter().map(|(name, cost)| (segments(name), !name.starts_with('<') && !name.contains("<impl "), *cost)).collect();
+        let mut wanted: HashMap<&str, Wanted> = HashMap::new();
+        for (parts, plain, cost) in &short {
+            let Some((last, rest)) = parts.split_last() else { continue };
+            let want = wanted.entry(last.as_str()).or_default();
+            let Some(owner) = rest.last() else {
+                want.any = want.any.plus(*cost);
+                continue;
+            };
+            let sum = want.owners.entry(owner.as_str()).or_default();
+            *sum = sum.plus(*cost);
+            if *plain && rest.len() == 1 && !["std", "core", "alloc"].contains(&owner.as_str()) {
+                want.crates.insert(owner.as_str());
             }
         }
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let rust = path.extension().is_some_and(|ext| ext == "rs");
+        let root = matches!(stem.as_str(), "main" | "lib");
+        let folder = path.ancestors().skip(1).filter_map(Path::file_name).find(|name| !root || *name != "src").filter(|_| root || stem == "mod");
+        let folder = folder.map(|name| name.to_string_lossy().replace('-', "_"));
+        let guess = rust && root && !short.iter().any(|(parts, ..)| parts.len() > 1 && parts.first() == folder.as_ref());
         let text = buf.rope.to_string();
         let known: HashSet<&str> = words(&text).collect();
         let mut above: Vec<(usize, &str)> = vec![];
@@ -131,22 +158,29 @@ impl Profile {
             while above.last().is_some_and(|(depth, _)| *depth >= indent) {
                 above.pop();
             }
-            if let Some((name, costs)) = defines(line).and_then(|name| wanted.get_key_value(name)) {
+            if let Some((name, want)) = defines(line).and_then(|name| wanted.get_key_value(name)) {
                 let before = bare.split(*name).next().unwrap_or_default().trim_end();
                 let before = if before.ends_with("::") || before.starts_with("func (") { before } else { "" };
                 let around = above.iter().rev().take(16).map(|(_, line)| *line);
                 let scope: HashSet<&str> = around.chain([before]).flat_map(words).filter(|word| !word.is_empty()).collect();
-                found.push((at, *name, costs, scope));
+                let owners: Vec<&str> = scope.iter().copied().filter(|word| want.owners.contains_key(word)).collect();
+                found.push((at, *name, want, owners, scope.is_empty()));
             }
             above.push((indent, line));
         }
-        let taken: HashSet<(&str, &str)> = found.iter().flat_map(|(_, name, costs, scope)| costs.iter().filter_map(|c| c.0.as_deref()).filter(move |o| scope.contains(o)).map(move |o| (*name, o))).collect();
+        let taken: HashSet<(&str, &str)> = found.iter().flat_map(|(_, name, _, owners, _)| owners.iter().map(move |owner| (*name, *owner))).collect();
+        let mut free: HashMap<&str, Cost> = HashMap::new();
         let mut out = vec![];
-        for (at, name, costs, scope) in &found {
-            let fits = |owner: &str| scope.contains(owner) || !taken.contains(&(*name, owner)) && (owner == stem || scope.is_empty() && known.contains(owner));
-            let mut sum = Cost::default();
-            for (_, cost) in costs.iter().filter(|(owner, _)| owner.as_deref().is_none_or(fits)) {
-                sum = Cost { own: sum.own + cost.own, total: sum.total + cost.total };
+        for (at, name, want, owners, bare) in &found {
+            let mut sum = owners.iter().fold(want.any, |sum, owner| sum.plus(want.owners[owner]));
+            if *bare {
+                sum = sum.plus(*free.entry(*name).or_insert_with(|| {
+                    let sole = want.crates.iter().next().filter(|_| guess && want.crates.len() == 1);
+                    let fits = |owner: &str| owner == stem || Some(owner) == folder.as_deref() || Some(owner) == sole.copied() || known.contains(owner);
+                    want.owners.iter().filter(|(owner, _)| !taken.contains(&(*name, **owner)) && fits(owner)).fold(Cost::default(), |sum, (_, cost)| sum.plus(*cost))
+                }));
+            } else if let Some(cost) = want.owners.get(stem.as_str()).filter(|_| !rust && !taken.contains(&(*name, stem.as_str()))) {
+                sum = sum.plus(*cost);
             }
             if sum.total > 0.0 {
                 sum.total = sum.total.min(self.weight);
@@ -178,18 +212,56 @@ fn likeness(file: &str, target: &str) -> usize {
     if whole || shared >= 3 { shared } else { 0 }
 }
 
+fn outside(text: &str, mark: &str) -> Option<usize> {
+    let (mut depth, mut last) = (0usize, ' ');
+    for (at, c) in text.char_indices() {
+        if depth == 0 && text[at..].starts_with(mark) {
+            return Some(at);
+        }
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if last == '-' => {}
+            '>' | ')' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        last = c;
+    }
+    None
+}
+
+fn implementor(name: &str) -> Option<(&str, &str)> {
+    let open = if name.starts_with('<') { 0 } else { name.find("::<impl ")? + 2 };
+    let inner = &name[open + 1..];
+    let close = outside(inner, ">::")?;
+    let (kind, rest) = (&inner[..close], &inner[close + 1..]);
+    let kind = match kind.strip_prefix("impl ") {
+        Some(kind) => outside(kind, " for ").map_or(kind, |at| &kind[at + 5..]),
+        None => outside(kind, " as ").map_or(kind, |at| &kind[..at]),
+    };
+    Some((kind, rest))
+}
+
 fn segments(name: &str) -> Vec<String> {
-    let (mut out, mut depth) = (String::new(), 0usize);
     let name = name.split("+0x").next().unwrap_or_default().trim_end_matches("_[k]").trim_end_matches("_[j]");
     let name = [".constprop.", ".isra.", ".part.", ".cold", ".lto_priv.", ".llvm."].iter().fold(name, |name, mark| name.split(mark).next().unwrap_or_default());
+    match implementor(name) {
+        Some((kind, rest)) => [path_parts(kind), path_parts(rest)].concat(),
+        None => path_parts(name),
+    }
+}
+
+fn path_parts(name: &str) -> Vec<String> {
+    let (mut out, mut depth, mut before) = (String::new(), 0usize, ' ');
     for c in name.chars() {
         match c {
             '<' | '{' => depth += 1,
+            '>' if before == '-' => {}
             '>' | '}' => depth = depth.saturating_sub(1),
             '(' if depth == 0 && !out.trim().is_empty() => break,
             _ if depth == 0 => out.push(c),
             _ => {}
         }
+        before = c;
     }
     let last = out.split_whitespace().last().unwrap_or_default();
     let hash = |part: &str| part.len() == 17 && part.starts_with('h') && part[1..].bytes().all(|b| b.is_ascii_hexdigit());
@@ -485,6 +557,7 @@ type Loading = (PathBuf, Receiver<Result<Profile, String>>, crate::notifications
 
 struct Tints {
     version: u64,
+    rope: Rope,
     heat: Vec<Heat>,
     before: Vec<(u64, Vec<Heat>)>,
 }
@@ -538,9 +611,11 @@ impl Shown {
         self.profile.take().is_some()
     }
 
-    pub fn shift(&mut self, path: &Path, edited: usize, delta: isize, version: u64) {
+    pub fn shift(&mut self, path: &Path, edited: usize, delta: isize, buf: &Document) {
+        let version = buf.version;
         let Some(tints) = self.cache.get_mut(path) else { return };
         let last = std::mem::replace(&mut tints.version, version);
+        let old = std::mem::replace(&mut tints.rope, buf.rope.clone());
         if delta == 0 {
             return;
         }
@@ -552,18 +627,29 @@ impl Shown {
             tints.heat.clone_from(heat);
             return;
         }
-        let end = edited + delta.min(0).unsigned_abs();
-        let joined = end > edited && tints.heat.iter().any(|heat| heat.line == end);
-        tints.heat.retain(|heat| !(joined && heat.line == edited) && (heat.line <= edited || heat.line >= end));
-        for heat in tints.heat.iter_mut().filter(|heat| heat.line > edited) {
-            heat.line = (heat.line as isize + delta).max(edited as isize) as usize;
+        let line = |rope: &Rope, at: usize| rope.get_line(at).map(|line| line.to_string().trim().to_owned()).unwrap_or_default();
+        let (first, now) = (line(&old, edited), line(&buf.rope, edited));
+        let far = edited + delta.unsigned_abs();
+        if delta > 0 {
+            let pushed = first != now && first == line(&buf.rope, far);
+            for heat in tints.heat.iter_mut().filter(|heat| heat.line > edited || pushed && heat.line == edited) {
+                heat.line += delta.unsigned_abs();
+            }
+            return;
+        }
+        let replaced = now == line(&old, far);
+        let kept = now == first && !replaced;
+        let gone = replaced || !kept && tints.heat.iter().any(|heat| heat.line == far);
+        tints.heat.retain(|heat| heat.line < edited || heat.line == edited && !gone || heat.line == far && !kept || heat.line > far);
+        for heat in tints.heat.iter_mut().filter(|heat| heat.line >= far) {
+            heat.line -= delta.unsigned_abs();
         }
     }
 
     pub fn lines(&mut self, path: Option<&Path>, buf: &Document) -> &[Heat] {
         let (Some(profile), Some(path)) = (&self.profile, path.filter(|_| !buf.large)) else { return &[] };
         if !self.cache.contains_key(path) {
-            self.cache.insert(path.to_path_buf(), Tints { version: buf.version, heat: profile.lines(path, buf), before: vec![] });
+            self.cache.insert(path.to_path_buf(), Tints { version: buf.version, rope: buf.rope.clone(), heat: profile.lines(path, buf), before: vec![] });
         }
         &self.cache[path].heat
     }
@@ -632,7 +718,7 @@ mod tests {
         for line in ["return work(x)", "} else if (x) {", "work(x);", "x = work(2)", "// int work(int)", "if (ready) {", ""] {
             assert_eq!(defines(line), None, "{line}");
         }
-        assert_eq!(segments("<alloc::vec::Vec<T> as Trait>::push::h0123456789abcdef"), ["push"]);
+        assert_eq!(segments("<alloc::vec::Vec<T> as Trait>::push::h0123456789abcdef"), ["alloc", "vec", "Vec", "push"]);
         assert_eq!(segments("app::main::{{closure}}"), ["app", "main"]);
         assert_eq!(segments("work.constprop.0"), ["work"]);
         assert_eq!(segments("std::vector<int, std::allocator<int> >::size() const"), ["std", "vector", "size"]);
@@ -662,9 +748,10 @@ mod tests {
         assert_eq!((clean("file:///w/100%.js"), clean("/w/a%20b.js")), ("/w/100%.js".into(), "/w/a%20b.js".into()));
         let path = Path::new("/w/src/main.c");
         let mut shown = Shown { profile: Some(text(SCRIPT)), ..Default::default() };
-        let buf = doc(&"x\n".repeat(20));
+        let mut buf = doc(&"x\n".repeat(20));
         assert_eq!(shown.lines(Some(path), &buf).len(), 2);
-        shown.shift(path, 8, 3, u64::MAX);
+        buf.version = u64::MAX;
+        shown.shift(path, 8, 3, &buf);
         assert_eq!(shown.lines(Some(path), &buf).iter().map(|h| h.line).collect::<Vec<_>>(), [6, 14]);
         assert!(shown.clear() && !shown.clear());
         assert!(shown.lines(Some(path), &buf).is_empty());
@@ -701,15 +788,74 @@ mod tests {
         let all = [(3, 50.0), (5, 30.0), (7, 20.0)];
         assert_eq!(lines(&mut shown, &buf), all);
         let first = buf.version;
-        buf.version = u64::MAX - 1;
-        shown.shift(path, 3, -4, buf.version);
-        assert_eq!(lines(&mut shown, &buf), [(3, 20.0)]);
-        shown.shift(path, 9, 0, u64::MAX);
-        shown.shift(path, 9, 0, u64::MAX - 1);
-        shown.shift(path, 3, 4, first);
-        assert_eq!(lines(&mut shown, &buf), all);
-        shown.shift(path, 3, -4, u64::MAX - 1);
-        assert_eq!(lines(&mut shown, &buf), [(3, 20.0)]);
+        let mut shift = |shown: &mut Shown, line, delta, version| {
+            buf.version = version;
+            shown.shift(path, line, delta, &buf);
+            lines(shown, &buf)
+        };
+        assert_eq!(shift(&mut shown, 3, -4, u64::MAX - 1), [(3, 20.0)]);
+        shift(&mut shown, 9, 0, u64::MAX);
+        shift(&mut shown, 9, 0, u64::MAX - 1);
+        assert_eq!(shift(&mut shown, 3, 4, first), all);
+        assert_eq!(shift(&mut shown, 3, -4, u64::MAX - 1), [(3, 20.0)]);
+    }
+
+    #[test]
+    fn moves_tints_with_the_text_of_their_line() {
+        let path = Path::new("/w/edit.py");
+        let source: Vec<String> = (1..=12).map(|n| format!("    line{n}")).collect();
+        let after = |stacks: &str, line: usize, delta: isize, range: std::ops::Range<usize>, with: &[&str]| {
+            let mut shown = Shown { profile: Some(text(stacks)), ..Default::default() };
+            shown.lines(Some(path), &doc(&source.join("\n")));
+            let mut edited = source.clone();
+            edited.splice(range, with.iter().map(|line| (*line).to_owned()));
+            let mut buf = doc(&edited.join("\n"));
+            buf.version = u64::MAX;
+            shown.shift(path, line, delta, &buf);
+            shown.lines(Some(path), &buf).iter().map(|h| h.line).collect::<Vec<_>>()
+        };
+        let (one, two) = ("main (edit.py:4) 1\n", "main (edit.py:4) 1\nmain (edit.py:9) 1\n");
+        assert_eq!(after(one, 3, -5, 3..8, &[]), [0usize; 0]);
+        assert_eq!(after(two, 3, -5, 3..8, &[]), [3]);
+        assert_eq!(after(two, 3, -5, 4..9, &[]), [3]);
+        assert_eq!(after(one, 3, -1, 3..5, &["    line4line5"]), [3]);
+        assert_eq!(after(two, 3, 1, 3..4, &["", "    line4"]), [4, 9]);
+        assert_eq!(after(two, 3, 1, 3..4, &["    line4", ""]), [3, 9]);
+        assert_eq!(after(two, 3, 1, 3..4, &["    li", "ne4"]), [3, 9]);
+    }
+
+    #[test]
+    fn tints_trait_methods_only_in_the_implementing_type() {
+        let source = "impl Draw for Foo {\n    fn draw() {}\n}\nimpl Draw for Bar {\n    fn draw() {}\n}\n";
+        for name in ["<app::Foo as app::Draw>::draw", "<app::Foo<fn() -> u8> as app::Draw<app::Bar>>::draw::h0123456789abcdef", "<&mut app::Foo>::draw", "app::art::<impl app::Draw for app::Foo>::draw"] {
+            let found = text(&format!("main;{name} 90\n")).lines(Path::new("/x/art.rs"), &doc(source));
+            assert_eq!(found.iter().map(|h| h.line).collect::<Vec<_>>(), [1], "{name}");
+        }
+        assert_eq!(segments("std::vector<int>::push_back(int const&)"), ["std", "vector", "push_back"]);
+    }
+
+    #[test]
+    fn tints_free_functions_of_crate_roots_and_module_folders() {
+        let lines = |stacks: &str, path: &str, source: &str| text(stacks).lines(Path::new(path), &doc(source)).iter().map(|h| h.line).collect::<Vec<_>>();
+        let compute = "fn compute() {}\nimpl Foo {\n    fn compute() {}\n}\n";
+        let none = [0usize; 0];
+        assert_eq!(lines("app::compute 1\n", "/w/my-app/src/main.rs", compute), [0]);
+        assert_eq!(lines("my_app::compute 1\nother::compute 1\n", "/w/my-app/src/lib.rs", compute), [0]);
+        assert_eq!(lines("my_app::run 1\nother::compute 1\n", "/w/my-app/src/lib.rs", compute), none);
+        assert_eq!(lines("app::net::compute 1\n", "/w/app/src/main.rs", compute), none);
+        assert_eq!(lines("<u8 as app::Sum>::compute 1\nstd::compute 1\n", "/w/app/src/main.rs", compute), none);
+        assert_eq!(lines("app::net::send 1\n", "/w/app/src/net/mod.rs", "pub fn send() {}\nimpl Conn {\n    fn send() {}\n}\n"), [0]);
+        assert_eq!(lines("app::disk::send 1\n", "/w/app/src/net/mod.rs", "pub fn send() {}\n"), none);
+    }
+
+    #[test]
+    fn matches_many_owners_against_many_definitions_quickly() {
+        let stacks: String = (0..20_000).map(|n| format!("app::T{n}::new 1\n")).collect();
+        let source: String = (0..2_000).map(|n| format!("impl T{n} {{\n    fn new() {{}}\n}}\n")).collect();
+        let (profile, buf) = (text(&stacks), doc(&source));
+        let start = Instant::now();
+        assert_eq!(profile.lines(Path::new("/w/app/src/lib.rs"), &buf).len(), 2_000);
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
     #[test]
