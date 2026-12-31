@@ -349,6 +349,14 @@ JSON, HTML and CSS servers; `clangd` also covers CUDA (`.cu`, `.cuh`), which
 is coloured as C++. **Settings > Languages** sets the command for each
 file extension.
 
+When you open a file whose server is missing, a notification offers to install
+it: **Install** runs the usual command (`npm`, `rustup`, `go`, `dotnet`,
+`winget`, `brew` or the distro's package manager) in the terminal, inside the
+distro for a WSL folder, and the server starts when it ends. If there is no such
+command, or its tool is missing too, the button opens the install page. Halo
+asks once per server until it restarts; **Do Not Ask Again** stops it for good.
+**Install Language Server...** in the command list does the same at any time.
+
 > [!NOTE]
 > Install the server for each language yourself and put it on `PATH` (inside
 > the distro for a WSL folder).
@@ -413,6 +421,15 @@ file extension.
   file or restore it in the editor.
 - **Semantic highlighting**, **inlay hints** for inferred types and parameter
   names, and **call** (`Shift+Alt+H`) and **type hierarchy** in the peek list.
+- **Assembly view:** View: Open Assembly to the Side compiles the active C,
+  C++, CUDA or Rust file on this computer and shows the assembly, or the PTX of
+  a `.cu` file, beside it. The lines that belong together are highlighted when
+  you point at or select a line on either side. It uses the file's flags from
+  `compile_commands.json` (in the folder, a parent or `build`), otherwise
+  `clang`, `gcc`, `nvcc` or `rustc` from `PATH` with `-O2`; in a WSL folder the
+  compiler of the distro. Saving compiles again, a compile that is out of date
+  is stopped, and compiler errors show in the view. It is off in a folder that
+  is not trusted.
 - Server messages go to the **Output** panel, and the status bar shows what
   the servers are doing. **Restart Language Servers** is in the command list.
 
@@ -670,6 +687,11 @@ Each of these can be switched off under **Settings > Text Editor**.
   with Show all output to expand it; outputs can be selected and copied.
   Run refuses in a folder that is not trusted, and for a notebook whose
   kernel language is not Python (it still opens, edits and saves).
+- **Language features in cells:** code cells have completion, parameter hints,
+  hover and error squiggles from the Python language server, which sees all
+  code cells as one file, so names from earlier cells are known. IPython magics
+  (`%`, `%%`, `!`, `name?`), `display`, `await` outside a function and the value
+  on a cell's last line are not reported as errors.
 - **Notebook commands:** Notebook: Run Cell (`Ctrl+Enter`), Run Cell and
   Select Next (`Shift+Enter`), Run All Cells, Run All Cells Above, Run Cell
   and Below, Interrupt, Restart Kernel, Restart Kernel and Run All Cells,
@@ -1056,13 +1078,17 @@ halo [options] [paths...]
   London both pass), and skips files over the large-file size and the Source
   Control commit message box.
 - `.http` files have no syntax highlighting.
+- The assembly view shows names as the compiler writes them (not demangled), in
+  AT&T syntax on x86. MSVC (`cl.exe`) is not run: its flags are given to `clang`
+  or `gcc`. Rust files compile alone, so a file that uses other modules or
+  crates shows the compiler's errors.
 - Syntax selection, motions and structural search work only in the ten
   built-in grammars, and structural search reads files from disk, so
   unsaved edits in other files are not searched. The editor's own find bar
   has no structural mode.
-- Notebook cells are plain text boxes with highlighting, undo and the
-  standard keys: no language server features, completion, multiple cursors
-  or bracket matching, and Find in a notebook searches cell sources only.
+- Notebook cells are plain text boxes with completion, hover and squiggles, but
+  no Go to Definition, rename, code actions, formatting, multiple cursors or
+  bracket matching, and Find in a notebook searches cell sources only.
   Cells run in a plain Python process, so there are no Jupyter kernels, no
   magics (`%` and `!` lines), no widgets and no `input()`; HTML outputs
   show their plain-text form, and an output is shown only up to 200,000

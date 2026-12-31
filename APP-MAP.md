@@ -171,10 +171,12 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Model file view (`.safetensors`, `.gguf`) | Tensors / Metadata tabs, filter, sortable rows | `editor/model_view.rs`, `editor/model_file.rs` (parser) | `ModelView::ui`, `ModelView::table` |
 | Profile tint | Hot lines tinted in the gutter, percentages on hover | `editor/profile.rs` | `Shown`, `Heat`, painted in `Editors::view` |
 | Notebook (.ipynb) | Cell column, toolbar, find row, outputs | `editor/notebook_view.rs`, `editor/notebook.rs` (file model) | `Editors::notebook_ui`, `View::ui`, `View::toolbar`, `View::list_ui`, `View::cell_ui`, `View::outputs_cell`, `View::find_ui` |
+| Notebook cell completion, hover, squiggles | Popups and underlines in code cells | `editor/notebook_lsp.rs` | `Editors::cells_before`, `Editors::cells_after` |
 | Python Interactive window | History plus input box at the bottom | `editor/notebook_view.rs` | `Editors::interactive_for`, `View::interactive`, `View::input_ui` |
 | `# %%` Run Cell / Run Above / Run Below row | Lens row above each marker in `.py` | `editor/mod.rs` | `CELL_LENS` in `Editors::view`, `Editors::interactive_exec` |
 | Python process behind cells | No UI; JSON lines over a child process | `kernel.rs` | `Kernel`, `DRIVER` |
 | Large file stream view | Streaming viewer | `editor/stream_view.rs` | `StreamView::ui` |
+| Assembly view | Bar with flags, state and Compile Again, then assembly or PTX linked to its source | `editor/asm.rs` | `Editors::open_assembly`, `Editors::assembly_ui` |
 | Process / remote views | Process tree with GPU rows and columns, remote files | `editor/process_view.rs`, `editor/gpu.rs` (counters), `editor/remote_view.rs` | `ProcessView::ui`, `RemoteView::ui` |
 | Multi-file diff | Changes list | `editor/multi_diff.rs` | `MultiDiff::ui` |
 | File history slider | Slider bar over a read-only diff with the step before | `editor/history_view.rs` | `HistoryView::ui`, `HistoryView::header`, `HistoryView::body` |
@@ -321,6 +323,7 @@ floating: [continue][step][...] toolbar, top-centre
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | Toasts (bottom-right) | Auto-dismiss messages with actions | `notifications.rs` | `toasts_ui`, `show` |
+| Missing language server offer | Toast with Install and Do Not Ask Again | `lsp_install.rs` | `offer_missing` |
 | Notification centre | List opened from bell | `notifications.rs` | `center_ui` |
 | Progress toasts | Spinner/progress | `notifications.rs` | `Progress`, `ui::progress` |
 | Raise a notice from code | Helpers | `ui.rs` | `notify_info`, `notify_warning`, `notify_error`, `notify_with` |

@@ -22,7 +22,7 @@ Settings, profiles, sync and where Halo keeps its files. Keys are in
 | Appearance | Dark or light theme, every interface and syntax color for each theme, and the commands in the menus and the editor toolbar |
 | Terminal | Default profile and the list of profiles |
 | Run and Tasks | The run command for each file extension, named tasks, and file watchers |
-| Languages | Grammars folder, file associations, language servers and their commands, and the installed languages |
+| Languages | Grammars folder, file associations, language servers and their commands, whether Halo offers to install a missing one and which it no longer offers, and the installed languages |
 | Keyboard Shortcuts | Every command with its key, grouped by category |
 
 A search box at the top filters the settings; `@modified` lists the ones you
@@ -92,7 +92,8 @@ A folder you have not trusted opens in **Restricted
 Mode** (shown in the status bar). Halo then ignores its
 `.vscode/settings.json`, does not run Git in it, does not list or run its
 tasks (detected build tasks included), does not start its `launch.json`
-configurations or language servers, does not use its Python environment and
+configurations or language servers, does not compile its files for the assembly
+view, does not use its Python environment and
 sends no AI requests about it, since all of them can run code from the
 folder. A prompt asks once when the folder opens; Workspaces: Manage Workspace Trust changes it later. Trusting
 a folder trusts its subfolders, and folders already in your recent list

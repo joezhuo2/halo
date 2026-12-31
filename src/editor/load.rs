@@ -236,6 +236,9 @@ impl Editors {
             table.ui(ui, theme, *body, &doc.buf, settings.font_size);
             return true;
         }
+        if doc.content.is_text() && self.assembly_ui(ui, g, body, theme, doc, tab) {
+            return true;
+        }
         let force = |doc: &mut Doc| {
             if let Some(path) = doc.buf.path.clone() {
                 doc.content = Content::Loading { rx: spawn(path, true), at: None };
