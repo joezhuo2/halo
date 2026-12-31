@@ -453,7 +453,9 @@ fn plan_keys(plan: &mut Plan, theirs: &[Value], mine: &[Entry]) {
         let entry = Entry { key, command: format!("{minus}{id}"), when: if minus == "-" { String::new() } else { when }, ..Default::default() };
         let twin = |old: &Entry| old.command == entry.command && old.when.trim() == entry.when && keys_of(&old.key).as_ref() == Some(&entry.key);
         let same = mine.iter().any(twin) || plan.items.iter().any(|item| matches!(&item.what, What::Key(old) if twin(old)));
-        let taken = minus.is_empty() && mine.iter().any(|old| !old.command.starts_with('-') && keys_of(&old.key).as_ref() == Some(&entry.key));
+        let on_key = |old: &Entry| keys_of(&old.key).as_ref() == Some(&entry.key);
+        let taken = |old: &Entry| old.command.strip_prefix('-').map_or_else(|| on_key(old), |id| id == entry.command && (old.key.trim().is_empty() || on_key(old)));
+        let taken = minus.is_empty() && mine.iter().any(taken);
         plan.put(name, (same || taken).then_some(same), What::Key(entry));
     }
     let clash: BTreeSet<String> = plan.items.iter().filter(|item| item.clash).filter_map(|item| if let What::Key(entry) = &item.what { Some(entry.command.clone()) } else { None }).collect();
@@ -990,6 +992,8 @@ mod tests {
             folder.put("halo/keybindings.json", mine);
             let (source, plan) = folder.plan();
             apply(source.name, &plan, &folder.halo(), [true; 3], false);
+            assert_eq!(folder.read("keybindings.json").as_array().unwrap().len(), if mine == "[]" { 2 } else { 1 });
+            apply(source.name, &plan, &folder.halo(), [true; 3], true);
             let now = folder.read("keybindings.json");
             let commands: Vec<&str> = now.as_array().unwrap().iter().map(|entry| entry["command"].as_str().unwrap()).collect();
             assert_eq!(commands.iter().rposition(|id| *id == "-renameSymbol").map(|at| at + 1), commands.iter().position(|id| *id == "renameSymbol"), "{commands:?}");
