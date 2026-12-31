@@ -628,6 +628,12 @@ impl Editors {
     pub fn open_file_history(&mut self, ctx: &egui::Context) {
         let Some(file) = self.active_path() else { return ui::notify_warning("Open a saved file to go through its history.") };
         let title = title(&file);
+        if let Some(id) = self.text_doc(&title) {
+            if let Some(Content::History(view)) = self.docs.get_mut(&id).map(|doc| &mut doc.content) {
+                view.reload();
+                return self.show_doc(id, false);
+            }
+        }
         self.open_text_as(&title, " ", None, false);
         if let Some(doc) = self.text_doc(&title).and_then(|id| self.docs.get_mut(&id)) {
             doc.content = Content::History(Box::new(HistoryView::open(&file, ctx)));
