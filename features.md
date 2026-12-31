@@ -427,9 +427,9 @@ asks once per server until it restarts; **Do Not Ask Again** stops it for good.
   you point at or select a line on either side. It uses the file's flags from
   `compile_commands.json` (in the folder, a parent or `build`), otherwise
   `clang`, `gcc`, `nvcc` or `rustc` from `PATH` with `-O2`; in a WSL folder the
-  compiler of the distro. Saving compiles again, a compile that is out of date
-  is stopped, and compiler errors show in the view. It is off in a folder that
-  is not trusted.
+  compiler of the distro. Flags that write other files are left out. Saving
+  compiles again, a compile that is out of date is stopped, and compiler errors
+  show in the view. It is off in a folder that is not trusted.
 - Server messages go to the **Output** panel, and the status bar shows what
   the servers are doing. **Restart Language Servers** is in the command list.
 
