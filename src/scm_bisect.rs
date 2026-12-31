@@ -144,7 +144,8 @@ impl Scm {
                 let exact = query == "HEAD" || items.iter().any(|(value, _)| *value == query);
                 let shown = matching(&items, if exact { "" } else { &query });
                 ui.add_space(8.0);
-                ScrollArea::vertical().id_salt("scm_bisect_commits").max_height(150.0).min_scrolled_height(150.0).auto_shrink(false).show(ui, |ui| {
+                let height = (ui.ctx().content_rect().height() - 320.0).clamp(60.0, 150.0);
+                ScrollArea::vertical().id_salt("scm_bisect_commits").max_height(height).min_scrolled_height(height).auto_shrink(false).show(ui, |ui| {
                     if shown.is_empty() {
                         ui.weak("No commit here matches. Start looks the name up in Git.");
                     }
