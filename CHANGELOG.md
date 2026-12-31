@@ -6,6 +6,21 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `.safetensors` and `.gguf` files open as a list of their tensors (name,
+  shape, type, size) and their metadata, with a filter and sorting. Only the
+  header is read, so large models open at once. (#128)
+- The Process Explorer shows the load and video memory of each graphics card
+  and of each process that Halo started. It measures only while it is
+  visible. (#129)
+- Profile: Open Results File tints the hot lines of `perf.data`, `perf script`
+  text, collapsed stacks and `.cpuprofile` files beside the line numbers, with
+  the percentages on hover. Profile: Clear Results removes them. (#131)
+- While a program is paused, an array, matrix or pointer can open as a table
+  or a heatmap, from the Variables view, a watch, a hover or Debug: Open Array
+  View. Only the visible part is loaded, and it updates at each stop. (#132)
+
 ## [0.2.31] - 2026-12-27
 
 ### Changed

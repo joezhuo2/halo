@@ -166,12 +166,14 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Hex view | Bytes + ASCII | `editor/hex_view.rs` | `HexView::ui` |
 | Image view | Zoomable image | `editor/image_view.rs` | `ImageView::ui` |
 | CSV table view | Grid table | `editor/table_view.rs` | `ui` |
+| Model file view (`.safetensors`, `.gguf`) | Tensors / Metadata tabs, filter, sortable rows | `editor/model_view.rs`, `editor/model_file.rs` (parser) | `ModelView::ui`, `ModelView::table` |
+| Profile tint | Hot lines tinted in the gutter, percentages on hover | `editor/profile.rs` | `Shown`, `Heat`, painted in `Editors::view` |
 | Notebook (.ipynb) | Cell column, toolbar, find row, outputs | `editor/notebook_view.rs`, `editor/notebook.rs` (file model) | `Editors::notebook_ui`, `View::ui`, `View::toolbar`, `View::list_ui`, `View::cell_ui`, `View::outputs_cell`, `View::find_ui` |
 | Python Interactive window | History plus input box at the bottom | `editor/notebook_view.rs` | `Editors::interactive_for`, `View::interactive`, `View::input_ui` |
 | `# %%` Run Cell / Run Above / Run Below row | Lens row above each marker in `.py` | `editor/mod.rs` | `CELL_LENS` in `Editors::view`, `Editors::interactive_exec` |
 | Python process behind cells | No UI; JSON lines over a child process | `kernel.rs` | `Kernel`, `DRIVER` |
 | Large file stream view | Streaming viewer | `editor/stream_view.rs` | `StreamView::ui` |
-| Process / remote views | Attach list, remote files | `editor/process_view.rs`, `editor/remote_view.rs` | `ProcessView::ui`, `RemoteView::ui` |
+| Process / remote views | Process tree with GPU rows and columns, remote files | `editor/process_view.rs`, `editor/gpu.rs` (counters), `editor/remote_view.rs` | `ProcessView::ui`, `RemoteView::ui` |
 | Multi-file diff | Changes list | `editor/multi_diff.rs` | `MultiDiff::ui` |
 | Diff (side-by-side/inline) | Two-pane compare, hunk toolbar | `editor/diff_view.rs` | `Editors::viewer_ui`, `Editors::diff_after`, `paint_left`, `hatch` |
 | 3-way merge | Merge editor | `editor/merge_view.rs`, `editor/merge.rs` | module `merge_view` |
@@ -269,6 +271,7 @@ floating: [continue][step][...] toolbar, top-centre
 | Inline values at cursor | Value decorations | `debug/cursor.rs` | module `cursor` |
 | Extra breakpoint kinds | Function/data/exception lists | `debug/breakpoints.rs` | `Debug::additional_breakpoints_ui` |
 | Disassembly / memory views | Dialog and tabs | `debug/views.rs` | `Views::dialog`, `Halo::debug_views` |
+| Array view tab | Table or heatmap of a paused array, expression and shape fields | `debug/array.rs` | `ArrayView::ui`, `Debug::serve`, `Halo::debug_arrays` |
 | Process picker | Attach list | `debug/procs.rs` | module `procs` |
 | Per-frame hook | Polling + toolbar + dialogs | `debug.rs` | `Halo::debug_frame` |
 | Adapter protocol | DAP client | `dap.rs` | module `dap` |

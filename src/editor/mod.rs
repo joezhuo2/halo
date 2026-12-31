@@ -17,6 +17,7 @@ mod guess;
 mod highlight;
 mod hex_view;
 mod image_hover;
+mod gpu;
 mod image_view;
 mod intel;
 mod jump;
@@ -39,7 +40,10 @@ mod merge_view;
 mod multi_diff;
 mod notebook;
 mod notebook_view;
+mod model_file;
+mod model_view;
 mod process_view;
+pub mod profile;
 mod remote_view;
 mod open_tabs;
 pub use open_tabs::OpenTab;
@@ -371,6 +375,7 @@ pub struct Editors {
     pub ai_open: bool,
     pub lsp: Lsp,
     pub marks: crate::debug::Marks,
+    pub profile: profile::Shown,
     pub style_marks: mark_style::Files,
     http: crate::http_client::Client,
     pub bookmarks: bookmarks::Bookmarks,
@@ -784,6 +789,7 @@ impl Editors {
             ai_open: false,
             lsp: Lsp::default(),
             marks: Default::default(),
+            profile: Default::default(),
             style_marks: Default::default(),
             http: Default::default(),
             bookmarks: Default::default(),
@@ -1098,6 +1104,25 @@ impl Editors {
         if let Some(doc) = self.text_doc("Process Explorer").and_then(|id| self.docs.get_mut(&id)) {
             doc.content = Content::Procs(Box::new(process_view::ProcessView::open(ctx)));
         }
+    }
+
+    pub fn open_array(&mut self, view: crate::debug::ArrayView) {
+        let title = view.title();
+        if self.text_doc(&title).is_none() {
+            self.open_text_as(&title, " ", None, false);
+        }
+        let Some(id) = self.text_doc(&title) else { return };
+        if let Some(doc) = self.docs.get_mut(&id).filter(|d| !matches!(d.content, Content::Array(_))) {
+            doc.content = Content::Array(Box::new(view));
+        }
+        self.show_doc(id, false);
+    }
+
+    pub fn arrays(&mut self) -> impl Iterator<Item = &mut crate::debug::ArrayView> {
+        self.docs.values_mut().filter_map(|doc| match &mut doc.content {
+            Content::Array(view) => Some(&mut **view),
+            _ => None,
+        })
     }
 
     fn text_doc(&self, title: &str) -> Option<u64> {
@@ -1666,6 +1691,7 @@ impl Editors {
     pub fn poll_background(&mut self, ctx: &egui::Context) {
         self.poll_rewrap();
         self.poll_loads(ctx);
+        self.profile.poll();
         self.poll_diffs(ctx);
         self.poll_merges();
     }
@@ -2704,6 +2730,7 @@ impl Editors {
         }
         if let (Some((line, delta)), Some(path)) = (settle(buf, hl, lang, &mut self.lsp, folds, ranges), &buf.path) {
             self.marks.shift(path, line, delta);
+            self.profile.shift(path, line, delta);
             self.bookmarks.shift(path, line, delta);
             self.tests.edited(path, line, delta);
         }
@@ -2828,6 +2855,7 @@ impl Editors {
             }
             if let (Some((line, delta)), Some(path)) = (settle(buf, hl, lang, &mut self.lsp, folds, ranges), &buf.path) {
                 self.marks.shift(path, line, delta);
+                self.profile.shift(path, line, delta);
                 self.bookmarks.shift(path, line, delta);
             self.tests.edited(path, line, delta);
             }
@@ -2967,6 +2995,7 @@ impl Editors {
         let styled = doc.style_cache.get(buf, list, &settings.word_separators, &ctx);
         let bookmarked = path.as_deref().map(|p| self.bookmarks.lines(p)).unwrap_or_default();
         let stopped = path.as_deref().and_then(|p| self.marks.stopped_line(p));
+        let heat = self.profile.lines(path.as_deref(), buf).to_vec();
         let band = self.marks.band.as_ref().filter(|b| path.is_none() && buf.read_only && b.0 == buf.title).map(|b| b.1);
         let (mut bp_action, bp_w) = (None, glyph_w * 2.2 + 2.0);
         let (test_marks, mut test_click) = (path.as_deref().and_then(|p| self.tests.of(p)).cloned(), None);
@@ -3839,6 +3868,10 @@ impl Editors {
                             let tint = Rect::from_min_max(pos2(clip.left() + bp_w, y - line_h / 2.0), pos2(gutter.right() - 8.0, y + line_h / 2.0));
                             painter.rect_filled(tint, CornerRadius::ZERO, ui::with_alpha(if *hits > 0 { theme.added } else { theme.deleted }, 0.22));
                         }
+                        if let Ok(at) = heat.binary_search_by_key(&line, |h| h.line) {
+                            let tint = Rect::from_min_max(pos2(clip.left() + bp_w, y - line_h / 2.0), pos2(gutter.right() - 8.0, y + line_h / 2.0));
+                            painter.rect_filled(tint, CornerRadius::ZERO, heat[at].color(theme));
+                        }
                         let test = test_at(line);
                         let bulb = bulb_line.filter(|b| b.0 == line && test.is_none() && !marks.as_ref().is_some_and(|m| m.0.iter().any(|bp| bp.line == line)));
                         if bookmarked.contains(&line) {
@@ -3870,6 +3903,10 @@ impl Editors {
                             let icon = if closed { icons::CARET_RIGHT } else { icons::CARET_DOWN };
                             painter.text(pos2(fold_x + glyph_w / 2.0, y), Align2::CENTER_CENTER, icon, FontId::proportional(settings.font_size - 2.0), theme.text_dim);
                         }
+                    }
+                    let hot = pointer.filter(|_| over_gutter).map(|pos| row_at(pos.y).0).and_then(|line| heat.iter().find(|h| h.line == line));
+                    if let Some(hot) = hot {
+                        resp.clone().on_hover_text_at_pointer(hot.tip());
                     }
                     if let Some(line) = ai.as_ref().and_then(|s| s.arrow).filter(|l| (first..last).contains(l)) {
                         let y = origin.y + top_of(line) as f32 * line_h + line_h / 2.0;
