@@ -6,6 +6,8 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.32] - 2026-12-30
+
 ### Added
 
 - Halo tells you when an AI session you are not looking at finishes, ends or
