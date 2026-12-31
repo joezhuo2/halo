@@ -656,6 +656,24 @@ pub struct FolderState {
 
 const KEEP_FOLDER_STATES: usize = 50;
 
+fn merge_changed<V: Clone + PartialEq>(mine: &mut BTreeMap<PathBuf, V>, known: &mut BTreeMap<PathBuf, V>, disk: &mut BTreeMap<PathBuf, V>, open: &Path) {
+    let folders: std::collections::BTreeSet<_> = mine.keys().chain(known.keys()).cloned().collect();
+    for folder in folders {
+        match mine.get(&folder) {
+            now if now == known.get(&folder) => {}
+            Some(value) => drop(disk.insert(folder, value.clone())),
+            None => drop(disk.remove(&folder)),
+        }
+    }
+    let here = mine.remove(open);
+    mine.clone_from(disk);
+    match here {
+        Some(value) => drop(mine.insert(open.to_path_buf(), value)),
+        None => drop(mine.remove(open)),
+    }
+    known.clone_from(mine);
+}
+
 fn merge_states(mine: &mut BTreeMap<PathBuf, FolderState>, theirs: BTreeMap<PathBuf, FolderState>) {
     for (key, state) in theirs {
         if mine.get(&key).is_none_or(|m| m.used < state.used) {
@@ -693,6 +711,10 @@ pub struct Session {
     pub style_marks: crate::editor::mark_style::Files,
     pub bookmarks: BTreeMap<PathBuf, crate::editor::bookmarks::Files>,
     pub hotkey_files: crate::editor::hotkey_files::Saved,
+    #[serde(skip)]
+    pub known_bookmarks: BTreeMap<PathBuf, crate::editor::bookmarks::Files>,
+    #[serde(skip)]
+    pub known_hotkey_files: crate::editor::hotkey_files::Saved,
     pub python: BTreeMap<PathBuf, PathBuf>,
     pub layouts: crate::editor::layouts::Saved,
     pub layout: crate::workbench::Workbench,
@@ -724,6 +746,8 @@ impl Default for Session {
             style_marks: BTreeMap::new(),
             bookmarks: BTreeMap::new(),
             hotkey_files: BTreeMap::new(),
+            known_bookmarks: BTreeMap::new(),
+            known_hotkey_files: BTreeMap::new(),
             python: BTreeMap::new(),
             layouts: BTreeMap::new(),
             layout: Default::default(),
@@ -742,7 +766,10 @@ impl Session {
     }
 
     pub fn load() -> Self {
-        read(&Self::path()).unwrap_or_default()
+        let mut session: Self = read(&Self::path()).unwrap_or_default();
+        session.known_bookmarks.clone_from(&session.bookmarks);
+        session.known_hotkey_files.clone_from(&session.hotkey_files);
+        session
     }
 
     fn on_disk() -> Option<Self> {
@@ -757,10 +784,14 @@ impl Session {
         if let Some(mut disk) = Self::on_disk() {
             merge_states(&mut self.folder_states, std::mem::take(&mut disk.folder_states));
             (self.recent, self.recent_files) = (disk.recent.clone(), disk.recent_files.clone());
+            let open = self.folder.clone().unwrap_or_default();
+            merge_changed(&mut self.bookmarks, &mut self.known_bookmarks, &mut disk.bookmarks, &open);
+            merge_changed(&mut self.hotkey_files, &mut self.known_hotkey_files, &mut disk.hotkey_files, &open);
             if crate::windows::secondary() {
                 disk.folder_states = self.folder_states.clone();
                 return write(&Self::path(), &disk);
             }
+            return write(&Self::path(), &Self { bookmarks: disk.bookmarks, hotkey_files: disk.hotkey_files, ..self.clone() });
         }
         if !crate::windows::secondary() {
             write(&Self::path(), self);
@@ -844,6 +875,25 @@ mod tests {
         });
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pins_of_two_windows_are_all_kept() {
+        let map = |list: &[(&str, u8)]| list.iter().map(|(f, v)| (PathBuf::from(f), *v)).collect::<BTreeMap<_, _>>();
+        let mut disk = map(&[("a", 1), ("b", 1), ("gone", 1)]);
+        let (mut one, mut two) = (disk.clone(), disk.clone());
+        let (mut one_known, mut two_known) = (disk.clone(), disk.clone());
+        two.insert("b".into(), 2);
+        two.insert("new".into(), 2);
+        two.remove(Path::new("gone"));
+        merge_changed(&mut two, &mut two_known, &mut disk, Path::new("b"));
+        assert_eq!(disk, map(&[("a", 1), ("b", 2), ("new", 2)]));
+        one.insert("a".into(), 3);
+        merge_changed(&mut one, &mut one_known, &mut disk, Path::new("a"));
+        assert_eq!(disk, map(&[("a", 3), ("b", 2), ("new", 2)]));
+        assert_eq!((&one, &one_known), (&disk, &disk));
+        merge_changed(&mut two, &mut two_known, &mut disk, Path::new("b"));
+        assert_eq!(two, map(&[("a", 3), ("b", 2), ("new", 2)]));
     }
 
     #[test]
