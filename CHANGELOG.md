@@ -22,41 +22,41 @@ All notable changes to Halo are documented here. The format follows
 - Edits in a search editor go back to the files: change, add or remove result
   lines from any number of files and press `Ctrl+S` to save them all. A file
   that changed since the search is skipped with a message, and its edits stay
-  in the tab. (#121)
+  in the tab (#121).
 - Import settings, keyboard shortcuts and snippets from VS Code (also Insiders,
   VSCodium and Cursor) with Preferences: Import from VS Code... Halo offers it
   on the first start of a new install, asks before it replaces anything you
-  already set, and shows what was imported and what was skipped. (#122)
-- **File history slider:** drag through every commit and local save of a file
+  already set, and shows what was imported and what was skipped (#122).
+- File history slider: drag through every commit and local save of a file
   in time order and see what each step changed. Open it with the slider button
   in the Timeline or with Go Through File History (#130).
-- **Git bisect:** pick a good commit, a bad commit and a test command, and Halo
+- Git bisect: pick a good commit, a bad commit and a test command, and Halo
   finds the commit that broke it, with the progress marked in the commit graph.
   It runs in a temporary worktree, so your files and branch are not touched
   (#133).
 - The worst error or warning of a line is shown as text at the end of the
   line, cut short with an ellipsis when it does not fit. Settings > Problems >
-  Inline Problems turns it off. (#117)
+  Inline Problems turns it off (#117).
 - Vim mode has text objects for words, quotes, brackets, tags and paragraphs,
   registers, marks, visual block mode (`Ctrl+V`) and `:s` with ranges and the
   flags `g`, `i`, `I`, `c`, `n` and `e`. `.` also repeats visual mode
-  changes, and one undo takes back a whole insert or `c` change. (#123)
+  changes, and one undo takes back a whole insert or `c` change (#123).
 - Files can be pinned to hotkeys: `Ctrl+Alt+P` pins the current file, `Alt+1`
   to `Alt+9` open the pinned files, and `Alt+0` shows the list to reorder or
-  remove them. Each folder keeps its own list. (#134)
+  remove them. Each folder keeps its own list (#134).
 - `.safetensors` and `.gguf` files open as a list of their tensors (name,
   shape, type, size) and their metadata, with a filter and sorting. Only the
-  header is read, so large models open at once. (#128)
+  header is read, so large models open at once (#128).
 - The Process Explorer shows the load and video memory of each graphics card
   and of each process that Halo started. It measures only while it is
-  visible. (#129)
+  visible (#129).
 - Profile: Open Results File tints the hot lines of `perf.data`, `perf script`
   text, collapsed stacks and `.cpuprofile` files beside the line numbers, with
-  the percentages on hover. Profile: Clear Results removes them. (#131)
+  the percentages on hover. Profile: Clear Results removes them (#131).
 - While a program is paused, an array, matrix or pointer can open as a table
   or a heatmap, from the Variables view, a watch, a hover or Debug: Open Array
-  View. Only the visible part is loaded, and it updates at each stop. (#132)
-- **View: Open Assembly to the Side** shows the assembly of a C, C++, Rust or
+  View. Only the visible part is loaded, and it updates at each stop (#132).
+- View: Open Assembly to the Side shows the assembly of a C, C++, Rust or
   CUDA file (PTX for `.cu`) next to it and highlights the matching lines both
   ways. It compiles on this computer again at each save, with the flags from
   `compile_commands.json` when there is one (#119).
