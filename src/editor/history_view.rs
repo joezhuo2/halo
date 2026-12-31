@@ -28,7 +28,7 @@ const BAR: f32 = 68.0;
 type PageKey = (String, String);
 type Listed = (Vec<Item>, bool);
 type Want = (Arc<Vec<Item>>, Vec<usize>);
-type Text = Result<(Arc<str>, bool), String>;
+type Text = Result<(Arc<str>, Kept), String>;
 type Aligning = (PageKey, Arc<Page>, Receiver<Vec<Hunk>>);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,12 +37,20 @@ struct Row {
     new: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Kept {
+    #[default]
+    Whole,
+    Latin,
+    Damaged,
+}
+
 #[derive(Default)]
 struct Page {
     text: Arc<str>,
     old: Rope,
     new: Rope,
-    latin: bool,
+    kept: Kept,
     hunks: Vec<Hunk>,
     rows: Vec<Row>,
     changes: Vec<usize>,
@@ -64,9 +72,18 @@ fn key_of(items: &[Item], at: usize) -> PageKey {
     (id_of(&items[at]), at.checked_sub(1).map(|p| id_of(&items[p])).unwrap_or_default())
 }
 
+fn decode(bytes: &[u8]) -> (String, Kept) {
+    let encoding = Encoding::detect(bytes);
+    match encoding.decode(bytes) {
+        (text, false) => (text, Kept::Whole),
+        (_, true) if encoding == Encoding::Utf8 && bytes.utf8_chunks().all(|chunk| chunk.valid().is_ascii()) => (Encoding::Latin1.decode(bytes).0, Kept::Latin),
+        (text, true) => (text, Kept::Damaged),
+    }
+}
+
 fn read(dir: &Path, item: &Item) -> Text {
-    let (text, latin) = match item {
-        Item::Saved(_, path) => (history::snapshot_text(path)?, false),
+    let (text, kept) = match item {
+        Item::Saved(_, path) => (history::snapshot_text(path)?, Kept::Whole),
         Item::Commit(entry) => {
             let bytes = match crate::git::read_bytes(dir, &["cat-file", "blob", &format!("{}:{}", entry.hash, entry.name)]) {
                 Ok(bytes) => bytes,
@@ -75,10 +92,7 @@ fn read(dir: &Path, item: &Item) -> Text {
                     _ => return Err(error),
                 },
             };
-            match Encoding::detect(&bytes).decode(&bytes) {
-                (_, true) => (Encoding::Latin1.decode(&bytes).0, true),
-                decoded => decoded,
-            }
+            decode(&bytes)
         }
     };
     if text.len() > MAX_TEXT {
@@ -87,7 +101,7 @@ fn read(dir: &Path, item: &Item) -> Text {
     if text.as_bytes().iter().take(8000).any(|b| *b == 0) {
         return Err("This version is a binary file.".into());
     }
-    Ok((text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n").into(), latin))
+    Ok((text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n").into(), kept))
 }
 
 fn rows(hunks: &[Hunk], lines: usize) -> (Vec<Row>, Vec<usize>) {
@@ -108,7 +122,7 @@ fn rows(hunks: &[Hunk], lines: usize) -> (Vec<Row>, Vec<usize>) {
 }
 
 fn build(kind: Option<crate::secrets::Kind>, before: Option<Text>, after: Text) -> Page {
-    let (after, latin) = match after {
+    let (after, kept) = match after {
         Ok(after) => after,
         Err(note) => return Page { note: Some(note), ..Page::default() },
     };
@@ -125,7 +139,7 @@ fn build(kind: Option<crate::secrets::Kind>, before: Option<Text>, after: Text) 
         secret: [&before, &after].map(|text| crate::secrets::line_states(kind, text.lines())),
         note: rows.is_empty().then(|| "The file is empty in this version.".to_owned()),
         text: after,
-        latin,
+        kept,
         hunks,
         rows,
         changes,
@@ -365,7 +379,7 @@ impl HistoryView {
         if let Some(Item::Saved(_, path)) = self.items.get(self.at) {
             return Ok(path.clone());
         }
-        let temp = if page.latin { Temp::latin(&page.new) } else { Temp::text(&page.new) }.map_err(|e| format!("Cannot prepare this version: {e}"))?;
+        let temp = if page.kept == Kept::Latin { Temp::latin(&page.new) } else { Temp::text(&page.new) }.map_err(|e| format!("Cannot prepare this version: {e}"))?;
         let path = temp.0.clone();
         self.temps.push(temp);
         Ok(path)
@@ -482,15 +496,20 @@ impl HistoryView {
         let mut right = line.right();
         let usable = page.as_deref().is_some_and(|p| p.note.is_none());
         let changed = page.as_deref().is_some_and(|p| !p.changes.is_empty());
+        let damaged = page.as_deref().is_some_and(|p| p.kept == Kept::Damaged);
         let buttons = [
-            (icons::ARROW_COUNTER_CLOCKWISE, "Restore This Version in the Editor", usable),
+            (icons::ARROW_COUNTER_CLOCKWISE, "Restore This Version in the Editor", usable && !damaged),
             (icons::GIT_DIFF, "Compare with the Current File", usable),
             (icons::ARROW_DOWN, "Next Change", changed),
         ];
         for (index, (icon, tip, on)) in buttons.into_iter().enumerate() {
             let spot = Rect::from_center_size(pos2(right - 11.0, line.center().y), vec2(22.0, 22.0));
             right -= 26.0;
-            let hit = ui.scope_builder(UiBuilder::new().max_rect(spot), |ui| ui.add_enabled_ui(on, |ui| ui::icon_button(ui, theme, icon, 22.0, false, tip)).inner.clicked()).inner;
+            let hit = ui.scope_builder(UiBuilder::new().max_rect(spot), |ui| {
+                let button = ui.add_enabled_ui(on, |ui| ui::icon_button(ui, theme, icon, 22.0, false, tip)).inner;
+                let button = if index == 0 && damaged { button.on_disabled_hover_text("Halo cannot restore this version: some of its bytes are not valid text.") } else { button };
+                button.clicked()
+            }).inner;
             let Some(page) = page.as_deref().filter(|_| hit) else { continue };
             match index {
                 0 | 1 => self.act(index == 0, page, cmds),
@@ -644,7 +663,7 @@ mod tests {
     use std::time::Instant;
 
     fn page(before: &str, after: &str) -> Page {
-        build(None, Some(Ok((before.into(), false))), Ok((after.into(), false)))
+        build(None, Some(Ok((before.into(), Kept::Whole))), Ok((after.into(), Kept::Whole)))
     }
 
     fn frame(ctx: &egui::Context, view: &mut HistoryView, key: Option<Key>) {
@@ -713,6 +732,14 @@ mod tests {
     }
 
     #[test]
+    fn one_stray_byte_does_not_turn_utf_8_into_latin_1() {
+        assert_eq!(decode("caf\u{e9}".as_bytes()), ("caf\u{e9}".to_owned(), Kept::Whole));
+        assert_eq!(decode(b"caf\xe9 x"), ("caf\u{e9} x".to_owned(), Kept::Latin));
+        assert_eq!(decode(b"caf\xc3\xa9 \xe9 x"), ("caf\u{e9} \u{fffd} x".to_owned(), Kept::Damaged));
+        assert_eq!(decode(b"\xff\xfea\0b"), ("a".to_owned(), Kept::Damaged));
+    }
+
+    #[test]
     fn files_with_the_same_name_get_their_own_tabs() {
         let [a, b] = ["a", "b"].map(|folder| title(&std::env::temp_dir().join(folder).join("mod.rs")));
         assert!(a.starts_with("mod.rs (History, ") && a.ends_with("a)") && b.ends_with("b)"), "{a} {b}");
@@ -724,7 +751,7 @@ mod tests {
         let shown: Vec<_> = page.rows.iter().map(|r| (r.old, r.new)).collect();
         assert_eq!(shown, [(Some(0), Some(0)), (Some(1), None), (None, Some(1)), (None, Some(2)), (Some(2), Some(3))]);
         assert_eq!((page.changes.as_slice(), page.added, page.removed), (&[1][..], 2, 1));
-        let first = build(None, None, Ok(("a\nb\n".into(), false)));
+        let first = build(None, None, Ok(("a\nb\n".into(), Kept::Whole)));
         assert!(first.changes.is_empty() && first.rows.len() == 2);
         let gone = self::page("a\nb\n", "");
         assert!(gone.rows.iter().all(|r| r.new.is_none()) && gone.rows.len() == 2);
