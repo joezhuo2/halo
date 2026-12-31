@@ -656,6 +656,11 @@ impl Editors {
         })
     }
 
+    #[cfg(test)]
+    pub fn has_title(&self, title: &str) -> bool {
+        self.docs.values().any(|doc| doc.buf.title.ends_with(title))
+    }
+
     pub fn finish_loading(&mut self, path: &Path) {
         if let Some(id) = self.find_doc(path) {
             self.load_now(id);
