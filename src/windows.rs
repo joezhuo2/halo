@@ -149,46 +149,14 @@ pub fn wait_for_input(_time: Duration) {}
 
 #[cfg(windows)]
 pub fn drop_alt_codes(events: &mut Vec<egui::Event>) {
-    use std::sync::atomic::{AtomicU16, Ordering};
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn SetWindowsHookExW(id: i32, hook: unsafe extern "system" fn(i32, usize, isize) -> isize, module: isize, thread: u32) -> isize;
-        fn CallNextHookEx(hook: isize, code: i32, w: usize, l: isize) -> isize;
+        fn GetKeyState(key: i32) -> i16;
     }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentThreadId() -> u32;
+    if events.iter().any(|event| matches!(event, egui::Event::Key { modifiers, .. } if modifiers.alt && !modifiers.ctrl)) {
+        let held = (0..10).filter(|digit| unsafe { GetKeyState(0x60 + digit) } < 0).fold(0, |held, digit| held | 1 << digit);
+        without_alt_codes(events, held);
     }
-    #[repr(C)]
-    struct Message {
-        _hwnd: isize,
-        id: u32,
-        w: usize,
-    }
-    const GETMESSAGE: i32 = 3;
-    const KEYDOWN: u32 = 0x100;
-    const SYSKEYDOWN: u32 = 0x104;
-    static HOOK: std::sync::Once = std::sync::Once::new();
-    static NUMPAD: AtomicU16 = AtomicU16::new(0);
-    unsafe extern "system" fn hook(code: i32, w: usize, l: isize) -> isize {
-        if code >= 0 {
-            let message = unsafe { &*(l as *const Message) };
-            if matches!(message.id, KEYDOWN | SYSKEYDOWN) {
-                let held = NUMPAD.load(Ordering::Relaxed);
-                let held = match message.w {
-                    key @ 0x30..=0x39 => held & !(1 << (key - 0x30)),
-                    key @ 0x60..=0x69 => held | 1 << (key - 0x60),
-                    _ => held,
-                };
-                NUMPAD.store(held, Ordering::Relaxed);
-            }
-        }
-        unsafe { CallNextHookEx(0, code, w, l) }
-    }
-    HOOK.call_once(|| {
-        unsafe { SetWindowsHookExW(GETMESSAGE, hook, 0, GetCurrentThreadId()) };
-    });
-    without_alt_codes(events, NUMPAD.load(Ordering::Relaxed));
 }
 
 #[cfg(not(windows))]
