@@ -956,12 +956,15 @@ what it searches:
   arrays, a pointer once you type its length or shape (`64`, `8x8`), and
   Python lists, NumPy arrays and PyTorch tensors. Arrays with more than two
   dimensions show one slice at a time. Only the visible part is loaded, and
-  the heatmap colours span the values loaded so far.
+  the heatmap colours span the values loaded so far. NaN and infinity are grey.
 - **Profiler results:** Profile: Open Results File reads `perf.data` (it runs
   `perf script`, on Linux or in a WSL folder, only in a trusted folder),
   `perf script` text, collapsed stacks and `.cpuprofile` files. Hot lines are
   tinted beside their line numbers; hover for the percentages. A profile
-  without line numbers tints the function's first line instead.
+  without line numbers tints the function's first line instead. A profile from
+  another folder or machine matches a file when the last three parts of the
+  path agree. `perf` is stopped after five minutes, or when another profile is
+  opened.
 - **Tasks** from `.vscode/tasks.json`, plus npm, yarn, pnpm, bun and cargo
   tasks found in the folder. `Ctrl+Shift+B` runs the build task. Problem
   matchers send compiler errors to the Problems panel.

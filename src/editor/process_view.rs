@@ -149,6 +149,19 @@ fn load_text(load: Option<f32>) -> String {
     load.map_or("-".into(), |load| format!("{load:.1}"))
 }
 
+const COLUMNS: [(&str, f32); 5] = [("CPU %", 80.0), ("Memory", 90.0), ("GPU %", 80.0), ("VRAM", 90.0), ("PID", 80.0)];
+
+fn columns(width: f32, gpu: bool) -> Vec<usize> {
+    let mut shown = if gpu { vec![0, 1, 2, 3, 4] } else { vec![0, 1, 4] };
+    for hidden in [4, 3, 2, 1, 0] {
+        if shown.iter().map(|c| COLUMNS[*c].1).sum::<f32>() + 200.0 <= width {
+            break;
+        }
+        shown.retain(|c| *c != hidden);
+    }
+    shown
+}
+
 impl ProcessView {
     pub fn open(ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
@@ -184,12 +197,17 @@ impl ProcessView {
             let load = card.load.map_or(String::new(), |load| format!("{load:.0}% load   "));
             let text = format!("{load}{} of {} VRAM", size_label(card.used), size_label(card.size));
             let meter = Rect::from_center_size(pos2(row.right() - 52.0, row.center().y), vec2(80.0, 4.0));
-            let shown = ui::fit(ui, pos2(meter.left() - 12.0, row.center().y), Align2::RIGHT_CENTER, &text, font.clone(), theme.text_dim, (row.width() * 0.5).max(0.0));
+            let narrow = row.width() < 500.0;
+            let end = if narrow { row.right() } else { meter.left() };
+            let shown = ui::fit(ui, pos2(end - 12.0, row.center().y), Align2::RIGHT_CENTER, &text, font.clone(), theme.text_dim, (row.width() * 0.5).max(0.0));
             ui::fit(ui, row.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, &card.name, font.clone(), theme.text, shown.left() - row.left() - 24.0);
+            top = row.bottom();
+            if narrow {
+                continue;
+            }
             ui.painter().rect_filled(meter, CornerRadius::same(2), theme.hover);
             let share = card.load.unwrap_or(0.0) / 100.0;
             ui.painter().rect_filled(Rect::from_min_size(meter.min, vec2(meter.width() * share, meter.height())), CornerRadius::same(2), theme.accent);
-            top = row.bottom();
         }
         top
     }
@@ -210,16 +228,14 @@ impl ProcessView {
         let row_h = 24.0;
         let top = self.cards(ui, theme, rect, &font);
         let header = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), row_h + 4.0));
-        let mut columns = vec![("CPU %", 80.0), ("Memory", 90.0), ("PID", 80.0)];
-        if self.gpu.is_some() {
-            columns.splice(2..2, [("GPU %", 80.0), ("VRAM", 90.0)]);
-        }
-        let right = |index: usize| header.right() - 40.0 - columns[index + 1..].iter().map(|c| c.1).sum::<f32>();
+        let columns = columns(rect.width(), self.gpu.is_some());
+        let right = |index: usize| header.right() - 40.0 - columns[index + 1..].iter().map(|c| COLUMNS[*c].1).sum::<f32>();
+        let names = header.right() - 40.0 - columns.iter().map(|c| COLUMNS[*c].1).sum::<f32>();
         ui.painter().rect_filled(header, CornerRadius::ZERO, theme.panel);
         ui.painter().hline(header.x_range(), header.bottom() - 0.5, Stroke::new(1.0, theme.border));
         ui.painter().text(header.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "Name", font.clone(), theme.text_dim);
-        for (index, (label, _)) in columns.iter().enumerate() {
-            ui.painter().text(pos2(right(index) - 8.0, header.center().y), Align2::RIGHT_CENTER, *label, font.clone(), theme.text_dim);
+        for (index, column) in columns.iter().enumerate() {
+            ui.painter().text(pos2(right(index) - 8.0, header.center().y), Align2::RIGHT_CENTER, COLUMNS[*column].0, font.clone(), theme.text_dim);
         }
         let body = rect.with_min_y(header.bottom());
         let mut killed = None;
@@ -232,21 +248,21 @@ impl ProcessView {
                     let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
                     let name = if range.start + index == 0 { format!("{} (Halo)", row.name) } else { row.name.clone() };
                     let x = r.left() + 12.0 + row.depth as f32 * 16.0;
-                    ui::fit(ui, pos2(x, r.center().y), Align2::LEFT_CENTER, &name, font.clone(), theme.text, right(0) - columns[0].1 - 8.0 - x);
-                    let mut cells = vec![format!("{:.1}", row.cpu), size_label(row.mem), row.pid.to_string()];
+                    ui::fit(ui, pos2(x, r.center().y), Align2::LEFT_CENTER, &name, font.clone(), theme.text, names - 8.0 - x);
+                    let mut cells = [format!("{:.1}", row.cpu), size_label(row.mem), String::new(), String::new(), row.pid.to_string()];
                     if let Some(gpu) = &self.gpu {
                         let share = gpu.processes.get(&row.pid).copied().unwrap_or_default();
                         let load = if share.load.is_none() && gpu.processes.values().any(|p| p.load.is_some()) { Some(0.0) } else { share.load };
-                        cells.splice(2..2, [load_text(load), size_label(share.memory)]);
+                        (cells[2], cells[3]) = (load_text(load), size_label(share.memory));
                     }
-                    for (k, cell) in cells.into_iter().enumerate() {
-                        painter.text(pos2(right(k) - 8.0, r.center().y), Align2::RIGHT_CENTER, cell, font.clone(), theme.text_dim);
+                    for (k, column) in columns.iter().enumerate() {
+                        painter.text(pos2(right(k) - 8.0, r.center().y), Align2::RIGHT_CENTER, &cells[*column], font.clone(), theme.text_dim);
                     }
                     if row.depth == 0 {
                         continue;
                     }
                     let button = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(22.0, 22.0));
-                    if ui.scope_builder(UiBuilder::new().max_rect(button), |ui| ui::icon_button(ui, theme, icons::X, 20.0, false, "Kill Process").clicked()).inner {
+                    if ui::icon_button(&mut ui.new_child(UiBuilder::new().max_rect(button)), theme, icons::X, 20.0, false, "Kill Process").clicked() {
                         killed = Some((row.pid, row.name.clone()));
                     }
                 }
@@ -267,6 +283,12 @@ mod tests {
 
     fn raw(pid: u32, ppid: u32, cpu: f64) -> Raw {
         Raw { pid, ppid, name: format!("p{pid}"), cpu, mem: 0 }
+    }
+
+    #[test]
+    fn hides_columns_before_the_names_in_a_narrow_split() {
+        assert_eq!((columns(900.0, true), columns(900.0, false)), (vec![0, 1, 2, 3, 4], vec![0, 1, 4]));
+        assert_eq!((columns(460.0, true), columns(400.0, false), columns(150.0, true)), (vec![0, 1, 2], vec![0, 1], vec![]));
     }
 
     #[test]

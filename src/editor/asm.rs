@@ -406,7 +406,7 @@ struct Outcome {
     result: Result<Vec<Row>, String>,
 }
 
-fn stop(child: &mut std::process::Child) {
+pub(super) fn stop(child: &mut std::process::Child) {
     #[cfg(windows)]
     let _ = crate::terminal::hidden_command("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
     #[cfg(not(windows))]

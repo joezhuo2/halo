@@ -177,7 +177,7 @@ fn python_text(result: &str) -> Option<Value> {
 fn describe(expression: &str) -> String {
     format!(
         "(lambda a:__import__('json').dumps(['array',[int(n) for n in a.shape],str(a.dtype)] if hasattr(a,'shape') and hasattr(a,'dtype') else \
-         ['list',(lambda s:[s[0],max(len(r) for r in a[:1000] if isinstance(r,(list,tuple)))] if len(s)==2 else s)((lambda f:f(f,a,0))(lambda f,x,d:[len(x)]+(f(f,x[0],d+1) if d<{} and len(x) and isinstance(x[0],(list,tuple)) else []))),type(a).__name__] \
+         ['list',(lambda s:[s[0],max(len(r) for r in a[:{MAX_ROWS}] if isinstance(r,(list,tuple)))] if len(s)==2 else s)((lambda f:f(f,a,0))(lambda f,x,d:[len(x)]+(f(f,x[0],d+1) if d<{} and len(x) and isinstance(x[0],(list,tuple)) else []))),type(a).__name__] \
          if isinstance(a,(list,tuple,range)) else ['other',[],type(a).__name__]))({expression})",
         MAX_DIMS - 1
     )
@@ -323,7 +323,10 @@ impl ArrayView {
             (Ok(body), _) => body,
             (Err(message), Ask::Look | Ask::Describe | Ask::Cast(_)) => return self.fail(format!("\"{}\" is not available here. {message}", self.expression)),
             (Err(message), _) if self.probing => return self.fail(format!("The values of \"{}\" could not be read. {message}", self.expression)),
-            (Err(message), _) => return self.note = Some(format!("Some values could not be read. {message}")),
+            (Err(message), _) => {
+                self.old.clear();
+                return self.note = Some(format!("Some values could not be read. {message}"));
+            }
         };
         match ask {
             Ask::Look => self.looked(&body),
@@ -335,6 +338,7 @@ impl ArrayView {
             Ask::Page { path, start, hops } => self.paged(path, start, hops, &body),
             Ask::Block { lead, row, column } => {
                 let Some(Value::Array(rows)) = body["result"].as_str().and_then(python_text) else {
+                    self.old.clear();
                     return self.note = Some("Some values are too long to show.".into());
                 };
                 let cells = |list: &Value, from: usize| list.as_array().into_iter().flatten().enumerate().map(|(i, v)| (from + i, cell(v.as_str().unwrap_or_default()))).collect::<Vec<_>>();
@@ -683,6 +687,7 @@ impl ArrayView {
                         if hot {
                             let color = match (found, range) {
                                 (Some(Some((_, Some(value)))), Some((low, high))) => heat(theme, if high > low { ((value - low) / (high - low)) as f32 } else { 0.5 }),
+                                (Some(Some((text, None))), _) if !text.is_empty() => ui::mix(theme.panel, theme.text_dim, 0.5),
                                 _ => theme.panel,
                             };
                             painter.rect_filled(r.shrink(0.5), CornerRadius::ZERO, if paused { color } else { ui::mix(color, theme.bg, 0.4) });
@@ -850,6 +855,10 @@ mod tests {
         let next = Now::Paused((1, 2, 7), true);
         draw(&ctx, &mut view);
         assert_eq!(view.requests(next)[0].0, Ask::Describe);
+        answer(&mut view, Ask::Describe, r#"'["array", [2, 100000, 5000], "torch.float32"]'"#);
+        assert_eq!(at(&view, 1, 0).as_deref(), Some("-3"));
+        view.receive(view.ticket, asked[0].0.clone(), Err("busy".into()));
+        assert!(at(&view, 1, 0).is_none() && view.note.is_some());
         view.receive(view.ticket, Ask::Describe, Err("NameError: m".into()));
         assert!(matches!(&view.phase, Phase::Failed(text) if text.contains("NameError")) && view.cells.is_empty() && view.old.is_empty());
         draw(&ctx, &mut view);

@@ -7,12 +7,18 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 const MAX_TEXT: u64 = 2 << 30;
 const MAX_JSON: u64 = 256 << 20;
 const MAX_LINE: u64 = 1 << 20;
 const MAX_PLACES: usize = 1_000_000;
+const MAX_STATES: usize = 64;
+const PERF_LIMIT: Duration = Duration::from_secs(300);
+const STOPPED: &str = "The profile was not read to the end.";
 const UNKNOWN: &str = "Halo opens perf.data files, perf script text, collapsed stacks and .cpuprofile files.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -44,11 +50,11 @@ pub struct Profile {
 }
 
 impl Profile {
-    fn add(&mut self, frames: &[Frame], weight: f64) {
+    fn add(&mut self, frames: &[Frame], weight: f64, samples: u64) {
         if frames.is_empty() || !weight.is_finite() || weight <= 0.0 {
             return;
         }
-        self.samples += 1;
+        self.samples = self.samples.saturating_add(samples);
         self.weight += weight;
         let mut seen = HashSet::new();
         for (index, frame) in frames.iter().enumerate() {
@@ -113,20 +119,38 @@ impl Profile {
         }
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let text = buf.rope.to_string();
-        let mut owners: HashMap<&str, bool> = HashMap::new();
-        for owner in wanted.values().flatten().filter_map(|w| w.0.as_deref()) {
-            owners.entry(owner).or_insert_with(|| owner == stem || words(&text).any(|word| word == owner));
-        }
-        let mut out = vec![];
+        let known: HashSet<&str> = words(&text).collect();
+        let mut above: Vec<(usize, &str)> = vec![];
+        let mut found = vec![];
         for (at, line) in text.lines().enumerate() {
-            let Some(costs) = defines(line).and_then(|name| wanted.get(name)) else { continue };
+            let bare = line.trim();
+            if bare.is_empty() || bare.starts_with(['#', '/', '*', '{']) || ["public:", "private:", "protected:"].contains(&bare) {
+                continue;
+            }
+            let indent = line.len() - line.trim_start().len();
+            while above.last().is_some_and(|(depth, _)| *depth >= indent) {
+                above.pop();
+            }
+            if let Some((name, costs)) = defines(line).and_then(|name| wanted.get_key_value(name)) {
+                let before = bare.split(*name).next().unwrap_or_default().trim_end();
+                let before = if before.ends_with("::") || before.starts_with("func (") { before } else { "" };
+                let around = above.iter().rev().take(16).map(|(_, line)| *line);
+                let scope: HashSet<&str> = around.chain([before]).flat_map(words).filter(|word| !word.is_empty()).collect();
+                found.push((at, *name, costs, scope));
+            }
+            above.push((indent, line));
+        }
+        let taken: HashSet<(&str, &str)> = found.iter().flat_map(|(_, name, costs, scope)| costs.iter().filter_map(|c| c.0.as_deref()).filter(move |o| scope.contains(o)).map(move |o| (*name, o))).collect();
+        let mut out = vec![];
+        for (at, name, costs, scope) in &found {
+            let fits = |owner: &str| scope.contains(owner) || !taken.contains(&(*name, owner)) && (owner == stem || scope.is_empty() && known.contains(owner));
             let mut sum = Cost::default();
-            for (_, cost) in costs.iter().filter(|(owner, _)| owner.as_deref().is_none_or(|o| owners[o])) {
+            for (_, cost) in costs.iter().filter(|(owner, _)| owner.as_deref().is_none_or(fits)) {
                 sum = Cost { own: sum.own + cost.own, total: sum.total + cost.total };
             }
             if sum.total > 0.0 {
                 sum.total = sum.total.min(self.weight);
-                out.push((at, sum));
+                out.push((*at, sum));
             }
         }
         out
@@ -138,7 +162,8 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn clean(path: &str) -> String {
-    let path = path.strip_prefix("file://").unwrap_or(path).replace('\\', "/");
+    let url = path.strip_prefix("file://").map(|rest| crate::live_server::decode(rest).unwrap_or_else(|| rest.to_owned()));
+    let path = url.as_deref().unwrap_or(path).replace('\\', "/");
     let path = if path.as_bytes().get(2) == Some(&b':') { path.trim_start_matches('/').to_owned() } else { path };
     let path = path.trim_start_matches("./").to_owned();
     if cfg!(windows) { path.to_lowercase() } else { path }
@@ -150,7 +175,7 @@ fn likeness(file: &str, target: &str) -> usize {
     }
     let shared = file.split('/').rev().zip(target.split('/').rev()).take_while(|(a, b)| a == b && !a.is_empty()).count();
     let whole = !file.starts_with('/') && file.as_bytes().get(1) != Some(&b':') && shared == file.split('/').count();
-    if whole || shared >= 2 { shared } else { 0 }
+    if whole || shared >= 3 { shared } else { 0 }
 }
 
 fn segments(name: &str) -> Vec<String> {
@@ -202,7 +227,9 @@ fn defines(line: &str) -> Option<&str> {
 
 fn place(text: &str) -> Option<(String, usize)> {
     let (file, line) = text.split(" (discriminator").next()?.trim().rsplit_once(':')?;
-    let line = line.parse().ok().filter(|line| *line > 0)?;
+    let number = |text: &str| text.parse::<usize>().ok().filter(|line| *line > 0);
+    let last = number(line)?;
+    let (file, line) = file.rsplit_once(':').and_then(|(file, line)| Some((file, number(line)?))).unwrap_or((file, last));
     (!file.is_empty() && !file.starts_with('?') && !file.ends_with(':')).then(|| (file.to_owned(), line))
 }
 
@@ -292,20 +319,20 @@ impl Script {
 
     fn finish(&mut self, into: &mut Profile) {
         if std::mem::take(&mut self.open) {
-            into.add(&self.frames, self.weight);
+            into.add(&self.frames, self.weight, 1);
         }
         self.frames.clear();
     }
 }
 
-fn read_text(mut from: impl BufRead) -> std::io::Result<Profile> {
+fn read_text(mut from: impl BufRead, cancel: &AtomicBool) -> std::io::Result<Profile> {
     let mut profile = Profile::default();
     let mut script = Script::default();
     let mut folded = None;
     let mut bytes = vec![];
     loop {
         bytes.clear();
-        if from.by_ref().take(MAX_LINE).read_until(b'\n', &mut bytes)? == 0 {
+        if cancel.load(Ordering::Relaxed) || from.by_ref().take(MAX_LINE).read_until(b'\n', &mut bytes)? == 0 {
             break;
         }
         let line = String::from_utf8_lossy(&bytes);
@@ -316,7 +343,7 @@ fn read_text(mut from: impl BufRead) -> std::io::Result<Profile> {
         match folded {
             Some(true) => {
                 if let Some((frames, weight)) = collapsed(line) {
-                    profile.add(&frames, weight);
+                    profile.add(&frames, weight, (weight.round() as u64).max(1));
                 }
             }
             _ => script.line(line, &mut profile),
@@ -357,14 +384,14 @@ fn read_cpuprofile(text: &[u8]) -> Result<Profile, String> {
         for tick in node["positionTicks"].as_array().into_iter().flatten() {
             let ticks = tick["ticks"].as_u64().unwrap_or(0).min(left);
             left -= ticks;
-            profile.add(&[&[frame(node, tick["line"].as_u64())][..], &above].concat(), ticks as f64);
+            profile.add(&[&[frame(node, tick["line"].as_u64())][..], &above].concat(), ticks as f64, ticks);
         }
-        profile.add(&[&[frame(node, None)][..], &above].concat(), left as f64);
+        profile.add(&[&[frame(node, None)][..], &above].concat(), left as f64, left);
     }
     Ok(profile)
 }
 
-fn perf(path: &Path, args: &[&str]) -> Result<Profile, String> {
+fn perf(path: &Path, args: &[&str], cancel: &Arc<AtomicBool>) -> Result<Profile, String> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let linux = crate::wsl::parse(path).is_some();
     if cfg!(windows) && !linux {
@@ -373,13 +400,22 @@ fn perf(path: &Path, args: &[&str]) -> Result<Profile, String> {
     let mut list: Vec<String> = ["script", "-i"].map(str::to_owned).to_vec();
     list.push(crate::wsl::shell_path(path));
     list.extend(args.iter().map(|a| (*a).to_owned()));
-    let (program, list) = crate::wsl::wrap(Some(dir), "perf", &list);
+    let (program, list) = match linux {
+        true => crate::wsl::wrap(Some(dir), "timeout", &[vec![(PERF_LIMIT.as_secs() + 5).to_string(), "perf".into()], list].concat()),
+        false => ("perf".to_owned(), list),
+    };
     let mut command = crate::terminal::hidden_command(&program);
-    command.args(list).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(list);
     if !linux {
         command.current_dir(dir);
     }
-    let mut child = command.spawn().map_err(|e| format!("perf could not be started: {e}"))?;
+    follow(command, PERF_LIMIT, cancel)
+}
+
+fn follow(mut command: std::process::Command, limit: Duration, cancel: &Arc<AtomicBool>) -> Result<Profile, String> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("perf could not be started: {e}"))?;
     let errors = child.stderr.take().map(|mut from| {
         std::thread::spawn(move || {
             let mut text = vec![];
@@ -388,10 +424,23 @@ fn perf(path: &Path, args: &[&str]) -> Result<Profile, String> {
             String::from_utf8_lossy(&text).replace('\0', "")
         })
     });
-    let read = read_text(BufReader::new(child.stdout.take().ok_or("perf could not be read.")?).take(MAX_TEXT));
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let (from, flag) = (child.stdout.take().ok_or("perf could not be read.")?, cancel.clone());
+    let reader = std::thread::spawn(move || read_text(BufReader::new(from).take(MAX_TEXT), &flag));
+    let start = Instant::now();
+    let status = loop {
+        let ended = if reader.is_finished() { child.try_wait().map_err(|e| e.to_string())? } else { None };
+        if let Some(status) = ended {
+            break status;
+        }
+        let late = start.elapsed() >= limit;
+        if late || cancel.load(Ordering::Relaxed) {
+            super::asm::stop(&mut child);
+            return Err(if late { format!("perf took longer than {} minutes.", limit.as_secs() / 60) } else { STOPPED.into() });
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let errors = errors.and_then(|thread| thread.join().ok()).unwrap_or_default();
-    let profile = read.map_err(|e| e.to_string())?;
+    let profile = reader.join().map_err(|_| STOPPED)?.map_err(|e| e.to_string())?;
     if profile.samples > 0 {
         return Ok(profile);
     }
@@ -399,7 +448,7 @@ fn perf(path: &Path, args: &[&str]) -> Result<Profile, String> {
     Err(format!("perf script found no samples: {reason}"))
 }
 
-fn read(path: &Path) -> Result<Profile, String> {
+fn read(path: &Path, cancel: &Arc<AtomicBool>) -> Result<Profile, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
     let mut from = BufReader::with_capacity(1 << 16, file);
@@ -409,7 +458,7 @@ fn read(path: &Path) -> Result<Profile, String> {
         if !crate::trust::trusted(dir) {
             return Err("Halo runs perf only in a trusted folder. Trust the folder with Manage Workspace Trust, then open the profile again.".into());
         }
-        return perf(path, &["-F", "+srcline", "--full-source-path"]).or_else(|_| perf(path, &[]));
+        return perf(path, &["-F", "+srcline", "--full-source-path"], cancel).or_else(|e| if cancel.load(Ordering::Relaxed) { Err(e) } else { perf(path, &[], cancel) });
     }
     let profile = match head.iter().find(|b| !b.is_ascii_whitespace()) {
         Some(b'{') if size > MAX_JSON => return Err(format!("The file is larger than {} MB.", MAX_JSON >> 20)),
@@ -419,7 +468,7 @@ fn read(path: &Path) -> Result<Profile, String> {
             read_cpuprofile(&text)?
         }
         _ if size > MAX_TEXT => return Err(format!("The file is larger than {} GB.", MAX_TEXT >> 30)),
-        _ => read_text(from).map_err(|e| e.to_string())?,
+        _ => read_text(from, cancel).map_err(|e| e.to_string())?,
     };
     match profile.samples {
         0 => Err(format!("The file has no samples that Halo can read. {UNKNOWN}")),
@@ -432,38 +481,46 @@ pub fn looks_like(path: &Path) -> bool {
     name == "perf.data" || [".perf", ".folded", ".collapsed", ".cpuprofile"].iter().any(|end| name.ends_with(end))
 }
 
-type Loading = (PathBuf, Receiver<Result<Profile, String>>, crate::notifications::Progress);
+type Loading = (PathBuf, Receiver<Result<Profile, String>>, crate::notifications::Progress, Arc<AtomicBool>);
+
+struct Tints {
+    version: u64,
+    heat: Vec<Heat>,
+    before: Vec<(u64, Vec<Heat>)>,
+}
 
 #[derive(Default)]
 pub struct Shown {
     loading: Option<Loading>,
     profile: Option<Profile>,
-    cache: HashMap<PathBuf, Vec<Heat>>,
+    cache: HashMap<PathBuf, Tints>,
 }
 
 impl Shown {
     pub fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        if self.loading.is_some() {
-            return ui::notify_info("Halo is still reading the last profile.");
+        if let Some((_, _, progress, cancel)) = self.loading.take() {
+            cancel.store(true, Ordering::Relaxed);
+            progress.done("Stopped reading the last profile to open another one.");
         }
         let (tx, rx) = channel();
-        let (from, ctx) = (path.clone(), ctx.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (from, ctx, flag) = (path.clone(), ctx.clone(), cancel.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(read(&from));
+            let _ = tx.send(read(&from, &flag));
             ctx.request_repaint();
         });
-        self.loading = Some((path, rx, ui::progress(format!("Reading the profile {name}"))));
+        self.loading = Some((path, rx, ui::progress(format!("Reading the profile {name}")), cancel));
     }
 
     pub fn poll(&mut self) {
-        let Some((_, rx, _)) = &self.loading else { return };
+        let Some((_, rx, ..)) = &self.loading else { return };
         let result = match rx.try_recv() {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err("The file could not be read.".into()),
             Ok(result) => result,
         };
-        let Some((path, _, progress)) = self.loading.take() else { return };
+        let Some((path, _, progress, _)) = self.loading.take() else { return };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         match result {
             Ok(profile) => {
@@ -481,8 +538,24 @@ impl Shown {
         self.profile.take().is_some()
     }
 
-    pub fn shift(&mut self, path: &Path, edited: usize, delta: isize) {
-        for heat in self.cache.get_mut(path).into_iter().flatten().filter(|heat| heat.line > edited) {
+    pub fn shift(&mut self, path: &Path, edited: usize, delta: isize, version: u64) {
+        let Some(tints) = self.cache.get_mut(path) else { return };
+        let last = std::mem::replace(&mut tints.version, version);
+        if delta == 0 {
+            return;
+        }
+        if tints.before.len() >= MAX_STATES {
+            tints.before.remove(0);
+        }
+        tints.before.push((last, tints.heat.clone()));
+        if let Some((_, heat)) = tints.before.iter().rev().find(|state| state.0 == version) {
+            tints.heat.clone_from(heat);
+            return;
+        }
+        let end = edited + delta.min(0).unsigned_abs();
+        let joined = end > edited && tints.heat.iter().any(|heat| heat.line == end);
+        tints.heat.retain(|heat| !(joined && heat.line == edited) && (heat.line <= edited || heat.line >= end));
+        for heat in tints.heat.iter_mut().filter(|heat| heat.line > edited) {
             heat.line = (heat.line as isize + delta).max(edited as isize) as usize;
         }
     }
@@ -490,9 +563,9 @@ impl Shown {
     pub fn lines(&mut self, path: Option<&Path>, buf: &Document) -> &[Heat] {
         let (Some(profile), Some(path)) = (&self.profile, path.filter(|_| !buf.large)) else { return &[] };
         if !self.cache.contains_key(path) {
-            self.cache.insert(path.to_path_buf(), profile.lines(path, buf));
+            self.cache.insert(path.to_path_buf(), Tints { version: buf.version, heat: profile.lines(path, buf), before: vec![] });
         }
-        &self.cache[path]
+        &self.cache[path].heat
     }
 }
 
@@ -518,7 +591,7 @@ mod tests {
     const SCRIPT: &str = "# captured\napp 12 100.5:     300 cycles:u: \n\t    55d0 work+0x12 (/w/app)\n  /w/src/main.c:7\n\t    55e0 main+0x4 (/w/app)\n  /w/src/main.c:12\n\napp 12 [001] 100.6:     100 cycles:u: \n\t    55e4 main+0x8 (/w/app)\n  /w/src/main.c:12\n\t    7f00 [unknown] (/lib/libc.so)\n\n";
 
     fn text(text: &str) -> Profile {
-        read_text(text.as_bytes()).unwrap()
+        read_text(text.as_bytes(), &AtomicBool::new(false)).unwrap()
     }
 
     fn doc(text: &str) -> Document {
@@ -581,25 +654,102 @@ mod tests {
     #[test]
     fn matches_paths_from_other_places_and_follows_edits() {
         assert_eq!(likeness("/w/a.c", "/w/a.c"), usize::MAX);
-        assert_eq!((likeness("src/a.c", "/w/src/a.c"), likeness("a.c", "/w/src/a.c"), likeness("/build/src/a.c", "/w/src/a.c")), (2, 1, 2));
+        assert_eq!((likeness("src/a.c", "/w/src/a.c"), likeness("a.c", "/w/src/a.c"), likeness("/build/w/src/a.c", "/w/src/a.c")), (2, 1, 3));
+        assert_eq!((likeness("/home/x/registry/regex/src/lib.rs", "c:/me/proj/src/lib.rs"), likeness("other/src/lib.rs", "/w/src/lib.rs")), (0, 0));
         assert_eq!((likeness("/build/lib/a.c", "/w/src/a.c"), likeness("lib/a.c", "/w/src/a.c")), (0, 0));
         assert_eq!(clean("file:///C:/w/a.js").to_lowercase(), "c:/w/a.js");
+        assert_eq!(clean("file:///w/my%20dir/%C3%A9.js"), "/w/my dir/\u{e9}.js");
+        assert_eq!((clean("file:///w/100%.js"), clean("/w/a%20b.js")), ("/w/100%.js".into(), "/w/a%20b.js".into()));
         let path = Path::new("/w/src/main.c");
         let mut shown = Shown { profile: Some(text(SCRIPT)), ..Default::default() };
         let buf = doc(&"x\n".repeat(20));
         assert_eq!(shown.lines(Some(path), &buf).len(), 2);
-        shown.shift(path, 8, 3);
+        shown.shift(path, 8, 3, u64::MAX);
         assert_eq!(shown.lines(Some(path), &buf).iter().map(|h| h.line).collect::<Vec<_>>(), [6, 14]);
         assert!(shown.clear() && !shown.clear());
         assert!(shown.lines(Some(path), &buf).is_empty());
     }
 
     #[test]
+    fn reads_places_with_and_without_a_column() {
+        assert_eq!(place("/w/app.js:7:14"), Some(("/w/app.js".into(), 7)));
+        assert_eq!(place("C:\\w\\app.js:7:14"), Some(("C:\\w\\app.js".into(), 7)));
+        assert_eq!(place("C:\\w\\app.js:7"), Some(("C:\\w\\app.js".into(), 7)));
+        assert_eq!(place("/w/main.c:7 (discriminator 2)"), Some(("/w/main.c".into(), 7)));
+        assert_eq!((place("/w/main.c:0"), place("main.c"), place("??:3")), (None, None, None));
+        let node = text("main /w/app.js:2:5;run /w/app.js:7:14 50\n");
+        assert_eq!(node.lines(Path::new("/w/app.js"), &doc(&"x\n".repeat(9))).iter().map(|h| (h.line, h.cost.own)).collect::<Vec<_>>(), [(1, 0.0), (6, 100.0)]);
+        assert_eq!(node.samples, 50);
+    }
+
+    #[test]
+    fn tints_only_the_definition_in_the_named_type() {
+        let lines = |stacks: &str, source: &str| text(stacks).lines(Path::new("/x/lib.rs"), &doc(source)).iter().map(|h| (h.line, h.cost.own)).collect::<Vec<_>>();
+        let source = "struct Foo;\nimpl Foo {\n    fn new() {\n    }\n}\nimpl Bar {\n    fn new() {\n    }\n}\nfn new() {}\n";
+        assert_eq!(lines("app;app::Foo::new 90\napp;other 10\n", source), [(2, 90.0)]);
+        assert_eq!(lines("app;lib::new 1\n", "impl Foo {\n    fn run() {}\n}\nfn new() {}\n"), [(3, 100.0)]);
+        assert_eq!(lines("app;Foo::run 1\n", "class Foo\n{\npublic:\n    void run() {}\n};\nclass Bar {\n    void run() {}\n};\n"), [(3, 100.0)]);
+        assert_eq!(lines("app;main.Tree.Walk 1\n", "func (r *Tree) Walk() {\n}\nfunc (r *List) Walk() {\n}\n"), [(0, 100.0)]);
+    }
+
+    #[test]
+    fn brings_tints_back_when_a_cut_is_undone() {
+        let path = Path::new("/w/edit.py");
+        let mut buf = doc(&"line\n".repeat(30));
+        let mut shown = Shown { profile: Some(text("main (edit.py:4) 50\nmain (edit.py:6) 30\nmain (edit.py:8) 20\n")), ..Default::default() };
+        let lines = |shown: &mut Shown, buf: &Document| shown.lines(Some(path), buf).iter().map(|h| (h.line, h.cost.own)).collect::<Vec<_>>();
+        let all = [(3, 50.0), (5, 30.0), (7, 20.0)];
+        assert_eq!(lines(&mut shown, &buf), all);
+        let first = buf.version;
+        buf.version = u64::MAX - 1;
+        shown.shift(path, 3, -4, buf.version);
+        assert_eq!(lines(&mut shown, &buf), [(3, 20.0)]);
+        shown.shift(path, 9, 0, u64::MAX);
+        shown.shift(path, 9, 0, u64::MAX - 1);
+        shown.shift(path, 3, 4, first);
+        assert_eq!(lines(&mut shown, &buf), all);
+        shown.shift(path, 3, -4, u64::MAX - 1);
+        assert_eq!(lines(&mut shown, &buf), [(3, 20.0)]);
+    }
+
+    #[test]
+    fn stops_a_slow_command_and_drops_a_profile_that_is_replaced() {
+        let slow = || {
+            let (program, args) = if cfg!(windows) { ("ping", vec!["-n", "30", "127.0.0.1"]) } else { ("sleep", vec!["30"]) };
+            let mut command = crate::terminal::hidden_command(program);
+            command.args(args);
+            command
+        };
+        let start = Instant::now();
+        let cancel = Arc::new(AtomicBool::new(false));
+        assert!(follow(slow(), Duration::ZERO, &cancel).unwrap_err().contains("longer than"));
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(follow(slow(), PERF_LIMIT, &cancel).unwrap_err(), STOPPED);
+        assert!(start.elapsed() < Duration::from_secs(20));
+        let path = std::env::temp_dir().join(format!("halo-profile-next-{}.folded", std::process::id()));
+        std::fs::write(&path, "a;b 3\n").unwrap();
+        let old = Arc::new(AtomicBool::new(false));
+        let (_tx, rx) = channel();
+        let mut shown = Shown { loading: Some(("old.data".into(), rx, ui::progress("Reading"), old.clone())), ..Default::default() };
+        shown.open(path.clone(), &egui::Context::default());
+        assert!(old.load(Ordering::Relaxed));
+        while shown.loading.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+            shown.poll();
+        }
+        assert_eq!(shown.profile.as_ref().unwrap().samples, 3);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn opens_a_file_in_the_background_and_reports_a_bad_one() {
+        let on = Arc::new(AtomicBool::new(false));
+        let read = |path: &Path| read(path, &on);
         let path = std::env::temp_dir().join(format!("halo-profile-{}.folded", std::process::id()));
         std::fs::write(&path, "a;b 3\n").unwrap();
         assert!(looks_like(&path) && looks_like(Path::new("/x/perf.data")) && !looks_like(Path::new("/x/a.txt")));
-        assert_eq!(read(&path).unwrap().samples, 1);
+        assert_eq!(read(&path).unwrap().samples, 3);
         std::fs::write(&path, b"\0\x01\x02").unwrap();
         assert!(read(&path).unwrap_err().contains("no samples"));
         #[cfg(windows)]
