@@ -1653,7 +1653,7 @@ mod tests {
         let publish = |file: &str, count: usize| frame(&json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": file, "diagnostics": vec![json!({"message": "m"}); count]}}));
         let sent: String = (1..300).map(|count| publish("file:///a.rs", count)).chain([publish("file:///b.rs", 1), publish("file:///a.rs", 0)]).collect();
         let newest = Newest::default();
-        let (_tx, rx, _) = connect(std::io::sink(), std::io::Cursor::new(sent), &egui::Context::default(), None, newest.clone());
+        let (_tx, rx, _) = connect(std::io::sink(), std::io::Cursor::new(sent), &egui::Context::default(), None, newest.clone(), channel().1);
         let seen: Vec<Value> = rx.iter().take_while(|m| m["method"] != "$/exit").collect();
         assert_eq!(seen, [json!({"method": NEWEST, "params": "file:///a.rs"}), json!({"method": NEWEST, "params": "file:///b.rs"})]);
         let newest = newest.lock().unwrap();
