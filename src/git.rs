@@ -137,6 +137,8 @@ enum Msg {
     Parent(PathBuf, PathBuf),
     Status(PathBuf, u64, Result<Status, String>),
     Tree(PathBuf, u64, Tree),
+    Other(u64, PathBuf, Tree),
+    Others(u64),
     Outside(PathBuf),
     Trashed(Vec<PathBuf>),
     Base(PathBuf, u64, Base),
@@ -156,7 +158,12 @@ pub struct Git {
     allow_parent: bool,
     repos: Vec<PathBuf>,
     followed: Option<PathBuf>,
+    others: HashMap<String, (HashMap<String, FileState>, HashMap<String, FileState>)>,
+    others_read: Option<std::time::Instant>,
+    others_loading: bool,
+    opened: u64,
     shown: Option<(String, Vec<Change>)>,
+    showing: String,
     texts: Vec<(String, String)>,
     prs: Option<Result<Vec<Pr>, String>>,
     prs_loading: bool,
@@ -939,7 +946,12 @@ impl Git {
             allow_parent: false,
             repos: vec![],
             followed: None,
+            others: HashMap::new(),
+            others_read: None,
+            others_loading: false,
+            opened: 0,
             shown: None,
+            showing: String::new(),
             texts: vec![],
             prs: None,
             prs_loading: false,
@@ -976,6 +988,9 @@ impl Git {
         self.folder_repo = None;
         (self.parent_repo, self.allow_parent) = (None, false);
         self.repos.clear();
+        self.status = None;
+        self.others.clear();
+        (self.opened, self.others_read, self.others_loading) = (self.opened + 1, None, false);
         if let Some(folder) = root.clone() {
             let (tx, ctx) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
@@ -1004,7 +1019,9 @@ impl Git {
 
     pub fn select(&mut self, root: Option<PathBuf>, ctx: &egui::Context) {
         self.root = root;
-        self.status = None;
+        if let Some(old) = self.status.take() {
+            self.others.insert(key(&old.top), (old.files, old.folders));
+        }
         (self.page, self.paging) = (self.page + 1, false);
         self.repo_name = None;
         self.shown = None;
@@ -1088,6 +1105,7 @@ impl Git {
 
     pub fn show(&mut self, hash: &str) {
         let (Some(status), Some(ctx)) = (&self.status, &self.ctx) else { return };
+        self.showing = hash.to_owned();
         let (top, tx, ctx, hash) = (status.top.clone(), self.tx.clone(), ctx.clone(), hash.to_owned());
         std::thread::spawn(move || {
             let args = ["show", "--format=", "--name-status", "-z", "--diff-merges=first-parent", &hash];
@@ -1156,6 +1174,7 @@ impl Git {
     pub fn refresh(&mut self, ctx: &egui::Context) {
         self.ctx = Some(ctx.clone());
         let Some(root) = self.root.clone() else { return };
+        self.read_others(ctx);
         if self.running {
             self.pending = true;
             return;
@@ -1178,6 +1197,26 @@ impl Git {
             let status = std::panic::catch_unwind(work).unwrap_or_else(|_| Err("Git status stopped unexpectedly.".into()));
             let _ = tx.send(Msg::Status(root.clone(), epoch, status));
             ctx.request_repaint();
+        });
+    }
+
+    fn read_others(&mut self, ctx: &egui::Context) {
+        const REST: Duration = Duration::from_secs(30);
+        let repos: Vec<PathBuf> = self.repos.iter().filter(|r| self.root.as_ref() != Some(*r)).cloned().collect();
+        if repos.is_empty() || self.others_loading || self.others_read.is_some_and(|at| at.elapsed() < REST) {
+            return;
+        }
+        (self.others_loading, self.others_read) = (true, Some(std::time::Instant::now()));
+        let (tx, ctx, opened) = (self.tx.clone(), ctx.clone(), self.opened);
+        std::thread::spawn(move || {
+            for top in repos {
+                if let Some(text) = quiet(&top, &listing(&top)) {
+                    let tree = tree(&top, &text);
+                    let _ = tx.send(Msg::Other(opened, top, tree));
+                    ctx.request_repaint();
+                }
+            }
+            let _ = tx.send(Msg::Others(opened));
         });
     }
 
@@ -1207,6 +1246,9 @@ impl Git {
                         status.branch = tree.branch.unwrap_or(std::mem::take(&mut status.branch));
                     }
                 }
+                Msg::Other(opened, top, tree) if opened == self.opened => drop(self.others.insert(key(&top), (tree.files, tree.folders))),
+                Msg::Others(opened) if opened == self.opened => self.others_loading = false,
+                Msg::Other(..) | Msg::Others(..) => {}
                 Msg::Outside(top) => {
                     if self.top() == Some(top.as_path())
                         && let Some(ctx) = self.ctx.clone()
@@ -1281,6 +1323,9 @@ impl Git {
                         }
                         self.repos = repos;
                         self.followed = None;
+                        if let Some(ctx) = self.ctx.clone() {
+                            self.read_others(&ctx);
+                        }
                     }
                 }
                 Msg::Page(page, commits) if page == self.page => {
@@ -1292,7 +1337,8 @@ impl Git {
                     }
                 }
                 Msg::Page(..) => {}
-                Msg::Files(hash, files) => self.shown = Some((hash, files)),
+                Msg::Files(hash, files) if hash == self.showing => self.shown = Some((hash, files)),
+                Msg::Files(..) => {}
                 Msg::Text(title, text) => self.texts.push((title, text)),
                 Msg::Prs(top, prs) => {
                     self.prs_loading = false;
@@ -1576,20 +1622,25 @@ impl Git {
     }
 
     pub fn state(&self, path: &Path) -> Option<FileState> {
-        let status = self.status.as_ref()?;
         let full = key(path);
-        if let Some(state) = status.files.get(&full).or_else(|| status.folders.get(&full)) {
-            return Some(*state);
-        }
-        let top_len = status.top.as_os_str().len();
-        let mut parent = full.as_str();
-        while let Some(i) = parent.rfind('/') {
-            parent = &parent[..i];
-            if parent.len() < top_len {
-                break;
-            }
-            if let Some(state @ (FileState::Ignored | FileState::Added)) = status.files.get(parent) {
+        let own = self.status.as_ref().map(|s| (key(&s.top), &s.files, &s.folders));
+        let others = self.others.iter().filter(|(top, _)| own.as_ref().is_none_or(|o| o.0 != **top)).map(|(top, (files, folders))| (top.clone(), files, folders));
+        let inside = |top: &str| full.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let mut owners: Vec<_> = others.chain(own.clone()).filter(|o| inside(&o.0)).collect();
+        owners.sort_by_key(|o| std::cmp::Reverse(o.0.len()));
+        for (top, files, folders) in owners {
+            if let Some(state) = files.get(&full).or_else(|| folders.get(&full)) {
                 return Some(*state);
+            }
+            let mut parent = full.as_str();
+            while let Some(i) = parent.rfind('/').filter(|i| *i >= top.len()) {
+                parent = &parent[..i];
+                if let Some(state @ (FileState::Ignored | FileState::Added)) = files.get(parent) {
+                    return Some(*state);
+                }
+            }
+            if top.len() < full.len() {
+                return None;
             }
         }
         None

@@ -705,6 +705,39 @@ fn discards_a_moved_submodule_and_reports_one_with_its_own_changes() {
 }
 
 #[test]
+fn a_late_file_list_does_not_replace_the_newest_click() {
+    let dir = repo("clicks");
+    let mut g = opened(vec![dir.clone()]);
+    g.showing = "b".into();
+    for hash in ["b", "a"] {
+        g.tx.send(Msg::Files(hash.into(), vec![])).unwrap();
+    }
+    g.poll();
+    assert!(g.files("b").is_some() && g.files("a").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_open_repository_has_file_states() {
+    let (one, two) = (repo("states-one"), repo("states-two"));
+    for dir in [&one, &two] {
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "x").unwrap();
+    }
+    let mut g = opened(vec![one.clone(), two.clone()]);
+    g.wait(|g| g.state(&two.join("a.txt")).is_some());
+    for dir in [&one, &two] {
+        assert_eq!((g.state(&dir.join("a.txt")), g.state(&dir.join("new.txt")), g.state(dir)), (Some(FileState::Modified), Some(FileState::Added), Some(FileState::Modified)));
+        assert_eq!(g.state(&dir.join("none")), None);
+    }
+    g.follow(Some(&two.join("a.txt")), &egui::Context::default());
+    assert_eq!(g.state(&one.join("a.txt")), Some(FileState::Modified), "colors stay while the other repository loads");
+    g.set_roots(vec![two.clone()], &egui::Context::default());
+    assert_eq!(g.state(&one.join("a.txt")), None);
+    [one, two].iter().for_each(|d| drop(std::fs::remove_dir_all(d)));
+}
+
+#[test]
 fn finds_the_folder_that_a_program_runs_from() {
     let dir = std::env::temp_dir().join(format!("halo-path-{}", std::process::id()));
     let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
