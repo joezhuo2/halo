@@ -664,7 +664,11 @@ impl Remote {
         let Some(link) = self.link(host) else { return };
         let dirs: Vec<String> = match dir {
             Some(dir) => vec![dir.to_owned()],
-            None => link.dirs.keys().filter(|d| link.open.contains(*d)).cloned().collect(),
+            None => {
+                let root = link.root.as_deref().unwrap_or("/");
+                let inside = |d: &str| d == root || d.strip_prefix(root.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/'));
+                link.open.iter().filter(|d| inside(d)).cloned().collect()
+            }
         };
         if dir.is_none() {
             self.link_mut(host).into_iter().for_each(|l| l.dirs.clear());
@@ -1092,9 +1096,9 @@ impl Halo {
                 }
                 let root = link.root.clone().unwrap_or_else(|| info.home.clone());
                 (link.root, link.state) = (Some(root.clone()), State::Ready(info));
-                link.open.insert(root.clone());
+                link.open.insert(root);
                 let remember = link.save && !self.settings.remote_hosts.contains(&host) && !self.remote.config.iter().flatten().any(|c| *c == host);
-                self.remote.list(&host, &root);
+                self.remote.refresh(&host, None);
                 if remember {
                     let added = host.clone();
                     self.remote_hosts(move |list| list.push(added), ctx);
@@ -1108,7 +1112,6 @@ impl Halo {
             Event::Dropped(text) => {
                 if matches!(link.state, State::Ready(_) | State::Connecting) {
                     (link.state, link.jobs) = (State::Dropped(text.clone()), None);
-                    self.remote.forwards.retain(|f| f.host != host);
                     if self.remote.search.is_some() && self.remote.hits_at.0 == host {
                         self.remote.cancel_search();
                     }
@@ -1222,9 +1225,8 @@ impl Halo {
                 if let Some(link) = self.remote.link_mut(&host) {
                     (link.root, link.expanded) = (Some(path.clone()), true);
                     link.open.insert(path.clone());
-                    link.dirs.clear();
                 }
-                self.remote.list(&host, &path);
+                self.remote.refresh(&host, None);
                 self.reveal(View::Remote);
             }
             Answer::Input(ask @ (Ask::NewFile(..) | Ask::NewFolder(..)), name, _) => {
@@ -1233,7 +1235,9 @@ impl Halo {
                 self.remote.send(host, job);
             }
             Answer::Input(Ask::Rename(host, path), name, _) => {
-                self.remote.send(&host, Job::Rename(path.clone(), proto::join(&proto::parent(&path), &name)));
+                if name != proto::name(&path) {
+                    self.remote.send(&host, Job::Rename(path.clone(), proto::join(&proto::parent(&path), &name)));
+                }
             }
             Answer::Input(Ask::Forward(host), remote, local) => {
                 let remote: u16 = remote.parse().unwrap_or_default();
@@ -1400,7 +1404,8 @@ impl Halo {
                 ui::notify_info("Type the text to find in the search box of the Remote view, then press Enter.");
             }
             _ => {
-                let Some(node) = node.filter(|n| self.remote.info(&n.host).is_some()) else {
+                let only = || (given.is_none() && ready.len() == 1).then(|| host_node(&ready[0]));
+                let Some(node) = node.filter(|n| self.remote.info(&n.host).is_some()).or_else(only) else {
                     return match ready.is_empty() {
                         true => ui::notify_info("Connect to a host first: Remote: Connect to Host..."),
                         false => ui::notify_info("Select a remote file or folder in the Remote view first."),
@@ -1866,6 +1871,17 @@ mod tests {
     }
 
     #[test]
+    fn expanded_folders_are_listed_again_after_a_reconnect() {
+        let Some(mut h) = Host::new("expanded", &[("sub/a.txt", "one")]) else { return };
+        let (root, sub) = (posix(&h.dir), h.path("sub"));
+        h.app.remote_answer(Answer::Input(Ask::Folder("expanded".into()), root.clone(), String::new()), &h.ctx);
+        h.app.remote.link_mut("expanded").unwrap().open.insert(sub.clone());
+        h.connect();
+        let listed = |a: &Halo, dir: &str| a.remote.link("expanded").is_some_and(|l| matches!(l.dirs.get(dir), Some(Some(Ok(_)))));
+        assert!(h.wait(|a| listed(a, &root) && listed(a, &sub)));
+    }
+
+    #[test]
     fn a_disconnect_stops_queued_work_and_answers_every_save() {
         let Some(sh) = local_sh() else { return };
         let dir = temp("stop");
@@ -1933,6 +1949,20 @@ mod tests {
             assert_eq!(found.as_deref(), error);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dropped_host_keeps_its_forwards_and_a_stale_selection_does_not_block() {
+        let Some(mut h) = Host::new("one", &[]) else { return };
+        let child = Local(h.sh.clone(), None).command().stdin(std::process::Stdio::piped()).spawn().unwrap();
+        h.app.remote.forwards.push(Forward { id: 9, host: "one".into(), local: 1, remote: 2, _child: Kill(child) });
+        h.app.remote.selected = Some(Node { host: "gone".into(), path: "/x".into(), dir: true, line: 0 });
+        h.app.remote_exec(Command::Remote(Op::OpenFolder), &h.ctx);
+        assert!(matches!(&h.app.remote.dialog, Some(Dialog::Input { ask: Ask::Folder(host), .. }) if host == "one"));
+        h.app.remote_link_event(0, "one".into(), Event::Dropped("bye".into()), &h.ctx);
+        assert_eq!(h.app.remote.forwards.len(), 1);
+        h.app.remote.disconnect("one");
+        assert!(h.app.remote.forwards.is_empty());
     }
 
     #[test]
