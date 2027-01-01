@@ -1,3 +1,5 @@
+use super::tabs::{TabFace, tab_layout, tab_rows};
+use super::view::{build_rows, lens_row, line_links, locate_row};
 use super::*;
 
 pub(super) fn frame(ctx: &egui::Context, editors: &mut Editors, events: Vec<Event>) {

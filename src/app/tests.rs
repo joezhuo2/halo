@@ -36,9 +36,9 @@ fn a_half_finished_scroll_is_not_saved_for_the_next_start() {
 fn sorts_outline_siblings_inside_their_parents() {
     let symbol = |name: &str, kind, depth| crate::lsp::Symbol { name: name.into(), kind, line: 0, col: 0, end_line: 0, depth, container: String::new(), path: None };
     let symbols = [symbol("Zed", 23, 0), symbol("run", 6, 1), symbol("Alpha", 8, 1), symbol("beta", 12, 0), symbol("Ace", 5, 0)];
-    assert_eq!(super::outline_order(&symbols, 0), [0, 1, 2, 3, 4]);
-    assert_eq!(super::outline_order(&symbols, 1), [4, 3, 0, 2, 1]);
-    assert_eq!(super::outline_order(&symbols, 2), [4, 3, 0, 1, 2]);
+    assert_eq!(super::outline::outline_order(&symbols, 0), [0, 1, 2, 3, 4]);
+    assert_eq!(super::outline::outline_order(&symbols, 1), [4, 3, 0, 2, 1]);
+    assert_eq!(super::outline::outline_order(&symbols, 2), [4, 3, 0, 1, 2]);
 }
 
 #[test]

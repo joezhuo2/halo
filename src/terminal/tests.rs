@@ -1,3 +1,4 @@
+use super::panel::{ProblemFilter, default_profile, parse_lsof, parse_netstat};
 use super::*;
 
 #[test]
