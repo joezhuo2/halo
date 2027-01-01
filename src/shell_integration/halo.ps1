@@ -31,6 +31,7 @@ function Global:prompt {
     }
     $out += __Halo-Osc "P;Cwd=$(__Halo-Escape $executionContext.SessionState.Path.CurrentLocation.ProviderPath);$($s.Nonce)"
     $out += __Halo-Osc 'A'
+    if ($code -ne 0) { Write-Error 'failed' -ErrorAction Ignore }
     $out += & $s.Prompt
     $out += __Halo-Osc 'B'
     $s.LastId = if ($last) { $last.Id } else { 0 }

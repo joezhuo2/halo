@@ -23,7 +23,12 @@ __halo_escape() {
     builtin printf '%s' "$s"
 }
 
+__halo_entry() {
+    HISTTIMEFORMAT= builtin history 1
+}
+
 __halo_ready=0
+__halo_before=
 __halo_ran=0
 __halo_status=0
 
@@ -32,14 +37,25 @@ __halo_preexec() {
     [ -n "$COMP_LINE" ] && return
     __halo_ready=0
     __halo_ran=1
-    local line
-    line=$(HISTTIMEFORMAT= builtin history 1)
-    line="${line#*[0-9]  }"
-    builtin printf '\e]633;E;%s;%s\a\e]633;C\a' "$(__halo_escape "${line:-$BASH_COMMAND}")" "$__halo_nonce"
+    local line rest=
+    line=$(__halo_entry)
+    if [ -n "$line" ] && [ "$line" = "$__halo_before" ]; then
+        rest="${line#*[0-9][* ] }"
+        rest="${rest#"$BASH_COMMAND"}"
+        rest="${rest#"${rest%%[![:space:]]*}"}"
+    fi
+    line="${line#*[0-9][* ] }"
+    line="${line:-$BASH_COMMAND}"
+    case "$rest" in
+        '' | [\;\|\&]*) ;;
+        *) line= ;;
+    esac
+    builtin printf '\e]633;E;%s;%s\a\e]633;C\a' "$(__halo_escape "$line")" "$__halo_nonce"
 }
 
 __halo_save_status() {
     __halo_status=$?
+    return "$__halo_status"
 }
 
 __halo_precmd() {
@@ -52,6 +68,10 @@ __halo_precmd() {
     local dir="$PWD"
     case "$OSTYPE" in msys* | cygwin*) dir=$(builtin pwd -W) ;; esac
     builtin printf '\e]633;P;Cwd=%s;%s\a' "$(__halo_escape "$dir")" "$__halo_nonce"
+    __halo_before=
+    if [[ "$HISTCONTROL" == *ignore[sb]* || -n "$HISTIGNORE" || ! -o history ]]; then
+        __halo_before=$(__halo_entry)
+    fi
     if [[ "$PS1" != *'633;A'* ]]; then
         PS1='\[\e]633;A\a\]'"$PS1"'\[\e]633;B\a\]'
     fi
