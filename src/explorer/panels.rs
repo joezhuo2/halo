@@ -148,9 +148,19 @@ impl Explorer {
             let count = match (self.filter.text.trim().is_empty(), self.filter.matches) {
                 (true, _) => String::new(),
                 (_, 0) => "None".to_owned(),
+                (_, n) if self.finder.hits.more => format!("{n}+"),
                 (_, n) => n.to_string(),
             };
-            ui.label(RichText::new(count).size(crate::ui::NOTE).color(theme.text_dim));
+            if self.finder.walking() {
+                let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                ui::spinner(ui, rect.center(), 5.0, theme.text_dim);
+                resp.on_hover_text("Searching the folders that are not open");
+            } else {
+                let label = ui.label(RichText::new(count).size(crate::ui::NOTE).color(theme.text_dim));
+                if self.finder.hits.more {
+                    label.on_hover_text("More files match. Type more to narrow them down.");
+                }
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let edit = egui::TextEdit::singleline(&mut self.filter.text)
                     .hint_text("Type to filter")
