@@ -563,7 +563,7 @@ mod headless {
         explorer.clipboard = Some((vec![dir.join("b.txt")], false));
         explorer.sel.set(dir.join("dest/a.txt"));
         let ctx2 = ctx.clone();
-        explorer.paste(&ctx2);
+        explorer.paste(dir.join("dest"), &ctx2);
         wait(&ctx, &mut explorer);
         assert_eq!(std::fs::read_to_string(dir.join("dest/b copy.txt")).unwrap(), "b.txt");
         assert_eq!(std::fs::read_to_string(dir.join("dest/b.txt")).unwrap(), "old");
@@ -571,7 +571,7 @@ mod headless {
 
         explorer.clipboard = Some((vec![dir.join("b.txt")], true));
         explorer.sel.set(dir.join("dest"));
-        explorer.paste(&ctx2);
+        explorer.paste(dir.join("dest"), &ctx2);
         assert!(explorer.clash.is_some() && dir.join("b.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

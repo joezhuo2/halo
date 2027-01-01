@@ -839,6 +839,7 @@ impl Halo {
             let active = self.editors.active_path();
             self.git.follow(active.as_deref(), &ctx);
         }
+        self.explorer.poll(&mut self.cmds);
         self.tasks.poll(&mut self.bottom, &ctx);
         if std::mem::take(&mut self.tasks.ended) {
             self.explorer.rescan(&ctx);

@@ -39,7 +39,7 @@ impl Explorer {
         if let Some(root) = path.filter(|p| self.is_root(p)) {
             ui.separator();
             if self.clipboard.is_some() && ui::menu_item(ui, "Paste").clicked() {
-                *action = Some(Action::Paste);
+                *action = Some(Action::Paste(dir));
                 ui.close();
             }
             if ui::menu_item(ui, "Add Folder to Workspace...").clicked() {
@@ -68,7 +68,7 @@ impl Explorer {
         let targets: Vec<PathBuf> = match path {
             Some(_) if many => self.sel.paths.clone(),
             Some(p) => vec![p.to_path_buf()],
-            None => vec![dir],
+            None => vec![dir.clone()],
         };
         if let Some(path) = path {
             ui.separator();
@@ -93,7 +93,7 @@ impl Explorer {
             }
         }
         if self.clipboard.is_some() && ui::menu_item(ui, "Paste").clicked() {
-            *action = Some(Action::Paste);
+            *action = Some(Action::Paste(dir));
             ui.close();
         }
         if let Some(path) = path {
@@ -171,7 +171,7 @@ impl Explorer {
         } else if copy {
             *action = Some(Action::Clip(false));
         } else if paste {
-            *action = Some(Action::Paste);
+            *action = Some(Action::Paste(self.dir_for_new(self.sel.cursor.as_deref())));
         }
         if pressed(Modifiers::NONE, Key::Escape) {
             if self.filter.open {

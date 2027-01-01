@@ -219,7 +219,7 @@ enum Action {
     Rename(PathBuf),
     Delete(Vec<PathBuf>),
     Clip(bool),
-    Paste,
+    Paste(PathBuf),
     Drop(Vec<PathBuf>, PathBuf),
     Import(Vec<PathBuf>, PathBuf),
     Match(bool),
@@ -496,11 +496,14 @@ pub fn state_badge(state: Option<FileState>) -> &'static str {
 
 fn reveal(path: &Path) {
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn();
+    let shown = std::os::windows::process::CommandExt::raw_arg(&mut std::process::Command::new("explorer.exe"), format!("/select,\"{}\"", path.display())).spawn();
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    let shown = std::process::Command::new("open").arg("-R").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
+    let shown = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
+    if let Err(error) = shown {
+        ui::notify_error(format!("Could not show \"{}\" in the file manager: {error}", file_name(path)));
+    }
 }
 
 fn count_text(paths: &[PathBuf]) -> String {
@@ -837,7 +840,7 @@ impl Explorer {
         match cmd {
             Command::Cut | Command::CutFiles => self.clip(true, ctx),
             Command::Copy | Command::CopyFiles => self.clip(false, ctx),
-            Command::Paste | Command::PasteFiles => self.paste(ctx),
+            Command::Paste | Command::PasteFiles => self.paste(self.dir_for_new(self.sel.cursor.as_deref()), ctx),
             Command::SelectAll => self.select_all(),
             _ => return false,
         }
@@ -1222,9 +1225,10 @@ impl Explorer {
         self.clipboard = Some((paths, cut));
     }
 
-    fn paste(&mut self, ctx: &egui::Context) {
+    fn paste(&mut self, dir: PathBuf, ctx: &egui::Context) {
         let Some((sources, cut)) = self.clipboard.clone() else { return };
-        let dir = self.dir_for_new(self.sel.cursor.as_deref());
+        let beside = !cut && sources.contains(&dir) && !self.roots.iter().any(|(root, _)| *root == dir);
+        let dir = dir.parent().filter(|_| beside).map(Path::to_path_buf).unwrap_or(dir);
         self.transfer(sources, dir, cut, ctx);
     }
 
@@ -1268,7 +1272,7 @@ impl Explorer {
         self.work.push(rx);
     }
 
-    fn poll(&mut self, cmds: &mut Vec<Command>) {
+    pub fn poll(&mut self, cmds: &mut Vec<Command>) {
         let mut finished = vec![];
         self.work.retain(|rx| match rx.try_recv() {
             Ok(done) => {
@@ -1282,8 +1286,11 @@ impl Explorer {
             if !done.remaining.is_empty() {
                 self.confirm_permanent.push_back(done.remaining);
             }
-            if done.cut {
-                self.clipboard = None;
+            if let Some((paths, true)) = &mut self.clipboard {
+                paths.retain(|p| !done.cut || !done.done.iter().any(|(from, _)| p.starts_with(from)));
+                if paths.is_empty() {
+                    self.clipboard = None;
+                }
             }
             if !done.removed.is_empty() {
                 self.sel.paths.retain(|p| !done.removed.iter().any(|r| p.starts_with(r)));
@@ -1332,7 +1339,7 @@ impl Explorer {
             Action::Rename(path) => self.start_edit(EditKind::Rename, path),
             Action::Delete(paths) => self.confirm_delete = ops::top_level(&paths).into_iter().filter(|p| !self.is_root(p)).collect(),
             Action::Clip(cut) => self.clip(cut, ui.ctx()),
-            Action::Paste => self.paste(ui.ctx()),
+            Action::Paste(dir) => self.paste(dir, ui.ctx()),
             Action::Drop(paths, dir) if paths.iter().any(|p| self.is_root(p)) => {
                 let index = |path: &Path| self.roots.iter().position(|(r, _)| r == path);
                 if let ([from], Some(to)) = (paths.as_slice(), self.root_of(&dir).and_then(|r| index(r)))
