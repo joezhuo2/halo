@@ -88,6 +88,7 @@ mod tests {
 
     #[test]
     fn a_quoted_name_is_one_word_for_a_real_shell() {
+        assert_eq!(Shell::Posix.quote(r"a\"), r"'a'\\''", "fish reads a backslash inside single quotes as an escape");
         let sh = if cfg!(windows) { r"C:\Program Files\Git\bin\sh.exe" } else { "sh" };
         if cfg!(windows) && !Path::new(sh).exists() {
             return;
@@ -109,9 +110,14 @@ mod tests {
         let full = dir.join("halo-planted.exe");
         assert_eq!(runnable("halo-planted -x", dir.as_os_str()).unwrap(), format!("\"{}\" -x", full.display()));
         assert_eq!(runnable(&full.to_string_lossy(), "".as_ref()).unwrap(), format!("\"{}\"", full.display()));
-        for paths in ["", ".", ";.;"] {
+        let near = Path::new("target").join(format!("halo-planted-{}", std::process::id()));
+        std::fs::create_dir_all(&near).unwrap();
+        std::fs::write(near.join("halo-planted.exe"), "").unwrap();
+        assert!(near.join("halo-planted.exe").is_file());
+        for paths in ["", ".", &near.to_string_lossy()] {
             assert!(runnable("halo-planted.exe", paths.as_ref()).is_err());
         }
+        let _ = std::fs::remove_dir_all(&near);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
