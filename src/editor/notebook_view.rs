@@ -2,7 +2,7 @@ use super::buffer::{After, Document, Kind as Edit, Sel};
 use super::image_view;
 use super::markdown::{self, MdTab, Out};
 use super::notebook::{self, Book, Kind};
-use super::{Doc, Editors, layout};
+use super::{Doc, Editors, Tab, layout};
 use crate::command::{self, Command, Scope};
 use crate::kernel::{Kernel, Msg};
 use crate::settings::Settings;
@@ -13,7 +13,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FontId, Id, Key, Layout, Modifiers, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
     UiBuilder, pos2, vec2,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,7 +31,7 @@ const TALL: f32 = 1.0e9;
 pub enum Slot {
     #[default]
     Auto,
-    Off,
+    Off(Option<Box<View>>),
     On(Box<View>),
 }
 
@@ -67,12 +67,21 @@ enum Shown {
 
 #[derive(Default)]
 struct Cache {
-    height: f32,
     code: Option<(u64, Spans)>,
     md: Option<(u64, Box<MdTab>)>,
-    outs: Option<Vec<Shown>>,
-    out_h: f32,
+    outs: Vec<(u64, Shown)>,
+    outs_key: Option<u64>,
     expanded: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Spot {
+    heights: HashMap<u64, (f32, f32)>,
+    scroll_to: Option<f32>,
+    show: bool,
+    seen: Option<Rect>,
+    had_focus: bool,
+    pub(super) in_cell: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -109,6 +118,7 @@ pub struct View {
     pub book: Book,
     version: u64,
     last: String,
+    bad: Option<(u64, String)>,
     dir: PathBuf,
     pub interactive: Option<PathBuf>,
     pub(super) selected: usize,
@@ -119,23 +129,25 @@ pub struct View {
     running: Option<u64>,
     last_ran: Option<u64>,
     cache: HashMap<u64, Cache>,
-    scroll_to: Option<f32>,
-    seen: Rect,
+    pub(super) spot: Spot,
+    spots: HashMap<usize, Spot>,
+    pane: usize,
+    live: bool,
     search: Search,
     input: String,
     typed: Option<u64>,
+    typing: (u64, usize),
     sels: Vec<Sel>,
     keys: Option<(Key, f64)>,
     pub(super) focus: Option<Target>,
     clicked: Option<Command>,
-    pub(super) had_focus: bool,
     batch: Option<(usize, usize)>,
     pending: bool,
+    unsaved: HashSet<u64>,
     flushed: f64,
+    pace: f64,
     pub(super) edits: u64,
     orphan: String,
-    shared: bool,
-    broken: u64,
     #[cfg(test)]
     pub drawn: usize,
 }
@@ -280,7 +292,7 @@ fn tail(text: &str, max: usize) -> &str {
 }
 
 fn shown(output: &serde_json::Value, theme: &Theme, font: &FontId) -> Shown {
-    let text = |t: String, color| Shown::Text(Arc::new(ansi_job(&capped(t), theme, font, color)));
+    let text = |t: String, color| Shown::Text(Arc::new(ansi_job(&capped(notebook::on_screen(t)), theme, font, color)));
     let data = &output["data"];
     match output["output_type"].as_str() {
         Some("stream") => text(notebook::joined(&output["text"]), if output["name"] == "stderr" { theme.warning } else { theme.text }),
@@ -292,7 +304,7 @@ fn shown(output: &serde_json::Value, theme: &Theme, font: &FontId) -> Shown {
             };
             text(body, theme.error)
         }
-        Some("execute_result" | "display_data") if !data["image/png"].is_null() || !data["image/jpeg"].is_null() => {
+        Some("execute_result" | "display_data") if is_picture(output) => {
             let image = if data["image/png"].is_null() { &data["image/jpeg"] } else { &data["image/png"] };
             Shown::Image(Img::Waiting(notebook::joined(image)))
         }
@@ -308,6 +320,10 @@ fn shown(output: &serde_json::Value, theme: &Theme, font: &FontId) -> Shown {
     }
 }
 
+fn is_picture(output: &serde_json::Value) -> bool {
+    !output["data"]["image/png"].is_null() || !output["data"]["image/jpeg"].is_null()
+}
+
 fn estimate(cell: &notebook::Cell, row: f32) -> f32 {
     let lines = cell.source.matches('\n').count() as f32 + 1.0;
     let scale = if cell.kind == Kind::Markdown { 1.4 } else { 1.0 };
@@ -317,37 +333,37 @@ fn estimate(cell: &notebook::Cell, row: f32) -> f32 {
         .map(|o| match o["output_type"].as_str() {
             Some("stream") => o["text"].as_array().map_or(1, Vec::len) as f32 * row,
             Some("error") => o["traceback"].as_array().map_or(1, Vec::len) as f32 * row * 2.0,
-            _ if !o["data"]["image/png"].is_null() || !o["data"]["image/jpeg"].is_null() => 260.0,
+            _ if is_picture(o) => 260.0,
             _ => o["data"]["text/plain"].as_array().map_or(1, Vec::len) as f32 * row,
         })
         .sum();
     lines * row * scale + 30.0 + outs.min(OUT_LINES * row + 30.0)
 }
 
-fn decode(text: String, ctx: &egui::Context) -> Receiver<Decoded> {
+fn decode(text: String, svg: bool, ctx: &egui::Context) -> Receiver<Decoded> {
     let (tx, rx) = channel();
     let wake = ctx.clone();
     std::thread::spawn(move || {
         let bytes = crate::debug::base64(&text).ok_or_else(|| "The image data is not valid base64.".to_owned());
-        let _ = tx.send(bytes.and_then(|b| image_view::decode_bytes(&b, false)));
+        let _ = tx.send(bytes.and_then(|b| image_view::decode_bytes(&b, svg)));
         wake.request_repaint();
     });
     rx
 }
 
-fn outputs_ui(ui: &mut Ui, outs: &mut [Shown], theme: &Theme, size: f32, uid: (u64, u64)) -> Vec<Out> {
+fn outputs_ui(ui: &mut Ui, outs: &mut [(u64, Shown)], theme: &Theme, size: f32, uid: (u64, u64), dir: &Path) -> Vec<Out> {
     let mut found = vec![];
-    for (n, out) in outs.iter_mut().enumerate() {
+    for (n, (_, out)) in outs.iter_mut().enumerate() {
         match out {
             Shown::Text(job) => {
                 ui.add(egui::Label::new(egui::WidgetText::LayoutJob(job.clone())).selectable(true).wrap());
             }
             Shown::Markdown(md) => {
-                ui.push_id((uid, n), |ui| found.extend(md.cell_ui(ui, theme, size, Path::new(""))));
+                ui.push_id((uid, n), |ui| found.extend(md.cell_ui(ui, theme, size, dir)));
             }
             Shown::Image(img) => {
                 if let Img::Waiting(text) = img {
-                    *img = Img::Loading(decode(std::mem::take(text), ui.ctx()));
+                    *img = Img::Loading(decode(std::mem::take(text), false, ui.ctx()));
                 }
                 if let Img::Loading(rx) = img
                     && let Ok(done) = rx.try_recv()
@@ -425,6 +441,7 @@ impl View {
             book,
             version,
             last,
+            bad: None,
             dir: PathBuf::new(),
             interactive: None,
             selected: 0,
@@ -435,30 +452,32 @@ impl View {
             running: None,
             last_ran: None,
             cache: HashMap::new(),
-            scroll_to: None,
-            seen: Rect::NOTHING,
+            spot: Spot::default(),
+            spots: HashMap::new(),
+            pane: 0,
+            live: true,
             search: Search::default(),
             input: String::new(),
             typed: None,
+            typing: (0, 0),
             sels: vec![Sel::caret(0)],
             keys: None,
             focus: None,
             clicked: None,
-            had_focus: false,
             batch: None,
             pending: false,
+            unsaved: HashSet::new(),
             flushed: 0.0,
+            pace: 0.25,
             edits: 0,
             orphan: String::new(),
-            shared: false,
-            broken: 0,
             #[cfg(test)]
             drawn: 0,
         }
     }
 
     pub fn interactive(folder: PathBuf) -> Self {
-        Self { dir: folder.clone(), interactive: Some(folder), focus: Some(Target::Input), ..Self::new(Book::empty(), 0, String::new()) }
+        Self { dir: folder.clone(), interactive: Some(folder), ..Self::new(Book::empty(), 0, String::new()) }
     }
 
     pub(super) fn index(&self, id: u64) -> Option<usize> {
@@ -469,39 +488,60 @@ impl View {
         self.interactive.clone().or_else(|| crate::workspace::current().owner_path(&self.dir)).unwrap_or_else(|| self.dir.clone())
     }
 
-    fn stuck(&self, buf: &Document) -> bool {
-        self.shared && self.broken == buf.version
-    }
-
     fn sync(&mut self, buf: &Document) -> Result<(), String> {
         if let Some(dir) = buf.path.as_deref().and_then(Path::parent).filter(|d| *d != self.dir) {
             self.dir = dir.to_path_buf();
         }
-        if self.interactive.is_some() || buf.version == self.version || self.stuck(buf) {
+        if self.interactive.is_some() || buf.version == self.version {
             return Ok(());
         }
+        if let Some((_, error)) = self.bad.as_ref().filter(|b| b.0 == buf.version) {
+            return Err(error.clone());
+        }
         let text = buf.rope.to_string();
-        let book = match Book::parse(&text) {
-            Err(_) if self.shared => {
-                self.broken = buf.version;
-                return Ok(());
+        let mut book = match Book::parse(&text) {
+            Ok(book) => book,
+            Err(error) => {
+                self.bad = Some((buf.version, error.clone()));
+                return Err(error);
             }
-            parsed => parsed?,
         };
-        let keep = |id: Option<u64>, old: &Book| id.and_then(|id| old.cells.iter().position(|c| c.id == id)).and_then(|i| book.cells.get(i)).map(|c| c.id);
-        (self.running, self.last_ran) = (keep(self.running, &self.book), keep(self.last_ran, &self.book));
+        let front = self.book.cells.get(self.selected).map(|c| c.id);
+        book.adopt(&self.book);
+        book.carry(&self.book, &self.unsaved);
         self.book = book;
         (self.version, self.last) = (buf.version, text);
-        self.cache.clear();
-        self.queue.clear();
-        self.selected = self.selected.min(self.book.cells.len().saturating_sub(1));
-        (self.editing, self.typed, self.batch, self.pending) = (false, None, None, false);
+        let ids: HashSet<u64> = self.book.cells.iter().map(|c| c.id).chain([0]).collect();
+        self.cache.retain(|id, _| ids.contains(id));
+        self.cache.values_mut().for_each(|c| c.outs_key = None);
+        self.spots.values_mut().chain([&mut self.spot]).for_each(|s| s.heights.retain(|id, _| ids.contains(id)));
+        match front.and_then(|id| self.index(id)) {
+            Some(at) => self.selected = at,
+            None => (self.selected, self.editing) = (self.selected.min(self.book.cells.len().saturating_sub(1)), false),
+        }
+        if self.bad.take().is_some() && self.editing && self.focus.is_none() {
+            self.focus = front.map(|id| Target::Cell(id, None));
+        }
+        (self.typed, self.batch) = (None, None);
         self.edits += 1;
         Ok(())
     }
 
-    fn write(&mut self, buf: &mut Document, kind: Edit) -> bool {
-        if self.interactive.is_some() || buf.read_only || self.stuck(buf) {
+    pub(super) fn enter(&mut self, pane: usize, live: bool) {
+        self.live = live;
+        if pane != self.pane {
+            let next = self.spots.remove(&pane).unwrap_or_default();
+            self.spots.insert(self.pane, std::mem::replace(&mut self.spot, next));
+            self.pane = pane;
+        }
+    }
+
+    fn aim(&mut self, target: Target) -> bool {
+        self.live && self.focus.take_if(|f| *f == target).is_some()
+    }
+
+    fn write(&mut self, buf: &mut Document, mut kind: Edit) -> bool {
+        if self.interactive.is_some() || buf.read_only || buf.version != self.version {
             return false;
         }
         let text = self.book.text();
@@ -511,8 +551,21 @@ impl View {
         let (start, end) = changed(&self.last, &text);
         let (from, to) = (buf.rope.byte_to_char(start), buf.rope.byte_to_char(self.last.len() - end));
         let insert = text[start..text.len() - end].to_owned();
+        if kind == Edit::Type {
+            if self.sels.first().is_none_or(|s| !(from..=to).contains(&s.head)) {
+                self.sels = vec![Sel::caret(from)];
+            }
+            if insert.contains("\\n") {
+                kind = Edit::Other;
+            }
+        }
+        let frame = insert.contains('\n').then(|| insert.len() - insert.trim_end().trim_end_matches('"').len());
         let applied = buf.apply(&mut self.sels, vec![(from, to, insert)], kind, After::Carets);
         if applied {
+            if let Some(back) = frame.filter(|_| kind == Edit::Type) {
+                self.sels = self.sels.iter().map(|s| Sel::caret(s.head.saturating_sub(back))).collect();
+                buf.fix_after(&self.sels);
+            }
             (self.last, self.version) = (text, buf.version);
         }
         applied
@@ -526,10 +579,14 @@ impl View {
         self.typed = typed;
         self.batch = None;
         self.write(buf, if typed.is_some() { Edit::Type } else { Edit::Other });
-        self.pending = false;
+        if buf.version == self.version {
+            self.pending = false;
+            self.unsaved.clear();
+        }
     }
 
     fn flush(&mut self, buf: &mut Document, now: f64) {
+        let began = std::time::Instant::now();
         let mark = buf.undo_mark();
         (self.typed, self.sels) = (None, vec![Sel::caret(0)]);
         if self.write(buf, Edit::Other) {
@@ -539,23 +596,32 @@ impl View {
             }
         }
         (self.pending, self.flushed) = (false, now);
+        self.unsaved.clear();
+        self.pace = (began.elapsed().as_secs_f64() * 10.0).clamp(0.25, 5.0);
     }
 
     fn touched(&mut self, at: usize) {
         if let Some(cell) = self.book.cells.get(at) {
-            self.cache.entry(cell.id).or_default().outs = None;
+            self.cache.entry(cell.id).or_default().outs_key = None;
+            self.unsaved.insert(cell.id);
         }
         self.pending = true;
     }
 
-    fn poll(&mut self, buf: &mut Document, env: &Env) {
+    fn poll(&mut self, buf: &mut Document, env: &Env, parked: bool) {
+        let held = parked || self.sync(buf).is_err();
         let msgs: Vec<Msg> = self.kernel.as_ref().map(|k| k.rx.try_iter().collect()).unwrap_or_default();
         let mut ended = false;
         for msg in msgs {
-            let at = self.running.or(self.last_ran).and_then(|id| self.index(id));
+            let at = self.running.or(self.last_ran).and_then(|id| self.index(id)).filter(|i| self.book.cells[*i].kind == Kind::Code);
             match (msg, at) {
                 (Msg::Stream(name, text), Some(i)) => self.book.stream(i, &name, &text),
-                (Msg::Stream(_, text), None) => self.orphan.push_str(&text),
+                (Msg::Stream(_, text), None) => {
+                    self.orphan.push_str(&text);
+                    if self.orphan.len() > MAX_TEXT {
+                        self.orphan = tail(&self.orphan, 600).to_owned();
+                    }
+                }
                 (Msg::Data(count, data), Some(i)) => self.book.add_output(i, notebook::data_output(count, data)),
                 (Msg::Error(name, value, tb), Some(i)) => self.book.add_output(i, notebook::error_output(&name, &value, tb)),
                 (Msg::Done(count, ok), _) => {
@@ -585,12 +651,12 @@ impl View {
             });
         }
         self.pump(env);
-        if self.pending {
+        if self.pending && !held {
             let now = env.ctx.input(|i| i.time);
-            if self.running.is_none() || now - self.flushed > 0.25 {
+            if self.running.is_none() || now - self.flushed > self.pace {
                 self.flush(buf, now);
             } else {
-                env.ctx.request_repaint_after(Duration::from_millis(260));
+                env.ctx.request_repaint_after(Duration::from_secs_f64(self.pace + 0.01));
             }
         }
     }
@@ -619,7 +685,7 @@ impl View {
     fn pump(&mut self, env: &Env) {
         while self.running.is_none() {
             let Some(id) = self.queue.pop_front() else { return };
-            let Some(at) = self.index(id) else { continue };
+            let Some(at) = self.index(id).filter(|i| self.book.cells[*i].kind == Kind::Code) else { continue };
             if !self.start(env) {
                 self.queue.clear();
                 return;
@@ -677,33 +743,81 @@ impl View {
         }
         if let Some(last) = added.last() {
             self.selected = *last;
-            self.scroll_to = Some(f32::MAX);
+            self.spots.values_mut().chain([&mut self.spot]).for_each(|s| s.scroll_to = Some(f32::MAX));
+            self.edits += 1;
         }
         self.run(added, env);
     }
 
     pub(super) fn select(&mut self, at: usize) {
         self.selected = at.min(self.book.cells.len().saturating_sub(1));
-        let height = |c: &notebook::Cell| self.cache.get(&c.id).map_or(0.0, |c| c.height);
+        self.spot.show = true;
+    }
+
+    fn bring(&mut self) {
+        let height = |c: &notebook::Cell| self.spot.heights.get(&c.id).map_or(0.0, |h| h.0);
         let y = 8.0 + self.book.cells[..self.selected].iter().map(|c| height(c) + GAP).sum::<f32>();
         let h = self.book.cells.get(self.selected).map_or(0.0, height);
-        if y < self.seen.top() || h > self.seen.height() {
-            self.scroll_to = Some((y - 8.0).max(0.0));
-        } else if y + h > self.seen.bottom() {
-            self.scroll_to = Some(y + h - self.seen.height() + 8.0);
+        let seen = self.spot.seen.unwrap_or(Rect::NOTHING);
+        if y < seen.top() || h > seen.height() {
+            self.spot.scroll_to = Some((y - 8.0).max(0.0));
+        } else if y + h > seen.bottom() {
+            self.spot.scroll_to = Some(y + h - seen.height() + 8.0);
         }
     }
 
+    fn reveal(&mut self, pos: usize) {
+        let Some((at, place)) = notebook::locate(&self.last, pos) else { return };
+        let Some(id) = self.book.cells.get(at).map(|c| c.id) else { return };
+        self.select(at);
+        self.editing = place.is_some();
+        self.focus = Some(place.map_or(Target::List, |p| Target::Cell(id, Some((p, p)))));
+    }
+
+    fn insert(&mut self, buf: &mut Document, text: &str) {
+        let text = text.replace("\r\n", "\n");
+        if self.interactive.is_some() {
+            self.input.push_str(&text);
+            self.focus = Some(Target::Input);
+            return;
+        }
+        if self.sync(buf).is_err() || buf.read_only {
+            return;
+        }
+        let at = self.selected;
+        let Some(cell) = self.book.cells.get_mut(at) else { return };
+        let count = cell.source.chars().count();
+        let pos = if self.typing.0 == cell.id { self.typing.1.min(count) } else { count };
+        let byte = cell.source.char_indices().nth(pos).map_or(cell.source.len(), |(b, _)| b);
+        cell.source.insert_str(byte, &text);
+        let (id, end) = (cell.id, pos + text.chars().count());
+        self.book.set_source(at);
+        self.edit(buf, None);
+        self.typing = (id, end);
+        (self.editing, self.focus) = (true, Some(Target::Cell(id, Some((end, end)))));
+    }
+
+    fn ids(&self) -> Ids {
+        let uid = self.uid | (self.pane as u64) << 48;
+        Ids { uid, list: Id::new(("nb_list", uid)), input: Id::new(("nb_input", uid)), find: Id::new(("nb_find", uid)) }
+    }
+
     fn cursor(&self, ctx: &egui::Context, id: u64) -> Option<usize> {
-        let state = TextEdit::load_state(ctx, Id::new(("nb_cell", self.uid, id)))?;
+        let state = TextEdit::load_state(ctx, self.ids().cell(id))?;
         state.cursor.char_range().map(|r| r.primary.index.into())
     }
 
     fn exec(&mut self, cmd: &Command, buf: &mut Document, env: &Env) {
         use Command::*;
+        let synced = self.sync(buf).is_ok();
+        let changes = [NotebookClearCellOutputs, NotebookClearAllOutputs, NotebookInsertAbove, NotebookInsertBelow, NotebookDeleteCell, NotebookMoveCellUp, NotebookMoveCellDown, NotebookToCode, NotebookToMarkdown, NotebookSplitCell, NotebookMergeNext];
+        if !synced && changes.contains(cmd) {
+            ui::notify_warning("The text of this notebook is not valid JSON right now, so its cells cannot change.");
+            return;
+        }
         let n = self.book.cells.len();
         let at = self.selected.min(n.saturating_sub(1));
-        let writable = !buf.read_only && self.interactive.is_none() && !self.stuck(buf);
+        let writable = synced && !buf.read_only && self.interactive.is_none();
         match cmd {
             Find | Replace => (self.search.open, self.focus) = (true, Some(Target::Find)),
             NotebookInterrupt => self.interrupt(),
@@ -814,6 +928,7 @@ impl View {
 
     fn hits(&mut self) {
         let key = (self.search.query.to_lowercase(), self.edits);
+        let size = key.0.chars().count();
         if self.search.key == key {
             return;
         }
@@ -821,12 +936,14 @@ impl View {
         if !key.0.is_empty() {
             for cell in &self.book.cells {
                 let lower = cell.source.to_lowercase();
-                if lower.len() != cell.source.len() {
-                    continue;
-                }
+                let places: Vec<usize> = match lower.len() == cell.source.len() && lower.is_ascii() {
+                    true => vec![],
+                    false => cell.source.chars().enumerate().flat_map(|(i, c)| c.to_lowercase().map(move |_| i)).collect(),
+                };
                 for (at, _) in lower.match_indices(&key.0) {
-                    let start = cell.source[..at].chars().count();
-                    self.search.hits.push((cell.id, start, start + key.0.chars().count()));
+                    let from = if places.is_empty() { at } else { lower[..at].chars().count() };
+                    let place = |i: usize| places.get(i).copied().unwrap_or(i);
+                    self.search.hits.push((cell.id, place(from), place(from + size - 1) + 1));
                 }
             }
         }
@@ -841,17 +958,15 @@ impl View {
             return;
         }
         self.search.at = if forward { (self.search.at + 1) % count } else { (self.search.at + count - 1) % count };
-        let (id, start, end) = self.search.hits[self.search.at];
-        if let Some(i) = self.index(id) {
+        if let Some(i) = self.index(self.search.hits[self.search.at].0) {
             self.select(i);
             self.editing = self.interactive.is_none();
-            self.focus = Some(Target::Cell(id, Some((start, end))));
         }
     }
 
     fn keys_ui(&mut self, ui: &mut Ui, ids: &Ids, buf: &mut Document, cmds: &mut Vec<Command>) {
         let focused = ui.memory(|m| m.focused());
-        if focused.is_none() && self.had_focus && ui.input(|i| i.key_pressed(Key::Escape)) {
+        if focused.is_none() && self.spot.had_focus && ui.input(|i| i.key_pressed(Key::Escape)) {
             (self.editing, self.focus) = (false, Some(Target::List));
             return;
         }
@@ -899,11 +1014,13 @@ impl View {
             ];
             for (m, k, cmd) in simple {
                 if take(ui, m, k) {
+                    self.keys = None;
                     cmds.push(cmd);
                 }
             }
             for (key, cmd) in [(Key::D, Command::NotebookDeleteCell), (Key::I, Command::NotebookInterrupt), (Key::Num0, Command::NotebookRestart)] {
-                if take(ui, Modifiers::NONE, key) && self.double(key, now) {
+                let held = !ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)));
+                if take(ui, Modifiers::NONE, key) && !held && self.double(key, now) {
                     cmds.push(cmd);
                 }
             }
@@ -958,13 +1075,12 @@ impl View {
         });
     }
 
-    fn ui(&mut self, ui: &mut Ui, rect: Rect, theme: &Theme, buf: &mut Document, env: &Env, want: bool) -> Result<Pass, String> {
-        self.sync(buf)?;
+    fn ui(&mut self, ui: &mut Ui, rect: Rect, theme: &Theme, buf: &mut Document, env: &Env, want: bool) -> Pass {
         #[cfg(test)]
         {
             self.drawn = 0;
         }
-        let ids = Ids { uid: self.uid, list: Id::new(("nb_list", self.uid)), input: Id::new(("nb_input", self.uid)), find: Id::new(("nb_find", self.uid)) };
+        let ids = self.ids();
         if want && self.focus.is_none() {
             let id = self.book.cells.get(self.selected).map(|c| c.id);
             self.focus = Some(match (self.interactive.is_some(), id) {
@@ -993,16 +1109,18 @@ impl View {
             self.input_ui(ui, input, theme, env, &ids);
         }
         let language = self.book.language().to_lowercase();
-        let paint = Paint { theme, size: env.size, row, width: body.width(), read_only: buf.read_only || self.interactive.is_some() || self.stuck(buf), language: &language };
+        let paint = Paint { theme, size: env.size, row, width: body.width(), read_only: buf.read_only || self.interactive.is_some() || self.bad.is_some(), language: &language };
         let (outs, typed) = self.list_ui(ui, body, paint, &ids);
         if let Some(id) = typed {
             self.edit(buf, Some(id));
         }
         cmds.extend(self.clicked.take());
         let selected = self.book.cells.get(self.selected).map(|c| ids.cell(c.id));
-        let focused = ui.memory(|m| m.focused()).is_some_and(|f| f == ids.list || f == ids.input || f == ids.find || Some(f) == selected);
-        self.had_focus = focused;
-        Ok(Pass { focused, pressed, cmds, outs, changed: typed.is_some() })
+        let focused = ui.memory(|m| m.focused());
+        self.spot.in_cell = focused.is_some() && focused == selected;
+        let focused = self.spot.in_cell || focused.is_some_and(|f| f == ids.list || f == ids.input || f == ids.find);
+        self.spot.had_focus = focused;
+        Pass { focused, pressed, cmds, outs, changed: typed.is_some() }
     }
 
     fn toolbar(&mut self, ui: &mut Ui, bar: Rect, theme: &Theme, cmds: &mut Vec<Command>) {
@@ -1049,6 +1167,7 @@ impl View {
             (Some(_), Some(_)) => "busy",
             (Some(_), None) => "idle",
         };
+        let state = if self.bad.is_some() { "waiting for valid JSON" } else { state };
         let text = format!("{}  -  {state}", self.label.as_deref().unwrap_or("Python"));
         let color = if self.running.is_some() { theme.accent } else { theme.text_dim };
         ui::fit(ui, pos2(bar.right() - 12.0, bar.center().y), Align2::RIGHT_CENTER, &text, FontId::proportional(ui::NOTE), color, (bar.right() - 12.0 - right).max(0.0));
@@ -1060,9 +1179,8 @@ impl View {
         let count = self.search.hits.len();
         ui.scope_builder(UiBuilder::new().max_rect(row.shrink2(vec2(10.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
             let field = ui.add(TextEdit::singleline(&mut self.search.query).id(ids.find).hint_text("Find in cells").desired_width(260.0).margin(ui::FIELD));
-            if self.focus == Some(Target::Find) {
+            if self.aim(Target::Find) {
                 field.request_focus();
-                self.focus = None;
             }
             let label = if count == 0 { "No results".to_owned() } else { format!("{} of {count}", self.search.at + 1) };
             ui.label(RichText::new(label).size(ui::NOTE).color(theme.text_dim));
@@ -1091,22 +1209,24 @@ impl View {
         let inner = rect.shrink2(vec2(12.0, 8.0));
         let resp = ui
             .scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-                TextEdit::multiline(&mut self.input)
-                    .id(ids.input)
-                    .font(font.clone())
-                    .frame(egui::Frame::NONE)
-                    .desired_width(inner.width())
-                    .desired_rows(1)
-                    .lock_focus(true)
-                    .hint_text("Type Python here. Shift+Enter runs it in this window.")
-                    .layouter(&mut layouter)
-                    .show(ui)
-                    .response
+                ScrollArea::vertical().id_salt(("nb_input_scroll", ids.uid)).auto_shrink(false).show(ui, |ui| {
+                    TextEdit::multiline(&mut self.input)
+                        .id(ids.input)
+                        .font(font.clone())
+                        .frame(egui::Frame::NONE)
+                        .desired_width(inner.width())
+                        .desired_rows(1)
+                        .lock_focus(true)
+                        .hint_text("Type Python here. Shift+Enter runs it in this window.")
+                        .layouter(&mut layouter)
+                        .show(ui)
+                        .response
+                })
             })
+            .inner
             .inner;
-        if self.focus == Some(Target::Input) {
+        if self.aim(Target::Input) {
             resp.request_focus();
-            self.focus = None;
         }
     }
 
@@ -1116,9 +1236,8 @@ impl View {
         if back.clicked() {
             (self.editing, self.focus) = (false, Some(Target::List));
         }
-        if self.focus == Some(Target::List) {
+        if self.aim(Target::List) {
             back.request_focus();
-            self.focus = None;
         }
         ui::focus_ring(ui, paint.theme, body, ids.list);
         if self.book.cells.is_empty() {
@@ -1127,26 +1246,29 @@ impl View {
             return (vec![], None);
         }
         for cell in &self.book.cells {
-            let entry = self.cache.entry(cell.id).or_default();
-            if entry.height <= 0.0 {
-                entry.height = estimate(cell, paint.row);
+            let entry = self.spot.heights.entry(cell.id).or_default();
+            if entry.0 <= 0.0 {
+                entry.0 = estimate(cell, paint.row);
             }
         }
-        let total: f32 = self.book.cells.iter().map(|c| self.cache[&c.id].height + GAP).sum::<f32>() + 24.0;
-        let mut area = ScrollArea::vertical().id_salt(("nb_scroll", self.uid)).auto_shrink(false).stick_to_bottom(self.interactive.is_some());
-        if let Some(y) = self.scroll_to.take() {
+        if std::mem::take(&mut self.spot.show) {
+            self.bring();
+        }
+        let total: f32 = self.book.cells.iter().map(|c| self.spot.heights[&c.id].0 + GAP).sum::<f32>() + 24.0;
+        let mut area = ScrollArea::vertical().id_salt(("nb_scroll", ids.uid)).auto_shrink(false).stick_to_bottom(self.interactive.is_some());
+        if let Some(y) = self.spot.scroll_to.take() {
             area = area.vertical_scroll_offset(y.min(total));
         }
         let (mut outs, mut typed, mut grew) = (vec![], None, false);
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             area.show_viewport(ui, |ui, viewport| {
-                self.seen = viewport;
+                self.spot.seen = Some(viewport);
                 let origin = ui.max_rect().min;
                 let paint = Paint { width: ui.available_width(), ..paint };
                 ui.set_min_size(vec2(paint.width, total));
                 let mut y = 8.0;
                 for i in 0..self.book.cells.len() {
-                    let h = self.cache[&self.book.cells[i].id].height;
+                    let h = self.spot.heights[&self.book.cells[i].id].0;
                     if y + h >= viewport.top() - 50.0 && y <= viewport.bottom() + 50.0 {
                         let (used, found, changed) = self.cell_ui(ui, i, origin + vec2(0.0, y), paint, ids);
                         outs.extend(found);
@@ -1154,7 +1276,7 @@ impl View {
                             typed = Some(self.book.cells[i].id);
                         }
                         if (used - h).abs() > 0.5 {
-                            self.cache.entry(self.book.cells[i].id).or_default().height = used;
+                            self.spot.heights.entry(self.book.cells[i].id).or_default().0 = used;
                             grew = true;
                         }
                         #[cfg(test)]
@@ -1175,9 +1297,9 @@ impl View {
     fn cell_ui(&mut self, ui: &mut Ui, i: usize, top: egui::Pos2, paint: Paint, ids: &Ids) -> (f32, Vec<Out>, bool) {
         let theme = paint.theme;
         let (id, kind) = (self.book.cells[i].id, self.book.cells[i].kind);
-        let guess = Rect::from_min_size(top, vec2(paint.width, self.cache[&id].height));
+        let guess = Rect::from_min_size(top, vec2(paint.width, self.spot.heights[&id].0));
         let selected = i == self.selected;
-        let back = ui.interact(guess, Id::new(("nb_back", self.uid, id)), Sense::click());
+        let back = ui.interact(guess, Id::new(("nb_back", ids.uid, id)), Sense::click());
         let editing = selected && self.editing;
         let state = if self.running == Some(id) { 2 } else if self.queue.contains(&id) { 1 } else { 0 };
         if selected {
@@ -1185,7 +1307,7 @@ impl View {
             ui.painter().rect_filled(Rect::from_min_size(guess.min, vec2(3.0, guess.height())), CornerRadius::ZERO, if editing { theme.accent } else { theme.text_dim });
         }
         if back.clicked() {
-            (self.selected, self.editing, self.focus) = (i, false, Some(Target::List));
+            (self.selected, self.editing, self.focus, self.keys) = (i, false, Some(Target::List), None);
         }
         if back.double_clicked() && kind != Kind::Code && !paint.read_only {
             (self.selected, self.editing, self.focus) = (i, true, Some(Target::Cell(id, None)));
@@ -1210,14 +1332,14 @@ impl View {
             ui.painter().text(pos2(top.x + GUTTER - 8.0, y), Align2::RIGHT_CENTER, count, FontId::monospace(ui::SMALL), if state > 0 { theme.accent } else { theme.text_dim });
         }
         let content = Rect::from_min_size(top + vec2(GUTTER, 6.0), vec2((paint.width - GUTTER - 16.0).max(40.0), TALL));
-        let mut child = ui.new_child(UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)).id_salt(("nb_cell_ui", id)));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)).id_salt(("nb_cell_ui", ids.uid, id)));
         let (mut found, changed) = match kind {
             Kind::Markdown if !editing => (self.markdown_ui(&mut child, i, paint), false),
             _ => (vec![], self.editor_ui(&mut child, i, paint, ids, editing)),
         };
         if kind == Kind::Code && !self.book.cells[i].outputs().is_empty() {
             child.add_space(6.0);
-            found.extend(self.outputs_cell(&mut child, i, paint));
+            found.extend(self.outputs_cell(&mut child, i, paint, ids));
         }
         (child.min_rect().bottom() - top.y + 6.0, found, changed)
     }
@@ -1228,10 +1350,16 @@ impl View {
             ui.label(RichText::new("Empty Markdown cell. Double-click or press Enter to edit it.").size(ui::NOTE).color(paint.theme.text_dim));
             return vec![];
         }
-        let key = hash_of(&cell.source, 0);
+        let key = hash_of(&cell.source, &cell.json["attachments"]);
         let entry = self.cache.entry(cell.id).or_default();
         if entry.md.as_ref().is_none_or(|m| m.0 != key) {
-            entry.md = Some((key, Box::new(MdTab::compact(markdown::parse(&cell.source)))));
+            let mut md = MdTab::compact(markdown::parse(&cell.source));
+            for (name, data) in cell.json["attachments"].as_object().into_iter().flatten() {
+                if let Some((mime, data)) = data.as_object().and_then(|d| d.iter().find(|d| d.0.starts_with("image/"))) {
+                    md.attach(name, decode(notebook::joined(data), mime == "image/svg+xml", ui.ctx()));
+                }
+            }
+            entry.md = Some((key, Box::new(md)));
         }
         let Some((_, md)) = entry.md.as_mut() else { return vec![] };
         md.cell_ui(ui, paint.theme, paint.size + 1.0, &self.dir)
@@ -1247,7 +1375,7 @@ impl View {
             Kind::Raw => "",
         };
         let eid = ids.cell(id);
-        let View { book, cache, focus, search, interactive, marks, caret, over, .. } = self;
+        let View { book, cache, focus, search, interactive, marks, caret, over, typing, live, .. } = self;
         let entry = cache.entry(id).or_default();
         let stroke = if editing { theme.accent } else { theme.border };
         let mut changed = false;
@@ -1276,6 +1404,7 @@ impl View {
                 .show(ui);
             changed = out.response.changed();
             if let Some(Target::Cell(target, place)) = *focus
+                && *live
                 && target == id
             {
                 out.response.request_focus();
@@ -1294,6 +1423,7 @@ impl View {
             if let Some(range) = out.cursor_range.filter(|r| r.is_empty() && out.response.has_focus()) {
                 let at = range.primary.index.into();
                 *caret = Some((id, at, place(at).min));
+                *typing = (id, at);
             }
             if let Some(pos) = out.response.hover_pos().filter(|_| lang == "python" && !ui.input(|i| i.pointer.any_down())) {
                 let at: usize = out.galley.cursor_from_pos(pos - out.galley_pos).index.into();
@@ -1306,43 +1436,49 @@ impl View {
                     }
                 }
             }
-            for &(_, a, b) in search.hits.iter().filter(|h| search.open && h.0 == id) {
+            for (n, &(_, a, b)) in search.hits.iter().enumerate().filter(|h| search.open && h.1.0 == id) {
                 let (start, end) = (out.galley.pos_from_cursor(CCursor::new(a)), out.galley.pos_from_cursor(CCursor::new(b)));
                 let rect = Rect::from_min_max(start.min, pos2(end.max.x.max(start.min.x + 4.0), start.max.y)).translate(out.galley_pos.to_vec2());
-                ui.painter().rect_filled(rect, CornerRadius::same(2), ui::with_alpha(theme.warning, 0.3));
+                ui.painter().rect_filled(rect, CornerRadius::same(2), ui::with_alpha(theme.warning, if n == search.at { 0.6 } else { 0.3 }));
             }
         });
         if changed {
             book.set_source(i);
             self.edits += 1;
         }
-        if ui.memory(|m| m.has_focus(eid)) {
+        if self.focus.is_none() && ui.memory(|m| m.has_focus(eid)) {
             (self.selected, self.editing) = (i, true);
         }
         changed
     }
 
-    fn outputs_cell(&mut self, ui: &mut Ui, i: usize, paint: Paint) -> Vec<Out> {
+    fn outputs_cell(&mut self, ui: &mut Ui, i: usize, paint: Paint, ids: &Ids) -> Vec<Out> {
         let theme = paint.theme;
         let id = self.book.cells[i].id;
         let font = FontId::monospace(paint.size);
         let entry = self.cache.entry(id).or_default();
-        if entry.outs.is_none() {
-            entry.outs = Some(self.book.cells[i].outputs().iter().map(|o| shown(o, theme, &font)).collect());
+        let look = hash_of("", (theme.text, theme.text_dim, theme.warning, theme.error, theme.ansi, paint.size.to_bits()));
+        if entry.outs_key.replace(look) != Some(look) {
+            let mut old: Vec<Option<(u64, Shown)>> = std::mem::take(&mut entry.outs).into_iter().map(Some).collect();
+            for (n, output) in self.book.cells[i].outputs().iter().enumerate() {
+                let key = hash_of("", (output, if is_picture(output) { 0 } else { look }));
+                let kept = old.get_mut(n).and_then(|slot| slot.take_if(|o| o.0 == key));
+                entry.outs.push(kept.unwrap_or_else(|| (key, shown(output, theme, &font))));
+            }
         }
         let limit = OUT_LINES * paint.row;
-        let uid = (self.uid, id);
-        let Cache { outs, out_h, expanded, .. } = entry;
-        let Some(outs) = outs.as_mut() else { return vec![] };
+        let uid = (ids.uid, id);
+        let Cache { outs, expanded, .. } = entry;
+        let out_h = &mut self.spot.heights.entry(id).or_default().1;
         let found = match *out_h > limit + 1.0 && !*expanded {
             true => {
-                let area = ScrollArea::vertical().id_salt(("nb_out", uid)).max_height(limit).auto_shrink([false, true]).show(ui, |ui| outputs_ui(ui, outs, theme, paint.size, uid));
+                let area = ScrollArea::vertical().id_salt(("nb_out", uid)).max_height(limit).auto_shrink([false, true]).show(ui, |ui| outputs_ui(ui, outs, theme, paint.size, uid, &self.dir));
                 *out_h = area.content_size.y;
                 area.inner
             }
             false => {
                 let start = ui.cursor().top();
-                let found = outputs_ui(ui, outs, theme, paint.size, uid);
+                let found = outputs_ui(ui, outs, theme, paint.size, uid, &self.dir);
                 *out_h = ui.min_rect().bottom() - start;
                 found
             }
@@ -1364,18 +1500,39 @@ impl View {
 pub fn swap_label(doc: &Doc, svg: bool) -> Option<&'static str> {
     match &doc.nb {
         Slot::On(view) if view.interactive.is_none() => Some("Reopen as Text"),
-        Slot::Off if doc.buf.path.as_deref().is_some_and(notebook::is_notebook) => Some("Reopen as Notebook"),
+        Slot::Off(_) if doc.buf.path.as_deref().is_some_and(notebook::is_notebook) => Some("Reopen as Notebook"),
         _ => svg.then_some("Reopen as Text"),
     }
 }
 
 pub fn swap(doc: &mut Doc) -> bool {
-    match &doc.nb {
-        Slot::On(view) if view.interactive.is_none() => doc.nb = Slot::Off,
-        Slot::Off if doc.buf.path.as_deref().is_some_and(notebook::is_notebook) => doc.nb = Slot::Auto,
+    match &mut doc.nb {
+        Slot::On(view) if view.interactive.is_none() => park(doc),
+        Slot::Off(view) if doc.buf.path.as_deref().is_some_and(notebook::is_notebook) => doc.nb = view.take().map_or(Slot::Auto, Slot::On),
         _ => return false,
     }
     true
+}
+
+fn park(doc: &mut Doc) {
+    if let Slot::On(mut view) = std::mem::take(&mut doc.nb) {
+        view.shadow = None;
+        doc.nb = Slot::Off(Some(view));
+    }
+}
+
+fn is_plain(tab: &Tab) -> bool {
+    tab.diff.is_none() && tab.merge.is_none() && tab.md.is_none() && tab.table.is_none()
+}
+
+pub(super) fn is_shown(doc: &Doc, tab: &Tab) -> bool {
+    is_plain(tab) && matches!(&doc.nb, Slot::On(view) if view.interactive.is_none())
+}
+
+fn edits_text(cmd: &Command) -> bool {
+    use Command::*;
+    let fine = matches!(cmd, Undo | Redo | UndoTree | UndoGoto(_) | Cut | Copy | Paste | Find | Replace | PasteFromHistory | ToggleMacroRecording | PlayMacro | SelectAll);
+    matches!(cmd.category(), "Edit" | "Selection") && !fine
 }
 
 fn folder_of(path: &Path) -> PathBuf {
@@ -1386,15 +1543,18 @@ impl Editors {
     pub(super) fn poll_notebooks(&mut self, settings: &Settings, ctx: &egui::Context) {
         let env = Env::new(&self.python, &self.python_label, settings, ctx);
         for doc in self.docs.values_mut() {
-            if let Slot::On(view) = &mut doc.nb {
-                view.poll(&mut doc.buf, &env);
+            let hidden = !doc.content.is_text();
+            match &mut doc.nb {
+                Slot::On(view) => view.poll(&mut doc.buf, &env, hidden),
+                Slot::Off(Some(view)) => view.poll(&mut doc.buf, &env, true),
+                _ => {}
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn notebook_ui(&mut self, ui: &mut Ui, g: usize, body: Rect, theme: &Theme, settings: &Settings, doc_id: u64, doc: &mut Doc, pending: &mut Vec<Command>) -> bool {
-        if !doc.content.is_text() {
+    pub(super) fn notebook_ui(&mut self, ui: &mut Ui, g: usize, body: Rect, theme: &Theme, settings: &Settings, doc_id: u64, doc: &mut Doc, tab: &mut Tab, pending: &mut Vec<Command>) -> bool {
+        if !doc.content.is_text() || !is_plain(tab) {
             return false;
         }
         if matches!(doc.nb, Slot::Auto) {
@@ -1403,29 +1563,35 @@ impl Editors {
             }
             let text = doc.buf.rope.to_string();
             doc.nb = match Book::parse(&text) {
-                Ok(book) => Slot::On(Box::new(View::new(book, doc.buf.version, text))),
+                Ok(book) => {
+                    let mut view = Box::new(View::new(book, doc.buf.version, text));
+                    if let Some(at) = tab.reveal.take() {
+                        view.reveal(doc.buf.rope.char_to_byte(at.min(doc.buf.len())));
+                    }
+                    Slot::On(view)
+                }
                 Err(error) => {
                     self.banner = Some((error, None));
-                    Slot::Off
+                    Slot::Off(None)
                 }
             };
         }
         let Slot::On(view) = &mut doc.nb else { return false };
-        view.shared = doc.share.is_some();
+        view.enter(g, g == self.active);
+        if let Err(error) = view.sync(&doc.buf)
+            && doc.share.is_none()
+        {
+            self.banner = Some((error, None));
+            park(doc);
+            return false;
+        }
         let want = g == self.active && std::mem::take(&mut self.want_focus);
         let ctx = ui.ctx().clone();
         (view.caret, view.over) = (None, None);
         self.cells_before(ui, doc_id, view, &mut doc.buf, theme, settings);
         let env = Env::new(&self.python, &self.python_label, settings, &ctx);
-        let pass = match view.ui(ui, body, theme, &mut doc.buf, &env, want) {
-            Ok(pass) => pass,
-            Err(error) => {
-                self.banner = Some((error, None));
-                doc.nb = Slot::Off;
-                return false;
-            }
-        };
-        if pass.focused && self.grid.os_focus {
+        let pass = view.ui(ui, body, theme, &mut doc.buf, &env, want);
+        if pass.focused && self.grid.os_focus && (g == self.active || !self.want_focus) {
             (self.focused, self.active) = (true, g);
         }
         if pass.pressed || !pass.cmds.is_empty() {
@@ -1448,7 +1614,10 @@ impl Editors {
             }
             return Some(id);
         }
-        let title = folder.file_name().map_or_else(|| "Interactive".to_owned(), |n| format!("Interactive - {}", n.to_string_lossy()));
+        let mut title = folder.file_name().map_or_else(|| "Interactive".to_owned(), |n| format!("Interactive - {}", n.to_string_lossy()));
+        if self.text_doc(&title).is_some() {
+            title = format!("Interactive - {}", folder.display());
+        }
         let from = self.active.min(self.groups.len() - 1);
         self.active = self.neighbor(from, layout::Dir::Right).unwrap_or_else(|| self.split_group(from, layout::Dir::Right));
         self.open_text_as(&title, " ", None, false);
@@ -1504,7 +1673,11 @@ impl Editors {
             return true;
         }
         if *cmd == InteractiveShow {
-            self.interactive_for(&folder);
+            let new = self.find_interactive(&folder).is_none();
+            let id = self.interactive_for(&folder);
+            if let Some(g) = self.groups.iter().position(|g| new && g.tabs.iter().any(|t| Some(t.doc) == id)) {
+                self.active = g;
+            }
             return true;
         }
         let cells = notebook::py_cells(&text);
@@ -1518,7 +1691,10 @@ impl Editors {
         let chosen: Vec<(Kind, String)> = match cmd {
             InteractiveRunCell | InteractiveRunCellAndAdvance if !sel.is_empty() => vec![(Kind::Code, doc.buf.text_of(sel.start(), sel.end()))],
             InteractiveRunCell | InteractiveRunCellAndAdvance => current.map(|i| vec![source(&cells[i])]).unwrap_or_default(),
-            InteractiveRunAbove => cells[..current.unwrap_or(0)].iter().map(source).collect(),
+            InteractiveRunAbove => {
+                let first = current.map(|_| (Kind::Code, notebook::py_source(&text, 0, cells[0].start, Kind::Code)));
+                first.into_iter().chain(cells[..current.unwrap_or(0)].iter().map(source)).collect()
+            }
             _ => cells[current.unwrap_or(0)..].iter().map(source).collect(),
         };
         if *cmd == InteractiveRunCellAndAdvance
@@ -1553,13 +1729,14 @@ impl Editors {
             return true;
         }
         let notebook = cmd.category() == "Notebook";
-        if !notebook && !matches!(cmd, Find | Replace) {
+        if !(notebook || matches!(cmd, Find | Replace | GoTo(..)) || edits_text(cmd)) || (matches!(cmd, GoTo(..)) && self.intel.cell_jump.is_some()) {
             return false;
         }
         let Some((g, t)) = self.active_tab() else { return notebook };
         let id = self.groups[g].tabs[t].doc;
+        let plain = is_plain(&self.groups[g].tabs[t]);
         let target = match self.docs.get(&id).map(|d| (&d.nb, d.buf.path.as_deref())) {
-            Some((Slot::On(_), _)) => Some(id),
+            Some((Slot::On(_), _)) if plain => Some(id),
             Some((_, path)) if matches!(cmd, NotebookInterrupt | NotebookRestart | NotebookClearAllOutputs) && crate::python::is_python(path) => {
                 path.map(folder_of).and_then(|f| self.find_interactive(&f))
             }
@@ -1575,9 +1752,46 @@ impl Editors {
         if let Some(doc) = self.docs.get_mut(&target)
             && let Slot::On(view) = &mut doc.nb
         {
-            view.exec(cmd, &mut doc.buf, &env);
+            if target == id {
+                view.enter(g, true);
+            }
+            match cmd {
+                GoTo(line, column) => {
+                    let line = line.clamp(&1, &doc.buf.lines()) - 1;
+                    let at = doc.buf.line_start(line) + (column.max(&1) - 1).min(doc.buf.line_len(line));
+                    if view.sync(&doc.buf).is_ok() && view.interactive.is_none() {
+                        view.reveal(doc.buf.rope.char_to_byte(at));
+                    }
+                }
+                PasteText(text) => view.insert(&mut doc.buf, text),
+                _ if edits_text(cmd) => ui::notify_info(format!("{} does not work in notebook cells. Reopen the notebook as text to use it.", cmd.label())),
+                _ => view.exec(cmd, &mut doc.buf, &env),
+            }
         }
         true
+    }
+
+    pub(super) fn shown_notebook(&mut self) -> Option<(&mut View, &mut Document)> {
+        let (g, t) = self.active_tab()?;
+        let tab = &self.groups[g].tabs[t];
+        let doc = self.docs.get_mut(&tab.doc).filter(|_| is_plain(tab))?;
+        match &mut doc.nb {
+            Slot::On(view) => Some((view, &mut doc.buf)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn notebook_insert(&mut self, text: &str) -> bool {
+        let found = self.shown_notebook().map(|(view, buf)| view.insert(buf, text)).is_some();
+        self.want_focus |= found;
+        found
+    }
+
+    pub fn interactive_folder(&self) -> Option<PathBuf> {
+        match &self.active_view()?.1.nb {
+            Slot::On(view) => view.interactive.clone(),
+            _ => None,
+        }
     }
 }
 
@@ -1590,6 +1804,369 @@ mod tests {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))), focused: true, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| editors.ui(ui, &Theme::dark(), &Settings::default(), &Git::new(), &mut vec![]));
         out.textures_delta.clear();
+    }
+
+    fn play(ctx: &egui::Context, editors: &mut Editors, mut events: Vec<Event>) -> Duration {
+        let modifiers = events.iter().find_map(|e| if let Event::Key { modifiers, .. } = e { Some(*modifiers) } else { None }).unwrap_or_default();
+        if !events.is_empty() {
+            events.insert(0, Event::ModifiersChanged(modifiers));
+        }
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))), focused: true, events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| editors.ui(ui, &Theme::dark(), &Settings::default(), &Git::new(), &mut vec![]));
+        out.textures_delta.clear();
+        out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(Duration::MAX)
+    }
+
+    fn press(ctx: &egui::Context, editors: &mut Editors, modifiers: Modifiers, key: Key) {
+        for pressed in [true, false] {
+            play(ctx, editors, vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+        }
+        play(ctx, editors, vec![]);
+    }
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn book_of(cells: &[(Kind, &str)]) -> Book {
+        let mut book = Book::empty();
+        for (kind, source) in cells {
+            book.insert(usize::MAX, *kind, source);
+        }
+        book
+    }
+
+    fn opened(name: &str, text: &str) -> (Folder, PathBuf, egui::Context, Editors) {
+        let dir = std::env::temp_dir().join(format!("halo-notebook-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.ipynb");
+        std::fs::write(&path, text).unwrap();
+        let (ctx, mut editors) = (egui::Context::default(), Editors::new());
+        editors.open(&path);
+        editors.finish_loads();
+        for _ in 0..3 {
+            play(&ctx, &mut editors, vec![]);
+        }
+        (Folder(dir), path, ctx, editors)
+    }
+
+    fn sources(editors: &mut Editors) -> Vec<String> {
+        view(editors).book.cells.iter().map(|c| c.source.clone()).collect()
+    }
+
+    #[test]
+    fn output_lands_in_its_cell_after_the_text_changed_outside() {
+        let (ctx, settings, python, label) = (egui::Context::default(), Settings::default(), None, None);
+        let env = Env::new(&python, &label, &settings, &ctx);
+        for shared_end in [false, true] {
+            let mut book = book_of(&[(Kind::Markdown, &"long text ".repeat(40)), (Kind::Code, "print(1)"), (Kind::Code, "print(2)")]);
+            let text = book.text();
+            let mut buf = Document::from_text(&text, "a.ipynb".to_owned());
+            let mut view = View::new(book, buf.version, text.clone());
+            let id = view.book.cells[1].id;
+            view.running = Some(id);
+            view.queue.push_back(view.book.cells[2].id);
+            view.book.stream(1, "stdout", "early\n");
+            view.touched(1);
+            let mut outside = Book::parse(&text).unwrap();
+            outside.cells[0].source = if shared_end { "short".into() } else { "longer ".repeat(90) };
+            outside.set_source(0);
+            let all = (0, buf.len(), outside.text());
+            buf.apply(&mut vec![Sel::caret(0)], vec![all], Edit::Other, After::Map);
+            view.book.stream(1, "stdout", "late\n");
+            view.touched(1);
+            view.poll(&mut buf, &env, false);
+            view.running = None;
+            view.queue.clear();
+            view.poll(&mut buf, &env, false);
+            let after = Book::parse(&buf.rope.to_string()).expect("the file is still a notebook");
+            assert_eq!(after.cells[0].source, outside.cells[0].source);
+            assert_eq!(after.cells[1].outputs()[0]["text"], serde_json::json!(["early\n", "late\n"]));
+            assert_eq!(view.book.cells[1].id, id);
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_not_valid_for_a_moment_keeps_the_view_and_the_queue() {
+        let (_dir, path, ctx, mut editors) = opened("broken", &book_of(&[(Kind::Code, "a = 1"), (Kind::Code, "b = 2")]).text());
+        let id = editors.find_doc(&path).unwrap();
+        let (good, last) = (editors.docs[&id].buf.rope.to_string(), view(&mut editors).book.cells[1].id);
+        view(&mut editors).running = Some(last);
+        view(&mut editors).queue.push_back(last);
+        editors.share_load(1, &path, 1 << 20).unwrap();
+        let put = |editors: &mut Editors, text: String| {
+            let buf = &mut editors.docs.get_mut(&id).unwrap().buf;
+            let all = (0, buf.len(), text);
+            buf.apply(&mut vec![Sel::caret(0)], vec![all], Edit::Other, After::Map);
+        };
+        put(&mut editors, good.replace("a = 1", "a = \"1"));
+        play(&ctx, &mut editors, vec![]);
+        assert!(view(&mut editors).bad.is_some());
+        editors.exec(&Command::NotebookDeleteCell, &Settings::default(), &ctx);
+        assert_eq!(sources(&mut editors), ["a = 1", "b = 2"]);
+        put(&mut editors, good.replace("a = 1", "a = 12"));
+        play(&ctx, &mut editors, vec![]);
+        assert_eq!(sources(&mut editors), ["a = 12", "b = 2"]);
+        let v = view(&mut editors);
+        assert!(v.bad.is_none() && v.running == Some(last) && v.queue == [last] && v.book.cells[1].id == last);
+
+        editors.docs.get_mut(&id).unwrap().share = None;
+        put(&mut editors, "{ not json".into());
+        play(&ctx, &mut editors, vec![]);
+        assert!(matches!(&editors.docs[&id].nb, Slot::Off(Some(v)) if v.running == Some(last)), "the text opens and the run is kept");
+        put(&mut editors, good);
+        assert!(swap(editors.docs.get_mut(&id).unwrap()));
+        play(&ctx, &mut editors, vec![]);
+        assert_eq!(view(&mut editors).running, Some(last));
+    }
+
+    #[test]
+    fn reopening_as_text_keeps_the_run_and_its_output() {
+        let (_dir, path, ctx, mut editors) = opened("swap", &book_of(&[(Kind::Code, "a = 1")]).text());
+        let id = editors.find_doc(&path).unwrap();
+        let cell = view(&mut editors).book.cells[0].id;
+        let v = view(&mut editors);
+        v.running = Some(cell);
+        v.book.stream(0, "stdout", "kept\n");
+        v.touched(0);
+        assert!(swap(editors.docs.get_mut(&id).unwrap()));
+        play(&ctx, &mut editors, vec![]);
+        assert!(!editors.docs[&id].buf.rope.to_string().contains("kept"), "the text someone may be editing is left alone");
+        assert!(swap(editors.docs.get_mut(&id).unwrap()));
+        play(&ctx, &mut editors, vec![]);
+        assert_eq!(view(&mut editors).running, Some(cell));
+        view(&mut editors).running = None;
+        play(&ctx, &mut editors, vec![]);
+        assert!(editors.docs[&id].buf.rope.to_string().contains("kept"));
+    }
+
+    #[test]
+    fn a_split_editor_types_once_and_settles() {
+        let (_dir, path, ctx, mut editors) = opened("split", &book_of(&[(Kind::Code, &"word ".repeat(60)), (Kind::Code, "")]).text());
+        let id = editors.find_doc(&path).unwrap();
+        for dir in [layout::Dir::Right, layout::Dir::Right] {
+            editors.split_group(0, dir);
+        }
+        for g in [1, 2] {
+            editors.active = g;
+            editors.show_doc(id, false);
+        }
+        view(&mut editors).select(1);
+        let cell = view(&mut editors).book.cells[1].id;
+        (view(&mut editors).editing, view(&mut editors).focus) = (true, Some(Target::Cell(cell, None)));
+        let mut wait = Duration::ZERO;
+        for _ in 0..30 {
+            wait = play(&ctx, &mut editors, vec![]);
+        }
+        assert!(wait > Duration::ZERO, "different widths do not repaint for ever");
+        play(&ctx, &mut editors, vec![Event::Text("7".into())]);
+        play(&ctx, &mut editors, vec![]);
+        assert_eq!(sources(&mut editors)[1], "7");
+        press(&ctx, &mut editors, Modifiers::NONE, Key::Enter);
+        assert_eq!(sources(&mut editors)[1], "7\n");
+        assert_eq!(editors.active, 2);
+    }
+
+    #[test]
+    fn enter_in_find_steps_and_changes_nothing() {
+        let (_dir, path, ctx, mut editors) = opened("find", &book_of(&[(Kind::Code, "İstanbul = one"), (Kind::Code, "two = one")]).text());
+        let id = editors.find_doc(&path).unwrap();
+        let before = editors.docs[&id].buf.rope.to_string();
+        editors.exec(&Command::Find, &Settings::default(), &ctx);
+        play(&ctx, &mut editors, vec![]);
+        play(&ctx, &mut editors, vec![Event::Text("ONE".into())]);
+        play(&ctx, &mut editors, vec![]);
+        let ids: Vec<u64> = view(&mut editors).book.cells.iter().map(|c| c.id).collect();
+        assert_eq!(view(&mut editors).search.hits, [(ids[0], 11, 14), (ids[1], 6, 9)]);
+        for at in [1, 0, 1] {
+            press(&ctx, &mut editors, Modifiers::NONE, Key::Enter);
+            assert_eq!((view(&mut editors).search.at, view(&mut editors).selected), (at, at));
+        }
+        press(&ctx, &mut editors, Modifiers::SHIFT, Key::Enter);
+        assert_eq!(view(&mut editors).search.at, 0);
+        assert_eq!(editors.docs[&id].buf.rope.to_string(), before);
+        assert!(view(&mut editors).kernel.is_none() && view(&mut editors).queue.is_empty());
+    }
+
+    #[test]
+    fn holding_d_deletes_nothing_and_two_presses_delete_one_cell() {
+        let (_dir, _path, ctx, mut editors) = opened("keys", &book_of(&[(Kind::Code, "a"), (Kind::Code, "b"), (Kind::Code, "c")]).text());
+        let down = |repeat| Event::Key { key: Key::D, physical_key: None, pressed: true, repeat, modifiers: Modifiers::NONE };
+        for n in 0..6 {
+            play(&ctx, &mut editors, vec![down(n > 0)]);
+        }
+        play(&ctx, &mut editors, vec![Event::Key { key: Key::D, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }]);
+        press(&ctx, &mut editors, Modifiers::NONE, Key::ArrowDown);
+        press(&ctx, &mut editors, Modifiers::NONE, Key::D);
+        assert_eq!(sources(&mut editors), ["a", "b", "c"]);
+        press(&ctx, &mut editors, Modifiers::NONE, Key::D);
+        assert_eq!(sources(&mut editors), ["a", "c"]);
+    }
+
+    #[test]
+    fn arrow_down_enters_a_rendered_markdown_cell() {
+        let (_dir, _path, ctx, mut editors) = opened("arrows", &book_of(&[(Kind::Code, "a"), (Kind::Markdown, "b")]).text());
+        press(&ctx, &mut editors, Modifiers::NONE, Key::Enter);
+        press(&ctx, &mut editors, Modifiers::NONE, Key::ArrowDown);
+        play(&ctx, &mut editors, vec![Event::Text("x".into())]);
+        play(&ctx, &mut editors, vec![]);
+        assert_eq!(sources(&mut editors), ["a", "xb"]);
+    }
+
+    #[test]
+    fn text_commands_leave_the_hidden_file_alone_and_pasted_text_goes_to_the_cell() {
+        let (_dir, path, ctx, mut editors) = opened("commands", &book_of(&[(Kind::Code, "a"), (Kind::Code, "b")]).text());
+        let id = editors.find_doc(&path).unwrap();
+        let (before, settings) = (editors.docs[&id].buf.rope.to_string(), Settings::default());
+        for cmd in [Command::ToggleComment, Command::DeleteLine, Command::SortLinesAscending, Command::MoveLineDown, Command::TransformToUppercase] {
+            assert!(editors.exec(&cmd, &settings, &ctx));
+        }
+        assert_eq!(editors.docs[&id].buf.rope.to_string(), before);
+        press(&ctx, &mut editors, Modifiers::NONE, Key::Enter);
+        play(&ctx, &mut editors, vec![Event::Text("=".into())]);
+        play(&ctx, &mut editors, vec![]);
+        editors.exec(&Command::PasteText("1\r\n2".into()), &settings, &ctx);
+        play(&ctx, &mut editors, vec![]);
+        play(&ctx, &mut editors, vec![Event::Text("3".into())]);
+        let first = sources(&mut editors).remove(0);
+        assert!(["a=1\n23", "=1\n23a"].contains(&first.as_str()), "{first:?}");
+        assert!(editors.chat_insert("!") && sources(&mut editors)[0].contains("3!"));
+    }
+
+    #[test]
+    fn a_line_of_the_file_opens_its_cell() {
+        let (_dir, path, ctx, mut editors) = opened("goto", &book_of(&[(Kind::Code, "a"), (Kind::Markdown, "one\ntwo words"), (Kind::Code, "z")]).text());
+        let id = editors.find_doc(&path).unwrap();
+        let text = editors.docs[&id].buf.rope.to_string();
+        let line = text.lines().position(|l| l.contains("two words")).unwrap();
+        let column = text.lines().nth(line).unwrap().find("words").unwrap();
+        editors.exec(&Command::GoTo(line + 1, column + 1), &Settings::default(), &ctx);
+        play(&ctx, &mut editors, vec![]);
+        play(&ctx, &mut editors, vec![Event::Text("x".into())]);
+        assert_eq!(sources(&mut editors)[1], "one\ntwo xwords");
+
+        let mut fresh = Editors::new();
+        fresh.open(&path);
+        fresh.exec(&Command::GoTo(line + 1, column + 1), &Settings::default(), &ctx);
+        fresh.finish_loads();
+        play(&egui::Context::default(), &mut fresh, vec![]);
+        assert_eq!(view(&mut fresh).selected, 1);
+    }
+
+    #[test]
+    fn an_empty_file_is_an_empty_notebook() {
+        let (_dir, path, ctx, mut editors) = opened("empty", "");
+        editors.exec(&Command::NotebookInsertBelow, &Settings::default(), &ctx);
+        play(&ctx, &mut editors, vec![]);
+        let id = editors.find_doc(&path).unwrap();
+        assert_eq!(Book::parse(&editors.docs[&id].buf.rope.to_string()).unwrap().cells.len(), 1);
+    }
+
+    #[test]
+    fn typing_undoes_in_steps() {
+        let mut book = book_of(&[(Kind::Code, "")]);
+        let text = book.text();
+        let mut buf = Document::from_text(&text, "a.ipynb".to_owned());
+        let mut view = View::new(book, buf.version, text);
+        let id = view.book.cells[0].id;
+        for source in ["a", "ab", "ab\n", "ab\nc", "ab\ncd", "Xab\ncd", "XYab\ncd"] {
+            view.book.cells[0].source = source.into();
+            view.book.set_source(0);
+            view.edit(&mut buf, Some(id));
+        }
+        let mut seen = vec![];
+        while buf.undo(&mut view.sels) {
+            view.sync(&buf).unwrap();
+            seen.push(view.book.cells[0].source.clone());
+        }
+        assert_eq!(seen, ["ab\ncd", "ab\n", "ab", ""]);
+    }
+
+    #[test]
+    fn output_pictures_stay_while_text_grows_and_text_follows_the_theme() {
+        let mut book = book_of(&[(Kind::Code, "x")]);
+        book.add_output(0, serde_json::json!({"output_type": "display_data", "data": {"image/png": "AAAA"}, "metadata": {}}));
+        book.stream(0, "stdout", "one\n");
+        let (_dir, _path, ctx, mut editors) = opened("outputs", &book.text());
+        let (cell, ids) = (view(&mut editors).book.cells[0].id, view(&mut editors).ids());
+        let waiting = |editors: &mut Editors| matches!(view(editors).cache[&cell].outs[0].1, Shown::Image(Img::Waiting(_)));
+        assert!(!waiting(&mut editors));
+        let key = view(&mut editors).cache[&cell].outs[0].0;
+        view(&mut editors).book.stream(0, "stdout", "two\n");
+        view(&mut editors).touched(0);
+        let light = Theme::light();
+        let draw = |editors: &mut Editors, theme: &Theme| {
+            let paint = Paint { theme, size: 13.0, row: 16.0, width: 500.0, read_only: false, language: "python" };
+            ctx.run_ui(Default::default(), |ui| drop(view(editors).outputs_cell(ui, 0, paint, &ids))).textures_delta.clear();
+            let outs = &view(editors).cache[&cell].outs;
+            assert!(outs[0].0 == key && !matches!(outs[0].1, Shown::Image(Img::Waiting(_))));
+            let Shown::Text(job) = &outs[1].1 else { panic!("no text") };
+            (job.text.clone(), job.sections[0].format.color)
+        };
+        assert_eq!(draw(&mut editors, &Theme::dark()), ("one\ntwo\n".to_owned(), Theme::dark().text));
+        assert_eq!(draw(&mut editors, &light).1, light.text);
+    }
+
+    #[test]
+    fn a_cell_turned_into_markdown_gets_no_output() {
+        let (ctx, settings, python, label) = (egui::Context::default(), Settings::default(), None, None);
+        let env = Env::new(&python, &label, &settings, &ctx);
+        let mut book = book_of(&[(Kind::Code, "a"), (Kind::Code, "b")]);
+        let text = book.text();
+        let mut buf = Document::from_text(&text, "a.ipynb".to_owned());
+        let mut view = View::new(book, buf.version, text);
+        view.queue.push_back(view.book.cells[1].id);
+        view.selected = 1;
+        view.exec(&Command::NotebookToMarkdown, &mut buf, &env);
+        view.poll(&mut buf, &env, false);
+        assert!(view.kernel.is_none() && view.running.is_none() && view.queue.is_empty());
+        assert!(!buf.rope.to_string().contains("\"outputs\": [],\n   \"source\": [\n    \"b"));
+    }
+
+    #[test]
+    fn interactive_windows_of_folders_with_one_name_stay_apart() {
+        let root = std::env::temp_dir();
+        let (a, b) = (root.join("a").join("src"), root.join("b").join("src"));
+        let mut editors = Editors::new();
+        let first = editors.interactive_for(&a);
+        let second = editors.interactive_for(&b);
+        assert!(first.is_some() && second.is_some() && first != second);
+        assert_eq!((editors.interactive_for(&a), editors.interactive_for(&b)), (first, second));
+        let g = editors.groups.iter().position(|g| g.tabs.iter().any(|t| Some(t.doc) == second)).unwrap();
+        editors.groups[g].active = editors.groups[g].tabs.iter().position(|t| Some(t.doc) == second).unwrap();
+        editors.active = g;
+        assert_eq!(editors.interactive_folder(), Some(b));
+    }
+
+    #[test]
+    fn running_cells_of_a_file_keeps_the_caret_in_the_file() {
+        let dir = Folder(std::env::temp_dir().join(format!("halo-notebook-percent-{}", std::process::id())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("a.txt");
+        std::fs::write(&path, "import os\n# %%\none = 1\n# %%\ntwo = 2\n").unwrap();
+        let (ctx, settings, mut editors) = (egui::Context::default(), Settings::default(), Editors::new());
+        editors.open(&path);
+        editors.finish_loads();
+        play(&ctx, &mut editors, vec![]);
+        let id = editors.find_doc(&path).unwrap();
+        assert!(editors.docs[&id].cells.1.is_empty());
+        editors.docs.get_mut(&id).unwrap().buf.path = Some(dir.0.join("a.py"));
+        play(&ctx, &mut editors, vec![]);
+        assert_eq!(editors.docs[&id].cells.1, [1, 3], "the rows follow the new name");
+        editors.exec(&Command::GoTo(5, 1), &settings, &ctx);
+        editors.exec(&Command::InteractiveRunAbove, &settings, &ctx);
+        for _ in 0..3 {
+            play(&ctx, &mut editors, vec![]);
+        }
+        assert_eq!(sources(&mut editors), ["import os", "one = 1"]);
+        assert!(editors.active_path().is_some_and(|p| p.ends_with("a.py")) && editors.active == 0);
+        assert!(view(&mut editors).edits > 0);
+        editors.exec(&Command::InteractiveShow, &settings, &ctx);
+        assert_eq!(editors.active, 0);
     }
 
     fn view(editors: &mut Editors) -> &mut View {
@@ -1688,7 +2265,7 @@ mod tests {
 
     fn settle(view: &mut View, buf: &mut Document, env: &Env) {
         for _ in 0..3000 {
-            view.poll(buf, env);
+            view.poll(buf, env, false);
             if view.queue.is_empty() && view.running.is_none() {
                 return;
             }

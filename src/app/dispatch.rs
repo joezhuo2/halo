@@ -695,7 +695,7 @@ impl Halo {
             let Some(first) = self.chord else {
                 for binding in bindings.iter() {
                     let chord = binding.chord.is_some();
-                    if (binding.scope == Scope::Global || (chord && editor)) && binding.active(&keys) && command::consume(i, &binding.shortcut) {
+                    if (binding.scope == Scope::Global || (chord && editor)) && binding.active(&keys) && !(editor && command::outranked(i, binding, &bindings, &keys)) && command::consume(i, &binding.shortcut) {
                         match chord {
                             true => self.chord = Some(binding.shortcut),
                             false => self.cmds.push(binding.command.clone()),

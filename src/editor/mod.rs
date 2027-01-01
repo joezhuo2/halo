@@ -165,7 +165,7 @@ struct Doc {
     guess: (u64, bool),
     syntax: syntax::Syntax,
     nb: notebook_view::Slot,
-    cells: (u64, Vec<usize>),
+    cells: (u64, Vec<usize>, bool),
     share: Option<share::Mark>,
     guest_edits: bool,
     asm: Option<Box<asm::View>>,
@@ -173,9 +173,9 @@ struct Doc {
 
 impl Doc {
     fn refresh_cells(&mut self) {
-        if self.cells.0 != self.buf.version {
-            let lines = if crate::python::is_python(self.buf.path.as_deref()) && !self.buf.large { notebook::marker_lines(&self.buf.rope) } else { vec![] };
-            self.cells = (self.buf.version, lines);
+        let python = crate::python::is_python(self.buf.path.as_deref()) && !self.buf.large;
+        if self.cells.0 != self.buf.version || self.cells.2 != python {
+            self.cells = (self.buf.version, if python { notebook::marker_lines(&self.buf.rope) } else { vec![] }, python);
         }
     }
 
@@ -544,7 +544,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None, guest_edits: false, transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default(), asm: None });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![], false), share: None, guest_edits: false, transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default(), asm: None });
         id
     }
 
@@ -1335,7 +1335,7 @@ impl Editors {
             ("suggestWidgetVisible", self.intel.suggesting().into()),
             ("inDiffEditor", (tab.diff.is_some() || tab.merge.is_some() || (doc.buf.read_only && doc.hl.language == "Diff")).into()),
             ("inSearchEditor", search_editor::is(&doc.buf).into()),
-            ("notebookEditorFocus", matches!(&doc.nb, notebook_view::Slot::On(view) if view.interactive.is_none()).into()),
+            ("notebookEditorFocus", notebook_view::is_shown(doc, tab).into()),
             ("jupyter.hascodecells", (doc.cells.0 == doc.buf.version && !doc.cells.1.is_empty()).into()),
         ];
         keys.extend(entries.map(|(k, v): (&str, serde_json::Value)| (k.to_owned(), v)));
@@ -1537,7 +1537,7 @@ impl Editors {
                     view.ui(ui, theme, body, settings, Id::new(("file_history", g, doc_id)), focus, pending);
                 } else if let Content::Remote(view) = &mut doc.content {
                     view.ui(ui, theme, body, settings.font_size, pending);
-                } else if !(tab.md.is_none() && tab.table.is_none() && self.notebook_ui(ui, g, body, theme, settings, doc_id, &mut doc, pending)) && !self.special(ui, g, &mut body, theme, settings, &mut doc, &mut tab) {
+                } else if !self.notebook_ui(ui, g, body, theme, settings, doc_id, &mut doc, &mut tab, pending) && !self.special(ui, g, &mut body, theme, settings, &mut doc, &mut tab) {
                     let area = self.diff_frame(ui, body, theme, &doc, &mut tab, pending);
                     let area = self.merge_frame(ui, area, theme, &doc, &mut tab, pending);
                     self.view(ui, g, area, theme, settings, git, pending, &mut doc, &mut tab);

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-pub use keys::{Binding, Entry, Scope, all, bindings, consume, context, entries, key_text, path, reload, set_context, shortcut_text, write_defaults, write_entries};
+pub use keys::{Binding, Entry, Scope, all, bindings, consume, context, entries, key_text, outranked, path, reload, set_context, shortcut_text, write_defaults, write_entries};
 pub(crate) use keys::{defaults, parse_key, store_entries};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -725,6 +725,26 @@ mod tests {
         assert_eq!(active(&keys, shift), [Command::InteractiveRunCellAndAdvance]);
         keys.insert("editorLangId".into(), "rust".into());
         assert!(active(&keys, shift).is_empty());
+    }
+
+    #[test]
+    fn a_longer_editor_shortcut_wins_over_a_shorter_global_one() {
+        let list = defaults();
+        let zoom = list.iter().find(|b| b.command == Command::ZoomOut).unwrap();
+        let mut keys = Map::new();
+        let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        let hidden = |modifiers: Modifiers, keys: &Map<String, Value>| {
+            let ctx = egui::Context::default();
+            let event = egui::Event::Key { key: Key::Minus, physical_key: None, pressed: true, repeat: false, modifiers };
+            let mut found = false;
+            let input = egui::RawInput { events: vec![egui::Event::ModifiersChanged(modifiers), event], ..Default::default() };
+            ctx.run_ui(input, |ui| found = ui.input(|i| outranked(i, zoom, &list, keys))).textures_delta.clear();
+            found
+        };
+        assert!(!hidden(shift, &keys), "outside a notebook the key still zooms");
+        keys.insert("notebookEditorFocus".into(), true.into());
+        assert!(hidden(shift, &keys));
+        assert!(!hidden(Modifiers::COMMAND, &keys));
     }
 
     #[test]
