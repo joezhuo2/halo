@@ -1507,3 +1507,20 @@ fn a_peek_zone_follows_edits_above_it_and_closes_when_its_line_is_deleted() {
     assert!(editors.intel.peek.is_none());
     assert_eq!(zone_after(&mut editors), None);
 }
+
+#[test]
+fn a_place_from_a_language_server_counts_utf16_units() {
+    let (ctx, settings) = (egui::Context::default(), crate::settings::Settings::default());
+    let path = std::env::temp_dir().join(format!("halo-utf16-{}.txt", std::process::id()));
+    std::fs::write(&path, "one\n😀 = bad\n").unwrap();
+    let mut editors = Editors::new();
+    editors.open(&path);
+    for _ in 0..2 {
+        assert!(editors.exec(&Command::GoToUtf16(2, 6), &settings, &ctx));
+        let id = editors.active_tab().map(|(g, t)| editors.groups[g].tabs[t].doc).unwrap();
+        editors.load_now(id);
+        let (g, t) = editors.active_tab().unwrap();
+        assert_eq!(editors.groups[g].tabs[t].sels[0].head, 4 + 4);
+    }
+    let _ = std::fs::remove_file(path);
+}

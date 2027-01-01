@@ -20,6 +20,24 @@ fn filters_problems_by_text_and_severity() {
 }
 
 #[test]
+fn problems_are_filtered_by_their_path_in_the_workspace_and_open_at_their_character() {
+    let (root, ctx) = (std::env::temp_dir().join("halo-above"), egui::Context::default());
+    let diagnostic = Diagnostic { start: (2, 5), end: (2, 6), severity: 1, message: "bad".into(), source: "x".into(), raw: serde_json::Value::Null };
+    let files = [(root.join("src/a.rs"), vec![diagnostic])];
+    let (mut panel, settings, mut cmds) = (BottomPanel::new(), Settings::default(), vec![]);
+    let mut shown = |panel: &mut BottomPanel, text: &str, events: Vec<Event>| {
+        panel.problems.text = text.into();
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 400.0));
+        let input = egui::RawInput { screen_rect: Some(area), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| panel.body(ui, area, PanelTab::Problems, &Theme::dark(), &settings, Some(&root), &Lsp::default(), &files, None, &mut cmds));
+        out.textures_delta.clear();
+        out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "bad"))
+    };
+    assert!(shown(&mut panel, "", vec![]) && shown(&mut panel, "src", vec![]));
+    assert!(!shown(&mut panel, "halo-above", vec![]));
+}
+
+#[test]
 fn paces_repaints_for_output() {
     let (start, ms) = (Instant::now() + Duration::from_secs(1), Duration::from_millis);
     let mut pace = Pace::default();

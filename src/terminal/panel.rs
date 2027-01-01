@@ -119,7 +119,7 @@ pub struct BottomPanel {
     pub test_output: String,
     integrate: bool,
     pub(super) renaming: Option<(u64, String, bool, String)>,
-    problems: ProblemFilter,
+    pub(super) problems: ProblemFilter,
     pub env: Vec<(String, String)>,
     pub hosts: Option<PathBuf>,
     keep_alive: Option<usize>,
@@ -919,27 +919,27 @@ fn problems_ui(
             filter.active_only ^= true;
         }
     });
-    let from_tasks = task_files.iter().map(|(path, items)| (path, items));
-    let all: Vec<_> = lsp.problems().map(|file| (&file.path, &file.items)).chain(from_tasks).filter(|(_, items)| items.iter().any(|d| d.severity <= 3)).collect();
+    let from_tasks = task_files.iter().map(|(path, items)| (path, items, false));
+    let all: Vec<_> = lsp.problems().map(|file| (&file.path, &file.items, true)).chain(from_tasks).filter(|(_, items, _)| items.iter().any(|d| d.severity <= 3)).collect();
+    let within = |path: &Path| cwd.and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path).to_path_buf();
     if all.is_empty() {
         return empty(ui, theme, "No problems have been detected in the workspace.");
     }
     let active = active.map(crate::lsp::key);
     let files: Vec<_> = all
         .into_iter()
-        .filter(|(path, _)| !filter.active_only || active.as_ref().is_some_and(|a| *a == crate::lsp::key(crate::lsp::notebook_of(path).as_ref().unwrap_or(path))))
-        .map(|(path, items)| (path, items.iter().filter(|d| filter.shows(path, d)).collect::<Vec<_>>()))
-        .filter(|(_, items)| !items.is_empty())
+        .filter(|(path, ..)| !filter.active_only || active.as_ref().is_some_and(|a| *a == crate::lsp::key(crate::lsp::notebook_of(path).as_ref().unwrap_or(path))))
+        .map(|(path, items, utf16)| (path, items.iter().filter(|d| filter.shows(&within(path), d)).collect::<Vec<_>>(), utf16))
+        .filter(|(_, items, _)| !items.is_empty())
         .collect();
     if files.is_empty() {
         return empty(ui, theme, "No results found with provided filter criteria.");
     }
     ScrollArea::vertical().id_salt("problems").auto_shrink(false).show(ui, |ui| {
         ui.add_space(4.0);
-        for (path, items) in files {
+        for (path, items, utf16) in files {
             let notebook = crate::lsp::notebook_of(path);
-            let path_shown = notebook.as_ref().unwrap_or(path);
-            let shown = cwd.and_then(|root| path_shown.strip_prefix(root).ok()).unwrap_or(path_shown);
+            let shown = within(notebook.as_ref().unwrap_or(path));
             let name = shown.file_name().unwrap_or(shown.as_os_str()).to_string_lossy();
             let folder = shown.parent().map(|dir| dir.to_string_lossy()).unwrap_or_default();
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
@@ -970,7 +970,8 @@ fn problems_ui(
                 ui::fit(ui, pos2(end + 10.0, r.center().y), Align2::LEFT_CENTER, &place, FontId::proportional(ui::NOTE), theme.text_dim, max - end - 10.0);
                 if row.clicked() {
                     cmds.push(Command::OpenPath(path.clone()));
-                    cmds.push(Command::GoTo(problem.start.0 + 1, problem.start.1 + 1));
+                    let go = if utf16 { Command::GoToUtf16 } else { Command::GoTo };
+                    cmds.push(go(problem.start.0 + 1, problem.start.1 + 1));
                 }
                 row.on_hover_text(&problem.message);
             }
