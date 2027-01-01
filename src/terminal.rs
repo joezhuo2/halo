@@ -242,13 +242,16 @@ fn windows_word_erase(program: &str) -> bool {
     cfg!(windows) && matches!(name.strip_suffix(".exe").unwrap_or(&name), "cmd" | "powershell" | "pwsh")
 }
 
-fn encode_wheel(up: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
-    let button = if up { 64 } else { 65 };
+fn encode_mouse(button: u8, pressed: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
     if sgr {
-        return format!("\x1b[<{button};{};{}M", column + 1, row + 1).into_bytes();
+        return format!("\x1b[<{button};{};{}{}", column + 1, row + 1, if pressed { 'M' } else { 'm' }).into_bytes();
     }
     let byte = |n: usize| (n + 33).min(255) as u8;
-    vec![0x1b, b'[', b'M', 32 + button, byte(column), byte(row)]
+    vec![0x1b, b'[', b'M', 32 + if pressed { button } else { button | 3 }, byte(column), byte(row)]
+}
+
+fn encode_wheel(up: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
+    encode_mouse(if up { 64 } else { 65 }, true, column, row, sgr)
 }
 
 fn one_for_alt(events: &mut Vec<Event>, mac: bool) {
@@ -399,6 +402,9 @@ pub struct Terminal {
     wheel: f32,
     presses: u8,
     wheeled: bool,
+    reporting: bool,
+    held: Option<u8>,
+    mouse_at: Point,
     last_input: f64,
     task: Option<String>,
     pub pid: Option<u32>,
@@ -567,6 +573,9 @@ impl Terminal {
             wheel: 0.0,
             presses: 1,
             wheeled: false,
+            reporting: false,
+            held: None,
+            mouse_at: Point::default(),
             last_input: 0.0,
             task: task.map(str::to_owned),
             pid,
@@ -1055,6 +1064,44 @@ impl Terminal {
         Some((from, self.links.2[link.start..link.end].to_vec(), link))
     }
 
+    fn report_mouse(&mut self, ui: &Ui, resp: &egui::Response, cell: egui::Vec2, mode: TermMode, on_link: bool) {
+        let over = resp.hovered() || resp.is_pointer_button_down_on();
+        let (events, held_keys) = ui.input(|i| (i.events.clone(), i.modifiers));
+        let asks = mode.intersects(TermMode::MOUSE_MODE);
+        let code = |button| match button {
+            egui::PointerButton::Primary => Some(0),
+            egui::PointerButton::Middle => Some(1),
+            egui::PointerButton::Secondary => Some(2),
+            _ => None,
+        };
+        for event in events {
+            let (pos, button, pressed, keys) = match event {
+                Event::PointerButton { pos, button, pressed: true, modifiers } if over => {
+                    self.reporting = asks && !modifiers.shift && !on_link;
+                    let Some(button) = code(button).filter(|_| self.reporting) else { continue };
+                    self.held = Some(button);
+                    self.clear_key_selection();
+                    self.term.lock().selection = None;
+                    (pos, button, true, modifiers)
+                }
+                Event::PointerButton { pos, button, pressed: false, modifiers } if self.held.is_some() && self.held == code(button) => (pos, self.held.take().unwrap_or(0), false, modifiers),
+                Event::PointerMoved(pos) if self.held.is_some() && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) => (pos, 32 + self.held.unwrap_or(0), true, held_keys),
+                Event::PointerMoved(pos) if self.held.is_none() && resp.hovered() && !resp.is_pointer_button_down_on() && !held_keys.shift && mode.contains(TermMode::MOUSE_MOTION) => (pos, 35, true, held_keys),
+                Event::PointerMoved(pos) => {
+                    self.mouse_at = self.point_at(resp.rect, pos, cell, 0).0;
+                    continue;
+                }
+                _ => continue,
+            };
+            let at = self.point_at(resp.rect, pos, cell, 0).0;
+            if asks && (button < 32 || at != self.mouse_at) {
+                let button = button + 8 * u8::from(keys.alt) + 16 * u8::from(keys.ctrl);
+                self.write(encode_mouse(button, pressed, at.column.0, at.line.0 as usize, mode.contains(TermMode::SGR_MOUSE)));
+            }
+            self.mouse_at = at;
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, font_size: f32, cmds: &mut Vec<Command>) {
         let ctx = ui.ctx().clone();
         let rect = ui.available_rect_before_wrap().shrink2(vec2(10.0, 4.0));
@@ -1319,6 +1366,7 @@ impl Terminal {
             (true, Some(pos)) => self.hovered_link(self.point_at(rect, pos, cell, offset).0),
             _ => None,
         };
+        self.report_mouse(ui, &resp, cell, mode, link.is_some());
         if let Some((_, _, link)) = link.as_ref().filter(|_| resp.clicked()) {
             match &link.target {
                 Target::Url(url) => ui::open_url(url),
@@ -1328,7 +1376,7 @@ impl Terminal {
                 }
             }
         }
-        if let Some(pos) = resp.interact_pointer_pos() {
+        if let Some(pos) = resp.interact_pointer_pos().filter(|_| !self.reporting) {
             let (point, side) = self.point_at(rect, pos, cell, offset);
             let mut term = self.term.lock();
             if ui.input(|i| i.pointer.primary_pressed()) && resp.is_pointer_button_down_on() {

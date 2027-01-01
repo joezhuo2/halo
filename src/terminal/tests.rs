@@ -799,3 +799,31 @@ fn down_stays_in_the_history_while_suggestions_show() {
     assert_eq!(screen.sends(vec![press(Key::ArrowDown, Modifiers::NONE)]), "");
     assert_eq!(screen.terminal.pick.as_ref().unwrap().selected, Some(0));
 }
+
+#[test]
+fn programs_that_ask_for_the_mouse_get_clicks_and_drags() {
+    use egui::PointerButton::{Primary, Secondary};
+    let mut screen = Screen::new();
+    let button = |pos, button, pressed, modifiers| Event::PointerButton { pos, button, pressed, modifiers };
+    let (from, to) = (screen.at(3.5, 2.5), screen.at(9.5, 4.5));
+    let gesture = |screen: &mut Screen, which, modifiers| {
+        screen.sends(vec![Event::PointerMoved(from)]);
+        let input = [vec![button(from, which, true, modifiers)], vec![Event::PointerMoved(to)], vec![button(to, which, false, modifiers)]];
+        input.map(|events| screen.sends(events)).concat()
+    };
+    screen.print("\x1b[2J\x1b[Hone\r\ntwo\r\nthree four\r\nfive six\r\nseven eight\r\n");
+    assert_eq!(gesture(&mut screen, Primary, Modifiers::NONE), "");
+    assert!(screen.terminal.selection().is_some());
+    screen.print("\x1b[?1000h\x1b[?1006h");
+    assert_eq!(gesture(&mut screen, Primary, Modifiers::NONE), "\x1b[<0;4;3M\x1b[<0;10;5m");
+    assert!(screen.terminal.selection().is_none());
+    assert_eq!(gesture(&mut screen, Secondary, CTRL), "\x1b[<18;4;3M\x1b[<18;10;5m");
+    screen.print("\x1b[?1002h");
+    assert_eq!(gesture(&mut screen, Primary, Modifiers::NONE), "\x1b[<0;4;3M\x1b[<32;10;5M\x1b[<0;10;5m");
+    assert_eq!(screen.sends(vec![Event::PointerMoved(from)]), "");
+    screen.print("\x1b[?1003h");
+    assert_eq!(screen.sends(vec![Event::PointerMoved(to)]), "\x1b[<35;10;5M");
+    assert_eq!(gesture(&mut screen, Primary, Modifiers::SHIFT), "", "Shift keeps Halo's own selection");
+    assert!(screen.terminal.selection().is_some());
+    assert_eq!(encode_mouse(0, false, 0, 1, false), b"\x1b[M#!\"");
+}
