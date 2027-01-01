@@ -397,6 +397,20 @@ fn grid_rows(term: &Term<Proxy>, from: i32, to: i32) -> Vec<(Vec<char>, bool)> {
         .collect()
 }
 
+fn find_text(term: &Term<Proxy>) -> (String, Vec<(usize, usize)>) {
+    let top = term.topmost_line().0;
+    let (text, cells) = crate::terminal_links::join(&grid_rows(term, top, term.bottommost_line().0));
+    let (mut out, mut at) = (String::with_capacity(text.len()), Vec::with_capacity(cells.len()));
+    for (c, cell) in text.chars().zip(cells) {
+        let marks = if c == '\n' { None } else { term.grid()[Line(top + cell.0 as i32)][Column(cell.1)].zerowidth() };
+        for c in std::iter::once(c).chain(marks.into_iter().flatten().copied()) {
+            out.push(c);
+            at.push(cell);
+        }
+    }
+    (out, at)
+}
+
 pub struct Terminal {
     term: Arc<FairMutex<Term<Proxy>>>,
     sender: EventLoopSender,
@@ -1324,7 +1338,7 @@ impl Terminal {
         if let Some(fresh) = self.find.due(now) {
             let term = self.term.lock();
             let top = term.topmost_line().0;
-            let (text, cells) = crate::terminal_links::join(&grid_rows(&term, top, term.bottommost_line().0));
+            let (text, cells) = find_text(&term);
             drop(term);
             self.find.run(&text, &cells, top, now, fresh);
             if fresh {
@@ -1491,17 +1505,23 @@ impl Terminal {
                     bg_run = bg.map(|color| (row, column, column + width, color));
                 }
             }
+            if flags.intersects(Flags::ALL_UNDERLINES) {
+                let y = cell_pos(row + 1, column).y - 2.0;
+                painter.hline(cell_pos(row, column).x..=cell_pos(row, column + width).x, y, Stroke::new(1.0, fg));
+            }
             let c = indexed.c;
+            let marks = indexed.zerowidth().unwrap_or_default();
             let contiguous = !run.is_empty() && run_at.0 == row && run_at.1 + run.len() == column;
-            if matches!(c, ' ' | '\0' | '\t') {
+            if matches!(c, ' ' | '\0' | '\t') && marks.is_empty() {
                 if contiguous {
                     run.push(' ');
                 }
                 continue;
             }
-            if !c.is_ascii() {
+            if !c.is_ascii() || !marks.is_empty() {
                 flush(&mut run, run_at);
-                painter.text(cell_pos(row, column) + vec2(0.0, text_dy), Align2::LEFT_TOP, c, font.clone(), ui::with_alpha(fg, fade));
+                let whole: String = std::iter::once(c).chain(marks.iter().copied()).collect();
+                painter.text(cell_pos(row, column) + vec2(0.0, text_dy), Align2::LEFT_TOP, whole, font.clone(), ui::with_alpha(fg, fade));
                 continue;
             }
             if !contiguous || run_at.2 != fg {
@@ -1509,10 +1529,6 @@ impl Terminal {
                 run_at = (row, column, fg);
             }
             run.push(c);
-            if flags.intersects(Flags::ALL_UNDERLINES) {
-                let y = cell_pos(row + 1, column).y - 2.0;
-                painter.hline(cell_pos(row, column).x..=cell_pos(row, column + 1).x, y, Stroke::new(1.0, fg));
-            }
         }
         flush(&mut run, run_at);
         flush_bg(&mut bg_run);

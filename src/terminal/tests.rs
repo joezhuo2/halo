@@ -870,3 +870,23 @@ fn right_click_copies_a_keyboard_selection_and_a_double_click_is_copied_on_selec
     });
     assert_eq!(screen.sends(vec![press(Key::Backspace, Modifiers::NONE)]), "\x7f", "the line is no longer selected");
 }
+
+#[test]
+fn accents_and_underlined_blanks_are_drawn_and_accents_are_found() {
+    let mut screen = Screen::new();
+    screen.print("\x1b[2J\x1b[He\u{301}t \x1b[4ma 漢\x1b[0m\r\n");
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), ..Default::default() };
+    let mut out = screen.ctx.run_ui(input, |ui| screen.terminal.ui(ui, &Theme::dark(), 14.0, &mut vec![]));
+    out.textures_delta.clear();
+    let drawn: Vec<String> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_owned()) } else { None }).collect();
+    assert!(drawn.contains(&"e\u{301}".to_owned()), "{drawn:?}");
+    let (left, cell) = (screen.at(0.0, 0.0).x, screen.terminal.hit.as_ref().unwrap().1.x);
+    let line = |s: &egui::epaint::ClippedShape| if let egui::Shape::LineSegment { points, .. } = &s.shape { Some(points.map(|p| ((p.x - left) / cell).round() as i32)) } else { None };
+    let lines: Vec<_> = out.shapes.iter().filter_map(line).collect();
+    for cells in [[3, 4], [4, 5], [5, 7]] {
+        assert!(lines.contains(&cells), "{lines:?}");
+    }
+    let (text, cells) = find_text(&screen.terminal.term.lock());
+    let found = crate::terminal_find::search(&text, "e\u{301}t", false, false, false).unwrap();
+    assert_eq!(crate::terminal_find::segments(&cells, found[0]), [(cells[found[0].0].0, 0, 2)]);
+}
