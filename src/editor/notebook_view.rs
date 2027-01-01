@@ -134,6 +134,8 @@ pub struct View {
     flushed: f64,
     pub(super) edits: u64,
     orphan: String,
+    shared: bool,
+    broken: u64,
     #[cfg(test)]
     pub drawn: usize,
 }
@@ -448,6 +450,8 @@ impl View {
             flushed: 0.0,
             edits: 0,
             orphan: String::new(),
+            shared: false,
+            broken: 0,
             #[cfg(test)]
             drawn: 0,
         }
@@ -465,15 +469,25 @@ impl View {
         self.interactive.clone().or_else(|| crate::workspace::current().owner_path(&self.dir)).unwrap_or_else(|| self.dir.clone())
     }
 
+    fn stuck(&self, buf: &Document) -> bool {
+        self.shared && self.broken == buf.version
+    }
+
     fn sync(&mut self, buf: &Document) -> Result<(), String> {
         if let Some(dir) = buf.path.as_deref().and_then(Path::parent).filter(|d| *d != self.dir) {
             self.dir = dir.to_path_buf();
         }
-        if self.interactive.is_some() || buf.version == self.version {
+        if self.interactive.is_some() || buf.version == self.version || self.stuck(buf) {
             return Ok(());
         }
         let text = buf.rope.to_string();
-        let book = Book::parse(&text)?;
+        let book = match Book::parse(&text) {
+            Err(_) if self.shared => {
+                self.broken = buf.version;
+                return Ok(());
+            }
+            parsed => parsed?,
+        };
         let keep = |id: Option<u64>, old: &Book| id.and_then(|id| old.cells.iter().position(|c| c.id == id)).and_then(|i| book.cells.get(i)).map(|c| c.id);
         (self.running, self.last_ran) = (keep(self.running, &self.book), keep(self.last_ran, &self.book));
         self.book = book;
@@ -487,7 +501,7 @@ impl View {
     }
 
     fn write(&mut self, buf: &mut Document, kind: Edit) -> bool {
-        if self.interactive.is_some() || buf.read_only {
+        if self.interactive.is_some() || buf.read_only || self.stuck(buf) {
             return false;
         }
         let text = self.book.text();
@@ -689,7 +703,7 @@ impl View {
         use Command::*;
         let n = self.book.cells.len();
         let at = self.selected.min(n.saturating_sub(1));
-        let writable = !buf.read_only && self.interactive.is_none();
+        let writable = !buf.read_only && self.interactive.is_none() && !self.stuck(buf);
         match cmd {
             Find | Replace => (self.search.open, self.focus) = (true, Some(Target::Find)),
             NotebookInterrupt => self.interrupt(),
@@ -979,7 +993,7 @@ impl View {
             self.input_ui(ui, input, theme, env, &ids);
         }
         let language = self.book.language().to_lowercase();
-        let paint = Paint { theme, size: env.size, row, width: body.width(), read_only: buf.read_only || self.interactive.is_some(), language: &language };
+        let paint = Paint { theme, size: env.size, row, width: body.width(), read_only: buf.read_only || self.interactive.is_some() || self.stuck(buf), language: &language };
         let (outs, typed) = self.list_ui(ui, body, paint, &ids);
         if let Some(id) = typed {
             self.edit(buf, Some(id));
@@ -1397,6 +1411,7 @@ impl Editors {
             };
         }
         let Slot::On(view) = &mut doc.nb else { return false };
+        view.shared = doc.share.is_some();
         let want = g == self.active && std::mem::take(&mut self.want_focus);
         let ctx = ui.ctx().clone();
         (view.caret, view.over) = (None, None);
@@ -1630,6 +1645,39 @@ mod tests {
         frame(&ctx, &mut editors);
         assert_eq!(view(&mut editors).book.cells.len(), 3000);
         assert!(!editors.docs[&id].buf.is_dirty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_half_typed_guest_edit_keeps_the_notebook_open_but_locked() {
+        use crate::live_share::ot::{Op, Part};
+        let dir = std::env::temp_dir().join(format!("halo-notebook-share-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.ipynb");
+        let mut book = Book::empty();
+        book.insert(usize::MAX, Kind::Code, "one = 1");
+        std::fs::write(&path, book.text()).unwrap();
+        let (ctx, settings, mut editors) = (egui::Context::default(), Settings::default(), Editors::new());
+        editors.open(&path);
+        editors.finish_loads();
+        let text = editors.share_load(1, &path, 1 << 20).unwrap().unwrap().0;
+        frame(&ctx, &mut editors);
+        let (uid, cells) = (view(&mut editors).uid, view(&mut editors).book.cells.len());
+        let typed = format!("{{\"{text}");
+        let op = Op(vec![Part::R(0), Part::I("{\"".into()), Part::R(text.chars().count())]).normalized();
+        editors.share_apply(1, Some(&op), &ropey::Rope::from_str(&typed));
+        frame(&ctx, &mut editors);
+        assert_eq!((view(&mut editors).uid, view(&mut editors).book.cells.len()), (uid, cells));
+        editors.exec(&Command::NotebookInsertBelow, &settings, &ctx);
+        frame(&ctx, &mut editors);
+        assert_eq!(editors.share_text(1), typed);
+        let back = Op(vec![Part::D(2), Part::R(text.chars().count())]);
+        editors.share_apply(1, Some(&back), &ropey::Rope::from_str(&text));
+        frame(&ctx, &mut editors);
+        assert_eq!(view(&mut editors).uid, uid);
+        editors.exec(&Command::NotebookInsertBelow, &settings, &ctx);
+        frame(&ctx, &mut editors);
+        assert!(editors.share_text(1).len() > text.len());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
