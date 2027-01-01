@@ -53,6 +53,9 @@ fn resolve(raw: &str, cwd: Option<&Path>, home: Option<&Path>) -> Option<PathBuf
     if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
         return Some(home?.join(rest));
     }
+    if let Some(distro) = cwd.filter(|c| raw.starts_with('/') && crate::wsl::parse(c).is_some()) {
+        return Some(crate::wsl::local(distro, raw));
+    }
     let path = Path::new(raw);
     if path.is_absolute() || path.has_root() {
         return Some(path.to_path_buf());
@@ -60,15 +63,41 @@ fn resolve(raw: &str, cwd: Option<&Path>, home: Option<&Path>) -> Option<PathBuf
     Some(cwd?.join(path))
 }
 
+fn whole_url(url: &str) -> &str {
+    let count = |c: char| url.matches(c).count();
+    let (mut round, mut square) = (count(')').saturating_sub(count('(')), count(']').saturating_sub(count('[')));
+    url.trim_end_matches(|c| match c {
+        ')' if round > 0 => {
+            round -= 1;
+            true
+        }
+        ']' if square > 0 => {
+            square -= 1;
+            true
+        }
+        _ => ".,;:!?'".contains(c),
+    })
+}
+
+const BRACKETS: [char; 6] = ['(', ')', '[', ']', '{', '}'];
+
+fn spans(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let marks: Vec<usize> = text[start..end].match_indices(BRACKETS).map(|(i, _)| start + i).take(8).collect();
+    let ends = || [end].into_iter().chain(marks.iter().rev().copied());
+    let pairs = [start].into_iter().chain(marks.iter().map(|m| m + 1)).flat_map(|s| ends().map(move |e| (s, e)));
+    let trimmed = pairs.filter(|(s, e)| s < e).map(|(s, e)| (s, s + text[s..e].trim_end_matches('.').len()));
+    trimmed.filter(|&(s, e)| !marks.is_empty() && text[s..e].contains(['/', '\\', '.'])).collect()
+}
+
 pub fn find(text: &str, cwd: Option<&Path>, home: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Vec<Link> {
     let chars = |byte: usize| text[..byte].chars().count();
-    let (mut out, mut pos) = (vec![], 0);
+    let (mut out, mut pos, mut tried, mut lookups) = (vec![], 0, 0, 0);
     while pos < text.len() {
         let Ok(Some(caps)) = CANDIDATE.captures_from_pos(text, pos) else { break };
-        let whole = caps.get(0).unwrap();
+        let (whole, from) = (caps.get(0).unwrap(), pos);
         pos = whole.end().max(pos + 1);
         if let Some(url) = caps.name("url") {
-            let trimmed = url.as_str().trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+            let trimmed = whole_url(url.as_str());
             out.push(Link { start: chars(url.start()), end: chars(url.start() + trimmed.len()), target: Target::Url(trimmed.to_owned()) });
             pos = url.start() + trimmed.len();
             continue;
@@ -76,6 +105,20 @@ pub fn find(text: &str, cwd: Option<&Path>, home: Option<&Path>, exists: impl Fn
         let quoted = caps.name("dq").or(caps.name("sq"));
         let body = quoted.or(caps.name("path")).unwrap();
         let mut raw = body.as_str();
+        if quoted.is_none() && body.start() >= tried && lookups < 300 {
+            let start = from + text[from..body.start()].trim_end_matches(BRACKETS).len();
+            tried = body.end() + text[body.end()..].find(|c: char| c.is_whitespace() || "\"'`<>|:*?,;=".contains(c)).unwrap_or(text.len() - body.end());
+            let wide = spans(text, start, tried).into_iter().find_map(|(s, e)| {
+                lookups += 1;
+                Some((s, e, resolve(&text[s..e], cwd, home).filter(|p| exists(p))?))
+            });
+            if let Some((start, end, path)) = wide {
+                let (len, place) = suffix(&text[end..]);
+                out.push(Link { start: chars(start), end: chars(end + len), target: Target::File(path, place) });
+                pos = end + len;
+                continue;
+            }
+        }
         if !raw.contains(['/', '\\', '.']) || raw.chars().all(|c| c == '.') {
             if quoted.is_some() {
                 pos = whole.start() + 1;
@@ -125,7 +168,29 @@ mod tests {
         let found = links("see https://example.com/a?b=1, and (http://x.org/y). done", &[]);
         assert_eq!(found[0], ("https://example.com/a?b=1".into(), Target::Url("https://example.com/a?b=1".into())));
         assert_eq!(found[1].0, "http://x.org/y");
+        let urls: Vec<String> = links("https://w.org/Foo_(bar), (https://w.org/Foo_(bar)) [a](https://w.org/b). https://w.org/a[1]!", &[]).into_iter().map(|l| l.0).collect();
+        assert_eq!(urls, ["https://w.org/Foo_(bar)", "https://w.org/Foo_(bar)", "https://w.org/b", "https://w.org/a[1]"]);
         assert_eq!(found.len(), 2);
+    }
+
+    #[test]
+    fn links_paths_with_brackets_in_their_names() {
+        let at = |rest: &str| if cfg!(windows) { format!(r"C:\work\{rest}") } else { format!("/work/{rest}") };
+        let files = ["app/[id]/page.tsx", "[id].tsx", "app/(main)/a.ts", "b (1).txt", "x.py"].map(at);
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let first = |text: &str| links(text, &files).into_iter().next();
+        assert_eq!(first("at app/[id]/page.tsx:3:5 x"), Some(("app/[id]/page.tsx:3:5".into(), file(files[0], Some((3, 5))))));
+        assert_eq!(first("[id].tsx(4,5): error"), Some(("[id].tsx(4,5)".into(), file(files[1], Some((4, 5))))));
+        assert_eq!(first("(see app/(main)/a.ts)."), Some(("app/(main)/a.ts".into(), file(files[2], None))));
+        assert_eq!(first("load(app/(main)/a.ts:7)"), Some(("app/(main)/a.ts:7".into(), file(files[2], Some((7, 1))))));
+        assert_eq!(first("[x.py]"), Some(("x.py".into(), file(files[4], None))));
+        assert_eq!(links("f(x.py)(x.py)", &files).len(), 2);
+        let asked = std::cell::Cell::new(0);
+        find(&"a.b(c[d]".repeat(5000), Some(Path::new("/w")), None, |_| {
+            asked.set(asked.get() + 1);
+            false
+        });
+        assert!(asked.get() < 11_000, "{}", asked.get());
     }
 
     #[cfg(not(windows))]
@@ -161,6 +226,8 @@ mod tests {
         assert_eq!(py, vec![(r#""C:\Program Files\x.py", line 31"#.into(), file(r"C:\Program Files\x.py", Some((31, 1))))]);
         assert_eq!(links("'a b.py':2:4", &files)[0], ("'a b.py':2:4".into(), file(r"C:\work\a b.py", Some((2, 4)))));
         assert!(links("missing.rs:1 and hello world", &files).is_empty());
+        let found = find("at /home/joe/a.rs:3 x", Some(Path::new(r"\\wsl.localhost\Ubuntu\srv")), None, |p| p == Path::new(r"\\wsl.localhost\Ubuntu\home\joe\a.rs"));
+        assert_eq!(found.len(), 1);
     }
 
     #[test]

@@ -6,6 +6,119 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2027-01-01
+
+### Security
+
+- A workspace file needs its own trust before its settings, tasks and launch
+  configurations apply, and Git, language servers, Run File, tests and
+  debugging wait until the project they belong to is trusted.
+- Programs are started only from the folders on your `PATH`, and unusual file,
+  folder and branch names are quoted safely in Run File, Git, completions and
+  remote terminals.
+- The Explorer, Markdown files and terminal no longer contact other computers
+  on their own because of a link.
+- Text shown by programs, commits and repositories is handled more strictly in
+  the terminal, the Timeline and the commit graph.
+- New launch and task files always stay inside the folder you opened.
+- Live Share guests who can edit can no longer open files that start programs,
+  their saves no longer start checks on the host, and stalled or silent guests
+  are dropped.
+- Live Share stops sharing a file once it is renamed, moved, deleted or saved
+  under another name.
+- Freeing a port names each process first and says when it belongs to another
+  user. Public tunnels end when Halo crashes.
+
+### Fixed
+
+- Explorer:
+  - Moving, copying and replacing never overwrites a file whose name differs
+    only in case, and a locked file no longer costs you the old copy.
+  - Delete skips files hidden by the filter, and a missing file no longer leads
+    to an offer to delete everything permanently.
+  - Files dropped from the system go into the folder under the pointer, and
+    items can be dragged to the root.
+  - New, Rename, cut and paste keep the right item selected in slow folders,
+    and the name box stays in view.
+  - Open folders stay open when a workspace folder is removed or after a
+    restart, and folders that cannot be read show an error.
+  - File nesting no longer freezes on unusual file names.
+- Git:
+  - Diffs, Undo Last Commit and interactive rebase work with any Git color,
+    external diff or signature setting.
+  - Files in a new folder are listed one by one, so each can be staged, opened
+    or discarded.
+  - A failed pull names the conflict or the setting to choose, and SSH
+    connections that need an answer fail with a message instead of hanging.
+  - Unstaging a renamed file unstages both names, Unstage All leaves merge
+    conflicts alone, and Discard works on submodules.
+  - The commit message draft survives a restart, and a refused review, pull
+    request or rebase opens again with your text.
+  - Publish Branch and Create Pull Request work when the remote is not named
+    origin.
+  - Blame is right again after a pull, and the Explorer colors files of every
+    open repository.
+- Terminal and tasks:
+  - Accepting a suggestion with several lines no longer runs it before you
+    press Enter.
+  - Ctrl+C, typing over a selection, copy on selection and right click work as
+    expected, and full-screen programs get the mouse and more key combinations.
+  - Terminals that could not be restored keep their history and say so, and a
+    full disk cannot cut a saved session short.
+  - Opening another folder no longer ends programs that run in Command Prompt,
+    fish, SSH or a container.
+  - Run File no longer types into a program that waits for input, and tasks no
+    longer take the keyboard while you type.
+  - The output stays on screen when a debugged program ends or a shell fails to
+    start, and a task ended by a signal counts as failed.
+  - Command marks, sticky scroll and Copy Last Output stay on the right lines
+    after a resize, and large terminal images no longer freeze Halo.
+  - Split uses the pane's own shell and folder, also in WSL and dev containers.
+  - The Ports list shows IPv6 servers and every process on a port.
+- Remote (SSH):
+  - Edits that did not reach the host stay marked unsaved, also after a
+    restart, and closing Halo waits for uploads that are still running.
+  - Saves keep the owner, permissions and hard links of a file, and the Hex
+    Editor saves to the host.
+  - Disconnecting stops queued uploads, downloads and deletes, and says which
+    did not happen.
+  - Folder downloads skip what cannot be copied and list it, and very large
+    folders show their first 10,000 entries.
+  - Hosts from Include files show, and port forwards stay when the main
+    connection drops.
+- Debugging:
+  - Breakpoints stay on their statement through edits, formatting, reloads and
+    renames, and each debug session keeps its own state.
+  - Restart saves and builds again, Stop cancels a restart, and Run Without
+    Debugging no longer stops at breakpoints.
+  - In `launch.json`, the `windows`, `osx` and `linux` blocks, `envFile`,
+    `postDebugTask` and more variables work. A variable that Halo cannot fill
+    in, such as `${input:...}`, stops the start with a message.
+  - Call stacks over 50 frames and very large lists load in parts, and hovering
+    `count` in `obj.count` shows that member.
+  - Broken launch files and crashed debug adapters are reported.
+- Notebooks:
+  - Output no longer damages a notebook whose text changes while a cell runs,
+    and a notebook open in two panes no longer types letters twice.
+  - Undo, pasting, Find and the delete key act on the right cell.
+  - Interrupt stops a long sleep, and programs a cell started end when the
+    kernel restarts.
+  - Progress bars stay on one line, and very large output no longer stalls the
+    app.
+  - Attached pictures show and survive a merge, and Open Changes shows the
+    diff.
+  - Each folder has its own Interactive window and Python environment.
+- Live Share:
+  - A guest's Save includes everything typed before it, large edits are no
+    longer lost, and edits that did not reach the host stay open as an unsaved
+    file.
+  - Guest tabs use the file's own indentation, encoding and line endings, and
+    Save All works.
+  - Stop and Leave no longer freeze the window, and both sides notice within
+    half a minute when the connection is dead.
+  - Follow opens files nobody has shared yet, and a new session can start right
+    after one ends.
+
 ## [0.3.1] - 2026-12-31
 
 ### Changed

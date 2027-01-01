@@ -202,7 +202,7 @@ impl Editors {
         if buf.read_only || !doc.content.is_text() || tab.md.is_some() {
             return;
         }
-        let path = buf.path.as_deref();
+        let path = buf.kind_path();
         let prefs = settings.of(path);
         let width = prefs.rulers.first().copied().unwrap_or(prefs.word_wrap_column);
         let size = super::indent_unit(buf, settings).1.max(1);

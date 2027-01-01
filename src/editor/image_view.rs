@@ -28,7 +28,7 @@ pub fn capped(width: u32, height: u32) -> (u32, u32) {
 }
 
 pub fn decode(path: &Path) -> Result<Decoded, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let bytes = crate::util::read_file(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
     decode_bytes(&bytes, path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")))
 }
 

@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 const POLL: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Default)]
-struct Vars {
-    workspace: PathBuf,
-    file: Option<PathBuf>,
-    all: Workspace,
+pub(crate) struct Vars {
+    pub workspace: PathBuf,
+    pub file: Option<PathBuf>,
+    pub all: Workspace,
 }
 
 fn linux_vars(vars: &Vars) -> Vars {
@@ -46,7 +46,8 @@ fn wslenv(env: &mut BTreeMap<String, String>, outer: Option<String>) {
     env.insert("WSLENV".to_owned(), names);
 }
 
-fn substitute(text: &str, vars: &Vars) -> Result<String, String> {
+pub(crate) fn substitute(text: &str, vars: &Vars) -> Result<String, String> {
+    let linux = vars.workspace.to_string_lossy().starts_with('/');
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("${") {
@@ -58,16 +59,25 @@ fn substitute(text: &str, vars: &Vars) -> Result<String, String> {
         let name = &rest[start + 2..start + len];
         let file = || vars.file.clone().ok_or_else(|| format!("${{{name}}} needs an open file."));
         let name_of = |p: Option<&std::ffi::OsStr>| p.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let text_of = |p: Option<&Path>| p.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let relative = |file: &Path| file.strip_prefix(&vars.workspace).unwrap_or(file).to_path_buf();
         let value = match name {
-            "workspaceFolder" => vars.workspace.to_string_lossy().into_owned(),
+            "workspaceFolder" | "workspaceRoot" | "cwd" => vars.workspace.to_string_lossy().into_owned(),
+            "workspaceFolderBasename" | "workspaceRootFolderName" => name_of(vars.workspace.file_name()),
+            "userHome" if !(linux && cfg!(windows)) => text_of(dirs::home_dir().as_deref()),
+            "pathSeparator" | "/" => String::from(if linux { "/" } else { std::path::MAIN_SEPARATOR_STR }),
+            "fileWorkspaceFolder" => text_of(Some(&vars.all.owner_path(&file()?).unwrap_or_else(|| vars.workspace.clone()))),
+            "fileExtname" => file()?.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default(),
+            "fileDirnameBasename" => name_of(file()?.parent().and_then(Path::file_name)),
+            "relativeFileDirname" => match text_of(relative(&file()?).parent()) {
+                dir if dir.is_empty() => ".".to_owned(),
+                dir => dir,
+            },
             "file" => file()?.to_string_lossy().into_owned(),
             "fileBasename" => name_of(file()?.file_name()),
             "fileBasenameNoExtension" => name_of(file()?.file_stem()),
-            "fileDirname" => file()?.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-            "relativeFile" => {
-                let file = file()?;
-                file.strip_prefix(&vars.workspace).unwrap_or(&file).to_string_lossy().into_owned()
-            }
+            "fileDirname" => text_of(file()?.parent()),
+            "relativeFile" => text_of(Some(&relative(&file()?))),
             _ => match (name.strip_prefix("env:"), name.strip_prefix("workspaceFolder:").and_then(|n| vars.all.find(n))) {
                 (Some(var), _) => std::env::var(var).unwrap_or_default(),
                 (_, Some(index)) => vars.all.folders[index].path.to_string_lossy().into_owned(),
@@ -443,7 +453,7 @@ struct Def {
     base: String,
 }
 
-fn os_key() -> &'static str {
+pub(crate) fn os_key() -> &'static str {
     if cfg!(windows) {
         "windows"
     } else if cfg!(target_os = "macos") {
@@ -793,6 +803,7 @@ pub struct Tasks {
     last: Option<String>,
     quiet: bool,
     problems: Vec<Problem>,
+    pub ended: bool,
 }
 
 pub(crate) fn quote(arg: &str) -> String {
@@ -1009,6 +1020,7 @@ impl Tasks {
                 exited.push((exec.node, exec.pane, code));
             }
         }
+        self.ended |= !ready.is_empty() || !exited.is_empty();
         for node in ready {
             run.sched.ready(node);
         }
@@ -1118,9 +1130,10 @@ impl Halo {
         let Some(root) = self.active_root() else { return ui::notify("Open a folder to use tasks.") };
         if matches!(cmd, OpenTasksJson) {
             let path = tasks_path(&root);
-            if !path.exists() {
-                let _ = std::fs::create_dir_all(root.join(".vscode"));
-                let _ = std::fs::write(&path, "{\n  \"version\": \"2.0.0\",\n  \"tasks\": []\n}\n");
+            if !path.exists()
+                && let Err(error) = crate::jsonc::write(&path, "{\n  \"version\": \"2.0.0\",\n  \"tasks\": []\n}\n")
+            {
+                return ui::notify(error);
             }
             return self.editors.open(&path);
         }
@@ -1180,13 +1193,10 @@ impl Halo {
                 let label = self.tasks.def(&label).map_or(label, |d| d.base.clone());
                 let path = tasks_path(&root);
                 match crate::jsonc::load(&path).and_then(|text| with_default_build(text.as_deref(), &label, &raw, os_key())) {
-                    Ok(text) => {
-                        let _ = std::fs::create_dir_all(root.join(".vscode"));
-                        match std::fs::write(&path, text) {
-                            Ok(()) => ui::notify(format!("{label} is now the default build task.")),
-                            Err(e) => ui::notify(format!("tasks.json could not be written: {e}")),
-                        }
-                    }
+                    Ok(text) => match crate::jsonc::write(&path, &text) {
+                        Ok(()) => ui::notify(format!("{label} is now the default build task.")),
+                        Err(error) => ui::notify(error),
+                    },
                     Err(error) => ui::notify(error),
                 }
             }

@@ -1,7 +1,7 @@
 mod net;
 pub mod ot;
 mod session;
-mod wire;
+pub mod wire;
 
 use crate::app::Halo;
 use crate::command::Command;
@@ -46,19 +46,19 @@ struct Dialog {
     error: Option<String>,
 }
 
-struct Bridge<'a>(&'a mut Editors);
+struct Bridge<'a>(&'a mut Editors, &'a egui::Context);
 
 impl session::Buffers for Bridge<'_> {
-    fn load(&mut self, doc: u64, path: &Path) -> Result<String, String> {
-        self.0.share_load(doc, path)
+    fn load(&mut self, doc: u64, path: &Path, limit: u64) -> Result<Option<(String, wire::Look)>, String> {
+        self.0.share_load(doc, path, limit)
     }
 
     fn apply(&mut self, doc: u64, op: &ot::Op, text: &Rope) {
         self.0.share_apply(doc, Some(op), text);
     }
 
-    fn save(&mut self, doc: u64) -> Result<(), String> {
-        self.0.share_save_host(doc)
+    fn save(&mut self, doc: u64) -> Option<Result<(), String>> {
+        self.0.share_save_host(doc, self.1)
     }
 }
 
@@ -77,7 +77,7 @@ fn shown(name: &str) -> String {
 
 fn open_shared(g: &session::Guest, editors: &mut Editors, path: &str) {
     match g.docs.iter().find(|(_, d)| d.path == path && !d.closed) {
-        Some((doc, d)) => editors.share_open(*doc, &d.path, &d.text.to_string(), g.read_only),
+        Some((doc, d)) => editors.share_open(*doc, &d.path, &d.text.to_string(), d.look.as_ref(), g.read_only),
         None => g.open(path),
     }
 }
@@ -122,20 +122,25 @@ impl LiveShare {
         }
     }
 
-    fn sync(&mut self, editors: &mut Editors) -> bool {
+    fn sync(&mut self, editors: &mut Editors, ctx: &egui::Context) -> bool {
         match &mut self.state {
             State::Idle => false,
             State::Host(h) => {
-                let open = editors.share_docs();
-                let gone: Vec<u64> = h.docs.keys().filter(|d| !open.contains(d)).copied().collect();
-                gone.into_iter().for_each(|d| h.close_doc(d));
+                for (doc, result) in editors.take_share_saved() {
+                    h.saved(doc, result);
+                }
+                let gone: Vec<u64> = h.docs.iter().filter(|(d, s)| !editors.share_holds(**d, &s.file)).map(|(d, _)| *d).collect();
+                for doc in gone {
+                    h.close_doc(doc);
+                    editors.share_end(Some(doc), None, &[]);
+                }
                 for (doc, rope) in editors.share_changes() {
                     if let Some(op) = h.docs.get(&doc).map(|s| ot::diff(&s.server.text, &rope)) {
                         h.local_edit(doc, op);
                     }
                 }
-                let any = h.poll(&mut Bridge(editors));
-                h.local_cursor(editors.share_active());
+                let any = h.poll(&mut Bridge(editors, ctx));
+                h.local_cursor(editors.share_active(), editors.active_path());
                 editors.peers = h.people.iter().filter_map(|p| p.cursor.clone().map(|(doc, sels)| Peer { doc, name: p.name.clone(), color: p.id as usize, sels })).collect();
                 any
             }
@@ -154,7 +159,7 @@ impl LiveShare {
                     match change {
                         session::Change::Opened(doc) => {
                             if let Some(d) = g.docs.get(&doc) {
-                                editors.share_open(doc, &d.path, &d.text.to_string(), g.read_only);
+                                editors.share_open(doc, &d.path, &d.text.to_string(), d.look.as_ref(), g.read_only);
                             }
                         }
                         session::Change::Apply(doc, op) => {
@@ -162,14 +167,17 @@ impl LiveShare {
                                 editors.share_apply(doc, Some(&op), &d.text);
                             }
                         }
-                        session::Change::Closed(doc) => editors.share_end(Some(doc), Some("The host closed this file, so it is read-only now. Use Save As to keep a copy.")),
+                        session::Change::Closed(doc) => editors.share_end(Some(doc), Some("The host closed this file, so it is read-only now. Use Save As to keep a copy."), &g.unsent()),
                     }
+                }
+                for text in std::mem::take(&mut g.fresh) {
+                    ui::notify_warning(shown(&text));
                 }
                 if let Some(why) = g.ended.as_deref().filter(|_| !self.ended) {
                     self.ended = true;
                     self.follow = None;
                     let text = format!("Live Share ended: {why} Shared files are read-only now; use Save As to keep a copy.");
-                    editors.share_end(None, Some(&text));
+                    editors.share_end(None, Some(&text), &g.unsent());
                     ui::notify_warning(text);
                 }
                 for doc in editors.take_share_saves() {
@@ -198,7 +206,7 @@ impl LiveShare {
         };
         let Some((doc, path, at)) = target.filter(|t| self.shown != Some((t.0, t.2))) else { return };
         if editors.share_reveal(doc, at) {
-            self.shown = Some((doc, at));
+            (self.shown, self.asked) = (Some((doc, at)), None);
         } else if let State::Guest(g) = &self.state
             && self.asked.as_deref() != Some(path.as_str())
         {
@@ -211,6 +219,9 @@ impl LiveShare {
 impl Halo {
     pub(crate) fn live_share_command(&mut self, cmd: Command, ctx: &egui::Context) {
         use Command::*;
+        if matches!(cmd, LiveShareStart | LiveShareJoin) && matches!(&self.share.state, State::Guest(g) if g.ended.is_some()) {
+            self.live_share_stop(false);
+        }
         let busy = !matches!(self.share.state, State::Idle) || self.share.joining.is_some();
         match cmd {
             LiveShareStart | LiveShareJoin if busy => ui::notify_info("A Live Share session is already running. Stop it first."),
@@ -251,7 +262,7 @@ impl Halo {
         match std::mem::take(&mut share.state) {
             State::Host(mut h) => {
                 h.stop();
-                self.editors.share_end(None, None);
+                self.editors.share_end(None, None, &[]);
                 if tell {
                     ui::notify_info("The Live Share session ended and the port is closed.");
                 }
@@ -260,7 +271,7 @@ impl Halo {
                 let ended = g.ended.is_some();
                 g.leave();
                 if !ended {
-                    self.editors.share_end(None, Some("You left the Live Share session. Shared files are read-only now; use Save As to keep a copy."));
+                    self.editors.share_end(None, Some("You left the Live Share session. Shared files are read-only now; use Save As to keep a copy."), &g.unsent());
                 }
             }
             State::Idle if tell => ui::notify_info("There is no Live Share session to stop."),
@@ -368,7 +379,7 @@ impl Halo {
                 Err(error) => ui::notify(error),
             }
         }
-        if self.share.sync(&mut self.editors) {
+        if self.share.sync(&mut self.editors, ctx) {
             ctx.request_repaint();
         }
         self.share.follow(&mut self.editors, ctx);
@@ -498,8 +509,10 @@ mod tests {
         let start = Instant::now();
         while !done(a, ea, b, eb) {
             assert!(start.elapsed() < Duration::from_secs(20), "timed out");
-            a.sync(ea);
-            b.sync(eb);
+            let ctx = egui::Context::default();
+            a.sync(ea, &ctx);
+            b.sync(eb, &ctx);
+            b.follow(eb, &ctx);
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -545,6 +558,45 @@ mod tests {
         }
         pump(&mut a, &mut ea, &mut b, &mut eb, |_, _, b, _| b.ended);
         assert!(eb.share_docs().is_empty());
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn following_opens_the_hosts_file_and_reopens_a_closed_one() {
+        let dir = std::env::temp_dir().join(format!("halo-share-follow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(dir.join(name), name.repeat(3)).unwrap();
+        }
+        let start = session::Start { folder: dir.clone(), bind: IpAddr::from([127, 0, 0, 1]), read_only: false, name: "Host".into(), exclude: vec![], limit: 1 << 20 };
+        let host = session::Host::start(start, None).unwrap();
+        let code = wire::Code::decode(&host.code()).unwrap();
+        let mut a = LiveShare { state: State::Host(Box::new(host)), ..Default::default() };
+        let mut b = LiveShare { state: State::Guest(Box::new(session::Guest::connect(&code, "Ann", None).unwrap())), ..Default::default() };
+        let (mut ea, mut eb) = (Editors::new(), Editors::new());
+        let (ctx, settings) = (egui::Context::default(), crate::settings::Settings::default());
+        pump(&mut a, &mut ea, &mut b, &mut eb, |a, _, b, _| !a.people().is_empty() && !b.people().is_empty());
+        b.follow = Some(0);
+        let shown = |e: &Editors| e.share_active().map(|(doc, _)| e.share_text(doc));
+        let show = |ea: &mut Editors, name: &str| {
+            ea.open_kept(&dir.join(name));
+            let start = Instant::now();
+            while ea.status().is_none() {
+                ea.poll_background(&ctx);
+                assert!(start.elapsed() < Duration::from_secs(20));
+            }
+        };
+        show(&mut ea, "b.txt");
+        pump(&mut a, &mut ea, &mut b, &mut eb, |_, _, _, eb| shown(eb).is_some_and(|t| t.starts_with("b.txt")));
+        eb.exec(&Command::CloseEditor, &settings, &ctx);
+        assert!(eb.share_docs().is_empty());
+        ea.exec(&Command::GoTo(1, 4), &settings, &ctx);
+        pump(&mut a, &mut ea, &mut b, &mut eb, |_, _, _, eb| shown(eb).is_some_and(|t| t.starts_with("b.txt")));
+        show(&mut ea, "a.txt");
+        pump(&mut a, &mut ea, &mut b, &mut eb, |_, _, _, eb| shown(eb).is_some_and(|t| t.starts_with("a.txt")));
+        ea.path_changed(&dir.join("a.txt"), Some(&dir.join(".env")));
+        pump(&mut a, &mut ea, &mut b, &mut eb, |_, ea, _, eb| ea.share_docs().len() == 1 && eb.share_docs().len() == 1);
         drop((a, b));
         let _ = std::fs::remove_dir_all(&dir);
     }

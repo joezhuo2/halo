@@ -73,10 +73,18 @@ fn notebook_cells_count_for_their_notebook() {
 }
 
 #[test]
-fn servers_need_a_trusted_folder_only_when_one_is_open() {
+fn servers_need_a_trusted_folder_or_a_file_outside_any_project() {
     let (safe, other) = (PathBuf::from("/w/safe"), PathBuf::from("/w/other"));
     let trusted = |folder: &Path| folder == safe;
     let mut lsp = Lsp::default();
+    let loose = std::env::temp_dir().join(format!("halo-lsp-loose-{}", std::process::id()));
+    std::fs::create_dir_all(loose.join("src")).unwrap();
+    std::fs::write(loose.join("Cargo.toml"), "").unwrap();
+    assert!(!lsp.allowed(&loose.join("src").join("a.rs"), trusted));
+    assert!(!lsp.allowed(&loose.join("src").join("b.rs"), |_| true), "kept until the trust list changes");
+    lsp.restart();
+    assert!(lsp.allowed(&loose.join("src").join("a.rs"), |folder| folder == loose));
+    let _ = std::fs::remove_dir_all(&loose);
     assert!(lsp.allowed(Path::new("/x/a.rs"), trusted));
     lsp.root = Some(other.clone());
     assert!(!lsp.allowed(Path::new("/x/a.rs"), trusted));

@@ -28,6 +28,13 @@ impl Job {
         Self { rx, cancel }
     }
 
+    #[cfg(test)]
+    pub fn done(result: Result<String, String>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(result).unwrap();
+        Self { rx, cancel: Arc::default() }
+    }
+
     pub fn poll(&self) -> Option<Result<String, String>> {
         self.rx.try_recv().ok()
     }
@@ -87,7 +94,7 @@ pub(crate) fn invocation(top: &Path) -> Result<(String, Vec<String>), String> {
 }
 
 pub(crate) fn run(top: &Path, (program, args): (String, Vec<String>), input: &str, cancel: &AtomicBool) -> Result<String, String> {
-    if crate::trust::locked(top) {
+    if crate::trust::withheld(top) {
         return Err(UNTRUSTED.into());
     }
     let mut child = crate::terminal::hidden_command(&program)

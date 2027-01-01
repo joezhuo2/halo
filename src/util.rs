@@ -30,12 +30,20 @@ pub fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
+pub fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    match std::fs::metadata(path)?.is_file() {
+        true => std::fs::read(path),
+        false => Err(std::io::Error::other("it is not a regular file")),
+    }
+}
+
 pub fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
 }
 
 pub fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+    let inner: String = text.chars().map(|c| match c { '\\' | '\'' => format!("'\\{c}'"), _ => c.to_string() }).collect();
+    format!("'{inner}'")
 }
 
 pub fn percent_decode(text: &str) -> String {
@@ -117,4 +125,24 @@ pub fn background<T: Send + 'static>(ctx: &eframe::egui::Context, work: impl FnO
         ctx.request_repaint();
     });
     rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_regular_files_are_read_whole() {
+        let file = std::env::temp_dir().join(format!("halo-regular-{}", std::process::id()));
+        std::fs::write(&file, "text").unwrap();
+        assert_eq!(read_file(&file).unwrap(), b"text");
+        std::fs::remove_file(&file).unwrap();
+        assert!(read_file(&std::env::temp_dir()).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/dev/zero", &file).unwrap();
+            assert!(read_file(&file).is_err());
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
 }

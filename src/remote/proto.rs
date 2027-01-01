@@ -7,8 +7,10 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 pub const LIMIT: u64 = 256 << 20;
 pub const HITS: usize = 2000;
+pub const ENTRIES: usize = 10_000;
+pub const SEARCHED: &str = "searched";
 const CHUNK: usize = 16 << 10;
-const REQUIRED: [&str; 7] = ["cat", "cp", "mv", "rm", "mkdir", "head", "stat"];
+const REQUIRED: [&str; 9] = ["cat", "cp", "mv", "rm", "mkdir", "rmdir", "ls", "head", "stat"];
 
 const PRELUDE: &str = r#"export LC_ALL=C
 unalias -a 2>/dev/null
@@ -19,6 +21,11 @@ if stat -L -c '%s %Y %i' / >/dev/null 2>&1; then _s() { stat -L -c '%s %Y %i' --
 elif stat -L -f '%z %m %i' / >/dev/null 2>&1; then _s() { stat -L -f '%z %m %i' -- "$1"; }
 else _s() { ( set -f; set -- $(ls -lnLdi -- "$1") && echo "$6 $1 $7 $8 $9" ); }
 fi
+_a() { ( set -f; set -- $(ls -lnd -- "$1" 2>/dev/null) && echo "$1 $2 $4 $3" ); }
+_j=
+_q() { [ -z "$_j" ] || { rm -f -- "$_h"; cd /; rmdir -- "$_j"; _j=; } 2>/dev/null; }
+trap _q EXIT
+trap 'exit 1' HUP TERM PIPE
 "#;
 
 pub trait Transport: Send + Sync {
@@ -126,6 +133,55 @@ impl Transport for Exec {
     }
 }
 
+fn words(text: &str) -> Vec<String> {
+    let (mut out, mut word, mut quoted) = (vec![], String::new(), false);
+    for c in text.chars().chain([' ']) {
+        match c {
+            '"' => quoted ^= true,
+            c if c.is_whitespace() && !quoted => out.extend(Some(std::mem::take(&mut word)).filter(|w| !w.is_empty())),
+            c => word.push(c),
+        }
+    }
+    out
+}
+
+fn included(pattern: &str, home: &Path) -> Vec<PathBuf> {
+    let pattern = pattern.strip_prefix("~/").map_or_else(|| home.join(".ssh").join(pattern), |rest| home.join(rest));
+    let mut found = vec![PathBuf::new()];
+    for part in pattern.components() {
+        let name = part.as_os_str().to_string_lossy();
+        if !name.contains(['*', '?']) {
+            found.iter_mut().for_each(|p| p.push(part));
+            continue;
+        }
+        let inside = |dir: &PathBuf| {
+            let names = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name());
+            let mut names: Vec<_> = names.filter(|n| n.to_string_lossy().starts_with('.') == name.starts_with('.') && crate::glob::glob_match(&name, &n.to_string_lossy())).collect();
+            names.sort();
+            names.into_iter().map(|n| dir.join(n)).collect::<Vec<_>>()
+        };
+        found = found.iter().flat_map(inside).collect();
+    }
+    found
+}
+
+pub fn read_config(file: &Path, home: &Path, seen: &mut std::collections::HashSet<PathBuf>) -> String {
+    let mut out = String::new();
+    if !file.is_file() || !seen.insert(file.to_path_buf()) {
+        return out;
+    }
+    for line in String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).lines() {
+        match line.trim().split_once(|c: char| c.is_whitespace() || c == '=') {
+            Some((word, rest)) if word.eq_ignore_ascii_case("include") => {
+                let files = words(rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=')).into_iter().flat_map(|p| included(&p, home));
+                files.for_each(|f| out.push_str(&read_config(&f, home, seen)));
+            }
+            _ => out.extend([line, "\n"]),
+        }
+    }
+    out
+}
+
 pub fn config_hosts(text: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for line in text.lines().map(str::trim) {
@@ -163,6 +219,12 @@ pub fn escape(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+pub fn login_script(dir: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-".contains(&b);
+    let path: String = dir.bytes().map(|b| if plain(b) { (b as char).to_string() } else if b == b'%' { "%%".into() } else { format!("\\{b:03o}") }).collect();
+    format!("exec sh -c 'd=$(printf \"{path}x\"); cd -- \"${{d%x}}\" && exec \"${{SHELL:-sh}}\" -l'")
 }
 
 pub fn join(dir: &str, name: &str) -> String {
@@ -226,22 +288,23 @@ pub struct Entry {
     pub dir: bool,
     pub problem: Option<&'static str>,
     pub lossy: bool,
+    pub link: bool,
 }
 
 pub fn parse_listing(data: &[u8]) -> Vec<Entry> {
     let mut out: Vec<Entry> = data
         .split(|b| *b == b'/')
-        .filter(|p| p.len() > 1 && matches!(p[0], b'd' | b'f'))
+        .filter(|p| p.len() > 1 && matches!(p[0], b'd' | b'l' | b'f'))
         .filter_map(|p| {
             let (name, problem, lossy) = match std::str::from_utf8(&p[1..]) {
                 Ok(".." | ".") => return None,
                 Ok(name) => (name.to_owned(), name_problem(name), false),
                 Err(_) => (String::from_utf8_lossy(&p[1..]).into_owned(), Some("is not valid UTF-8"), true),
             };
-            Some(Entry { name, dir: p[0] == b'd', problem, lossy })
+            Some(Entry { name, dir: p[0] != b'f', problem, lossy, link: p[0] == b'l' })
         })
         .collect();
-    out.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
+    out.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
     out
 }
 
@@ -267,7 +330,7 @@ pub fn parse_hit(dir: &str, line: &str) -> Option<Hit> {
 
 pub fn search_script(dir: &str, needle: &str, exclude_git: bool) -> Result<String, String> {
     let exclude = if exclude_git { " --exclude-dir=.git" } else { "" };
-    Ok(format!("cd -- {} || exit 1\ngrep -rnIiF{exclude} -e {} . 2>/dev/null | head -n {HITS}\n", arg(dir)?, shell_quote(needle)))
+    Ok(format!("cd -- {} || exit 1\ngrep -rnIiF{exclude} -e {} . 2>/dev/null | head -n {HITS}\necho {SEARCHED}\n", arg(dir)?, shell_quote(needle)))
 }
 
 pub fn spawn(mut command: Command) -> Result<Child, String> {
@@ -296,6 +359,20 @@ impl Info {
             (false, _) => Some(format!("The host lacks {}, so some file operations fail{}.", required.join(", "), if grep { "; it also has no grep for search" } else { "" })),
         }
     }
+}
+
+fn stage_script(path: &str, id: &str) -> Result<String, String> {
+    let (file, dir) = (arg(path)?, arg(&join(&parent(path), ""))?);
+    let stage = format!(".halo-{}", &id[id.len().saturating_sub(16)..]);
+    Ok(format!(
+        "_f={file}; _h={stage}; _g={dir}; _w=$_f; _k=0; _d=1; _e=\n\
+         if [ -L \"$_f\" ]; then _w=$(readlink -f -- \"$_f\" 2>/dev/null); if [ -n \"$_w\" ]; then _g=${{_w%/*}}/; else _w=$_f; _d=0; fi; fi\n\
+         [ ! -e \"$_w\" ] || [ -w \"$_w\" ] || {{ _e='The file is read-only for this user.'; _k=1; }}\n\
+         [ $_k = 1 ] || {{ _j=$_g$_h; _e=$( {{ umask 077; mkdir -- \"$_j\"; }} 2>&1 ) || {{ _j=; _k=1; }}; }}\n\
+         [ $_k = 0 ] || [ ! -w \"$_w\" ] || {{ _d=0; _k=0; _j=${{TMPDIR:-/tmp}}/$_h; _e=$( {{ umask 077; mkdir -- \"$_j\"; }} 2>&1 ) || {{ _j=; _k=1; }}; }}\n\
+         [ $_k = 1 ] || {{ cd -- \"$_j\" && _e=$( {{ set -C; : > \"$_h\"; }} 2>&1 ) && _x=$(_a .) && _y=$(_a \"$_h\") && [ \"${{_x##* }}\" = \"${{_y##* }}\" ]; }} || _k=1\n\
+         [ $_k = 1 ] || [ $_d = 0 ] || [ ! -e \"$_w\" ] || {{ cp -p -- \"$_w\" \"$_h\" 2>/dev/null && [ \"$(_a \"$_w\")\" = \"$(_a \"$_h\")\" ] || _d=0; _e=$( {{ : > \"$_h\"; }} 2>&1 ) || _k=1; }}\n"
+    ))
 }
 
 pub struct Session {
@@ -425,8 +502,9 @@ impl Session {
     pub fn list(&mut self, dir: &str) -> Result<Vec<Entry>, String> {
         let d = arg(dir)?;
         let script = |id: &str| format!(
-            "( cd -- {d} 2>/dev/null || exit 1; _o=; for _x in .* *; do case $_x in .|..) continue;; esac; [ -e \"$_x\" ] || [ -L \"$_x\" ] || continue; \
-             if [ -d \"$_x\" ]; then _o=\"$_o/d$_x\"; else _o=\"$_o/f$_x\"; fi; done; _r {id} 0 \"$_o\" ) || _r {id} 1 ''\n"
+            "( cd -- {d} 2>/dev/null || exit 1; _o=; _n=0; for _x in .* *; do case $_x in .|..) continue;; esac; [ -e \"$_x\" ] || [ -L \"$_x\" ] || continue; \
+             if ! [ -d \"$_x\" ]; then _o=\"$_o/f$_x\"; elif [ -L \"$_x\" ]; then _o=\"$_o/l$_x\"; else _o=\"$_o/d$_x\"; fi; \
+             _n=$((_n+1)); [ $_n -le {ENTRIES} ] || break; done; _r {id} 0 \"$_o\" ) || _r {id} 1 ''\n"
         );
         match self.exchange(script)? {
             (0, data) => Ok(parse_listing(&data)),
@@ -467,27 +545,18 @@ impl Session {
 
     pub fn write(&mut self, path: &str, bytes: &[u8]) -> Result<String, String> {
         let id = self.id();
-        let stage = format!(".{}.halo-{}", name(path), &id[id.len().saturating_sub(10)..]);
-        let temp = join(&parent(path), &stage);
-        self.send(&format!(
-            "_f={}; _p={}; _w=$_f; _k=0; _d=1\n\
-             if [ -L \"$_f\" ]; then _w=$(readlink -f -- \"$_f\" 2>/dev/null); if [ -n \"$_w\" ] && [ -w \"${{_w%/*}}/\" ]; then _p=\"${{_w%/*}}/\"{}; else _w=$_f; _d=0; fi; fi\n\
-             _e=$( {{ if [ $_d = 0 ] || ! [ -e \"$_w\" ]; then : > \"$_p\"; else cp -p -- \"$_w\" \"$_p\" && : > \"$_p\"; fi; }} 2>&1 ) || _k=1\n",
-            arg(path)?,
-            arg(&temp)?,
-            arg(&stage)?
-        ))?;
+        self.send(&stage_script(path, &id)?)?;
         for chunk in bytes.chunks(CHUNK) {
-            self.send(&format!("[ $_k = 0 ] && {{ printf '{}' >> \"$_p\" || _k=1; }}\n", escape(chunk)))?;
+            self.send(&format!("[ $_k = 1 ] || printf '{}' >> \"$_h\" || _k=1\n", escape(chunk)))?;
         }
         self.send(&format!(
-            "[ $_k = 0 ] && [ $_d = 1 ] && {{ _e=$(mv -f -- \"$_p\" \"$_w\" 2>&1) || _k=1; }}\n\
-             [ $_k = 0 ] && [ $_d = 0 ] && {{ _e=$( {{ cat -- \"$_p\" > \"$_w\"; }} 2>&1 ) || _k=1; }}\n\
-             [ $_k = 0 ] && [ $_d = 1 ] || rm -f -- \"$_p\"\n\
+            "[ $_k = 1 ] || if [ $_d = 1 ]; then _e=$(mv -f -- \"$_h\" \"$_w\" 2>&1) || _k=1; else _e=$( {{ cat -- \"$_h\" > \"$_w\"; }} 2>&1 ) || _k=1; fi\n\
+             _q\n\
              if [ $_k = 0 ]; then _r {id} 0 \"$(_s \"$_f\" 2>/dev/null)\"; else _r {id} 1 \"$_e\"; fi\n"
         ))?;
         match self.frame(&id)? {
             (0, sig) => Ok(text(&sig)),
+            (_, e) if text(&e).is_empty() => Err(format!("Could not write {path}: no safe place for the unfinished copy was found on the host.")),
             (_, e) => Err(format!("Could not write {path}. {}", text(&e)).trim().to_owned()),
         }
     }
@@ -499,7 +568,11 @@ impl Session {
 
     pub fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
         let (a, b) = (arg(from)?, arg(to)?);
-        self.done(|id| format!("_b={b}; if [ -e \"$_b\" ] || [ -L \"$_b\" ]; then _r {id} 1 \"$_b already exists.\"; else _c {id} mv -- {a} \"$_b\"; fi\n"), "Could not rename it.")
+        let taken = match from.to_lowercase() == to.to_lowercase() {
+            true => format!("( for _x in {0}/.* {0}/*; do [ \"$_x\" != \"$_b\" ] || exit 0; done; exit 1 )", shell_quote(parent(to).trim_end_matches('/'))),
+            false => "[ -e \"$_b\" ] || [ -L \"$_b\" ]".into(),
+        };
+        self.done(|id| format!("_b={b}; if {taken}; then _r {id} 1 \"$_b already exists.\"; else _c {id} mv -- {a} \"$_b\"; fi\n"), "Could not rename it.")
     }
 
     pub fn delete(&mut self, path: &str) -> Result<(), String> {
@@ -507,7 +580,8 @@ impl Session {
             return Err("Halo does not delete the root folder.".into());
         }
         let f = arg(path)?;
-        self.done(|id| format!("_c {id} rm -rf -- {f}\n"), "Could not delete it.")
+        let gone = "It is no longer on the host, or its name is not valid UTF-8, which Halo cannot send.";
+        self.done(|id| format!("_f={f}; if [ -e \"$_f\" ] || [ -L \"$_f\" ]; then _c {id} rm -rf -- \"$_f\"; else _r {id} 1 '{gone}'; fi\n"), "Could not delete it.")
     }
 }
 
@@ -643,7 +717,8 @@ pub(crate) mod tests {
 
     #[test]
     fn parses_listings_and_search_hits() {
-        let list = parse_listing(b"/fzeta/dsrc/f../d./fa:b/fCON/f\xff\xfe/x/f/dAlpha");
+        let list = parse_listing(b"/fzeta/dsrc/f../d./fa:b/fCON/f\xff\xfe/x/f/lAlpha");
+        assert!(list[0].link && !list[1].link);
         let names: Vec<(&str, bool, bool, bool)> = list.iter().map(|e| (e.name.as_str(), e.dir, e.problem.is_some(), e.lossy)).collect();
         assert_eq!(names, [("Alpha", true, false, false), ("src", true, false, false), ("a:b", false, true, false), ("CON", false, true, false), ("zeta", false, false, false), ("\u{fffd}\u{fffd}", false, true, true)]);
         assert_eq!(parse_hit("/srv", "./a/b.rs:12:  let x = 1;"), Some(Hit { path: "/srv/a/b.rs".into(), line: 12, text: "let x = 1;".into() }));
@@ -713,6 +788,89 @@ pub(crate) mod tests {
         assert!(!dir.join("made").exists());
         assert!(s.delete("/").is_err() && !s.broken);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_keep_links_owners_and_read_only_folders_and_leave_nothing_behind() {
+        let Some(sh) = local_sh() else { return };
+        let dir = temp("save");
+        let (root, tmp) = (posix(&dir), dir.join("tmp"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        std::fs::write(dir.join("in/a.txt"), "one").unwrap();
+        std::fs::hard_link(dir.join("in/a.txt"), dir.join("twin.txt")).unwrap();
+        let mut s = session(&sh);
+        s.write(&join(&root, "in/a.txt"), b"two").unwrap();
+        assert_eq!(std::fs::read(dir.join("twin.txt")).unwrap(), b"two", "a save keeps hard links");
+        s.exchange(|id| format!("export TMPDIR={}; mkdir() {{ case $2 in */in/*) echo no >&2; return 1;; esac; command mkdir \"$@\"; }}; _r {id} 0 ''", shell_quote(&posix(&tmp)))).unwrap();
+        s.write(&join(&root, "in/a.txt"), b"three").unwrap();
+        assert_eq!(std::fs::read(dir.join("in/a.txt")).unwrap(), b"three", "a folder that takes no new files still saves");
+        assert!(s.write(&join(&root, "in/new.txt"), b"x").unwrap_err().ends_with("no"));
+        std::fs::write(dir.join("victim"), "safe").unwrap();
+        s.exchange(|id| format!("mkdir() {{ command mkdir \"$@\" && ln {} \"$2/$_h\"; }}; _r {id} 0 ''", shell_quote(&join(&root, "victim")))).unwrap();
+        assert!(s.write(&join(&root, "in/new.txt"), b"x").is_err() && !dir.join("in/new.txt").exists());
+        assert_eq!(std::fs::read(dir.join("victim")).unwrap(), b"safe", "a planted file is never written to");
+        s.exchange(|id| format!("unset -f mkdir; _r {id} 0 ''")).unwrap();
+        s.exchange(|id| format!("chmod 444 {}; _r {id} 0 ''", shell_quote(&join(&root, "in/a.txt")))).unwrap();
+        if std::fs::metadata(dir.join("in/a.txt")).unwrap().permissions().readonly() {
+            assert!(s.write(&join(&root, "in/a.txt"), b"four").is_err());
+        }
+        s.exchange(|id| format!("chmod 644 {}; _r {id} 0 ''", shell_quote(&join(&root, "in/a.txt")))).unwrap();
+        s.write(&join(&root, "in/new.txt"), b"fresh").unwrap();
+        let names = |dir: &Path| { let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(); names.sort(); names };
+        assert_eq!((names(&dir.join("in")), names(&tmp)), (vec!["a.txt".into(), "new.txt".into()], vec![]));
+        let cut = format!("{PRELUDE}{}printf 'abc' >> \"$_h\"; ls -A {}; cat \"$_h\"\nprintf 'unfini", stage_script(&join(&root, "in/a.txt"), "h123456789012345678").unwrap(), shell_quote(&join(&root, "in")));
+        let seen = String::from_utf8(sh_print(&sh, &cut)).unwrap();
+        assert!(seen.contains(".halo-3456789012345678") && seen.ends_with("abc"), "{seen}");
+        assert_eq!(names(&dir.join("in")), ["a.txt", "new.txt"], "an upload that is cut off cleans up");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renames_by_letter_case_and_reports_missing_files() {
+        let Some(sh) = local_sh() else { return };
+        let dir = temp("case");
+        let root = posix(&dir);
+        std::fs::write(dir.join("readme.md"), "x").unwrap();
+        let mut s = session(&sh);
+        s.rename(&join(&root, "readme.md"), &join(&root, "README.md")).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>(), ["README.md"]);
+        assert!(s.rename(&join(&root, "README.md"), &join(&root, "README.md")).unwrap_err().contains("already exists"));
+        assert!(s.delete(&join(&root, "\u{fffd}")).unwrap_err().contains("no longer on the host"));
+        s.delete(&join(&root, "README.md")).unwrap();
+        assert!(!dir.join("README.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_name_cannot_leave_the_terminal_command() {
+        let script = login_script("/srv/it's \\'; touch x; $(y) `z` \"q\" 100%/\u{e9}\n");
+        let inner = script.strip_prefix("exec sh -c '").and_then(|s| s.strip_suffix('\'')).unwrap();
+        assert!(!inner.contains(['\'', '`', '!']) && !inner.contains("\\\\") && !inner.contains("touch x"), "{script}");
+        let Some(sh) = local_sh() else { return };
+        let dir = temp("login");
+        let odd = "it's $(x) %s `y` ; é";
+        std::fs::create_dir_all(dir.join(odd)).unwrap();
+        std::fs::write(dir.join("fake"), "#!/bin/sh\npwd\n").unwrap();
+        let fake = shell_quote(&join(&posix(&dir), "fake"));
+        let out = sh_print(&sh, &format!("chmod +x {fake}; export SHELL={fake}\n{}\n", login_script(&join(&posix(&dir), odd))));
+        assert!(String::from_utf8_lossy(&out).trim().ends_with(odd), "{}", String::from_utf8_lossy(&out));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssh_config_follows_include_lines() {
+        let home = temp("config");
+        let ssh = home.join(".ssh");
+        std::fs::create_dir_all(ssh.join("conf.d")).unwrap();
+        std::fs::write(ssh.join("config"), "Include conf.d/*.conf \"~/my hosts\"\ninclude=missing\nHost main\n").unwrap();
+        std::fs::write(ssh.join("conf.d/b.conf"), "Host two\n").unwrap();
+        std::fs::write(ssh.join("conf.d/a.conf"), "Host one\nInclude config\n").unwrap();
+        std::fs::write(ssh.join("conf.d/skip.txt"), "Host no\n").unwrap();
+        std::fs::write(home.join("my hosts"), "Host three\n").unwrap();
+        let text = read_config(&ssh.join("config"), &home, &mut Default::default());
+        assert_eq!(config_hosts(&text), ["one", "two", "three", "main"]);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

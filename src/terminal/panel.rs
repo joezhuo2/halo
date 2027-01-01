@@ -13,14 +13,22 @@ pub enum PanelTab {
 pub(super) struct Group {
     pub(super) panes: Vec<Terminal>,
     pub(super) active: usize,
-    pub(super) profile: ShellProfile,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct PortRow {
     pub(super) port: u16,
     pub(super) address: String,
     pub(super) pid: String,
     pub(super) process: String,
+}
+
+pub(super) const PORTS_EVERY: Duration = Duration::from_secs(5);
+
+pub(super) fn one_per_process(mut rows: Vec<PortRow>) -> Vec<PortRow> {
+    rows.sort_by(|a, b| (a.port, &a.pid).cmp(&(b.port, &b.pid)));
+    rows.dedup_by(|a, b| (a.port, &a.pid) == (b.port, &b.pid));
+    rows
 }
 
 #[cfg(any(windows, test))]
@@ -39,26 +47,14 @@ pub(super) fn parse_netstat(text: &str) -> Vec<(String, u16, String)> {
 
 #[cfg(windows)]
 pub(super) fn list_ports() -> Vec<PortRow> {
-    let names: HashMap<String, String> = output_of("tasklist", &["/FO", "CSV", "/NH"])
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split("\",\"");
-            let name = parts.next()?.trim_start_matches('"').to_owned();
-            Some((parts.next()?.trim_matches('"').to_owned(), name))
-        })
-        .collect();
-    let mut rows: Vec<PortRow> = parse_netstat(&output_of("netstat", &["-ano", "-p", "TCP"]))
-        .into_iter()
-        .map(|(address, port, pid)| PortRow { port, address, process: names.get(&pid).cloned().unwrap_or_default(), pid })
-        .collect();
-    rows.sort_by_key(|r| r.port);
-    rows.dedup_by_key(|r| r.port);
-    rows
+    let names: HashMap<String, String> = crate::editor::process_view::running().into_iter().map(|p| (p.pid.to_string(), p.name)).collect();
+    let rows = parse_netstat(&output_of("netstat", &["-ano"])).into_iter();
+    one_per_process(rows.map(|(address, port, pid)| PortRow { port, address, process: names.get(&pid).cloned().unwrap_or_default(), pid }).collect())
 }
 
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn parse_lsof(text: &str) -> Vec<PortRow> {
-    let mut rows: Vec<PortRow> = text
+    let rows = text
         .lines()
         .filter_map(|line| {
             let parts: Vec<&str> = line.split_whitespace().collect();
@@ -66,9 +62,7 @@ pub(super) fn parse_lsof(text: &str) -> Vec<PortRow> {
             Some(PortRow { port: port.parse().ok()?, address: address.to_owned(), pid: parts[1].to_owned(), process: parts[0].replace("\\x20", " ") })
         })
         .collect();
-    rows.sort_by_key(|r| r.port);
-    rows.dedup_by_key(|r| r.port);
-    rows
+    one_per_process(rows)
 }
 
 #[cfg(target_os = "macos")]
@@ -76,21 +70,29 @@ pub(super) fn list_ports() -> Vec<PortRow> {
     parse_lsof(&output_of("lsof", &["+c0", "-nP", "-iTCP", "-sTCP:LISTEN"]))
 }
 
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+pub(super) fn parse_ss(text: &str) -> Vec<PortRow> {
+    let mut rows = vec![];
+    for line in text.lines() {
+        let (socket, users) = line.split_once("users:((").unwrap_or((line, ""));
+        let Some((address, port)) = socket.split_whitespace().nth(3).and_then(|a| a.rsplit_once(':')) else { continue };
+        let Ok(port) = port.parse() else { continue };
+        let owner = |user: &str| {
+            let (name, rest) = user.rsplit_once("\",pid=")?;
+            Some((name.trim_start_matches('"').to_owned(), rest.split(',').next()?.to_owned()))
+        };
+        let mut owners: Vec<(String, String)> = users.split("),(").filter_map(owner).collect();
+        if owners.is_empty() {
+            owners.push(Default::default());
+        }
+        rows.extend(owners.into_iter().map(|(process, pid)| PortRow { port, address: address.to_owned(), pid, process }));
+    }
+    one_per_process(rows)
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn list_ports() -> Vec<PortRow> {
-    let mut rows: Vec<PortRow> = output_of("ss", &["-ltnpH"])
-        .lines()
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let (address, port) = parts.get(3)?.rsplit_once(':')?;
-            let process = parts.get(5).and_then(|p| p.split('"').nth(1)).unwrap_or("").to_owned();
-            let pid = parts.get(5).and_then(|p| p.split("pid=").nth(1)).and_then(|p| p.split(',').next()).unwrap_or("").to_owned();
-            Some(PortRow { port: port.parse().ok()?, address: address.to_owned(), pid, process })
-        })
-        .collect();
-    rows.sort_by_key(|r| r.port);
-    rows.dedup_by_key(|r| r.port);
-    rows
+    parse_ss(&output_of("ss", &["-ltnpH"]))
 }
 
 pub(super) fn default_profile(settings: &Settings, cwd: Option<&Path>) -> Option<ShellProfile> {
@@ -103,26 +105,29 @@ pub(super) fn default_profile(settings: &Settings, cwd: Option<&Path>) -> Option
 pub struct BottomPanel {
     pub tab: PanelTab,
     pub(super) groups: Vec<Group>,
-    active: usize,
+    pub(super) active: usize,
     next_id: u64,
     pub(super) started: bool,
     error: Option<String>,
     focused: bool,
-    ports: Vec<PortRow>,
+    pub(super) ports: Vec<PortRow>,
     ports_rx: Option<Receiver<Vec<PortRow>>>,
     ports_loaded: bool,
+    pub(super) ports_at: Option<Instant>,
     pub inside: Option<crate::devcontainer::Inside>,
     run_id: Option<u64>,
+    mirrored: Option<u64>,
     pub(super) run_line: String,
-    debug: String,
+    pub(super) debug: String,
     pub console: crate::debug::Console,
     pub test_output: String,
     integrate: bool,
-    pub(super) renaming: Option<(u64, String, bool)>,
-    problems: ProblemFilter,
+    pub(super) renaming: Option<(u64, String, bool, String)>,
+    pub(super) problems: ProblemFilter,
     pub env: Vec<(String, String)>,
     pub hosts: Option<PathBuf>,
     keep_alive: Option<usize>,
+    lost: Vec<Saved>,
 }
 
 #[derive(Default)]
@@ -142,9 +147,7 @@ impl ProblemFilter {
     }
 }
 
-fn busy(p: &Terminal) -> bool {
-    p.is_alive() && p.integration.lock().unwrap().running()
-}
+
 
 impl BottomPanel {
     pub fn new() -> Self {
@@ -159,8 +162,10 @@ impl BottomPanel {
             ports: vec![],
             ports_rx: None,
             ports_loaded: false,
+            ports_at: None,
             inside: None,
             run_id: None,
+            mirrored: None,
             run_line: String::new(),
             debug: String::new(),
             console: Default::default(),
@@ -171,6 +176,7 @@ impl BottomPanel {
             env: vec![],
             hosts: None,
             keep_alive: None,
+            lost: vec![],
         }
     }
 
@@ -222,11 +228,11 @@ impl BottomPanel {
     pub fn launch(&mut self, name: &str, program: &str, args: &[String], cwd: Option<&Path>, env: &[(String, String)], ctx: &egui::Context) -> Result<Option<u32>, String> {
         let id = self.next_id;
         self.next_id += 1;
-        let terminal = Terminal::spawn_with(id, name, program, args, cwd, env, ctx.clone()).map_err(|e| format!("Could not start {program}: {e}"))?;
+        let mut terminal = Terminal::spawn_with(id, name, program, args, cwd, env, ctx.clone()).map_err(|e| format!("Could not start {program}: {e}"))?;
+        terminal.home.clone_from(&self.hosts);
         let pid = terminal.pid;
-        let profile = ShellProfile { name: name.to_owned(), program: program.to_owned(), args: args.to_vec() };
-        self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-        (self.active, self.started, self.tab) = (self.groups.len() - 1, true, PanelTab::Terminal);
+        let old = self.task_position(|p| p.task.is_none() && p.profile.is_none() && !p.is_alive() && p.name == name);
+        (self.active, self.started, self.tab) = (self.place(terminal, old), true, PanelTab::Terminal);
         Ok(pid)
     }
 
@@ -234,8 +240,9 @@ impl BottomPanel {
         let id = self.next_id;
         self.next_id += 1;
         match Terminal::spawn_shell(id, profile, cwd, self.integrate, "", &self.env, self.link(), ctx.clone()) {
-            Ok(terminal) => {
+            Ok(mut terminal) => {
                 self.error = None;
+                terminal.home.clone_from(&self.hosts);
                 Some(terminal)
             }
             Err(error) => {
@@ -253,27 +260,48 @@ impl BottomPanel {
             return;
         };
         if let Some(terminal) = self.spawn(&profile, cwd, ctx) {
-            self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-            self.active = self.groups.len() - 1;
+            self.active = self.place(terminal, None);
         }
     }
 
     fn split(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
-        let Some(profile) = self.groups.get(self.active).filter(|g| g.panes.iter().all(|p| p.task.is_none())).map(|g| g.profile.clone()) else {
+        let Some(pane) = self.groups.get(self.active).filter(|g| g.panes.iter().all(|p| p.task.is_none())).and_then(|g| g.panes.get(g.active)) else {
             self.new_group(self.profile(settings, cwd).as_ref(), cwd, ctx);
             return;
         };
-        let here = self.active_pane().and_then(|p| p.cwd());
-        if let Some(terminal) = self.spawn(&profile, here.as_deref().filter(|d| d.is_dir()).or(cwd), ctx) {
+        let here = pane.cwd().filter(|d| crate::wsl::reachable(d, cwd)).or_else(|| cwd.map(Path::to_path_buf));
+        let Some(profile) = self.split_profile(pane, settings, here.as_deref()) else { return };
+        if let Some(terminal) = self.spawn(&profile, here.as_deref(), ctx) {
             let group = &mut self.groups[self.active];
             group.panes.push(terminal);
             group.active = group.panes.len() - 1;
         }
     }
 
+    pub(super) fn split_profile(&self, pane: &Terminal, settings: &Settings, here: Option<&Path>) -> Option<ShellProfile> {
+        let start = pane.start_dir.as_deref();
+        let made = self.profile(settings, start).filter(|_| self.inside.is_some() || start.is_some_and(|d| crate::wsl::parse(d).is_some()));
+        let alike = |a: &ShellProfile, b: &ShellProfile| {
+            (&a.name, &a.program, a.args.len()) == (&b.name, &b.program, b.args.len()) && a.args.iter().zip(&b.args).filter(|(a, b)| a != b).count() <= 1
+        };
+        if let Some(own) = pane.profile.as_ref().filter(|own| !made.is_some_and(|made| alike(own, &made))) {
+            return Some(own.clone());
+        }
+        let reported = pane.integration.lock().unwrap().cwd.clone().filter(|dir| dir.starts_with('/'));
+        match (&self.inside, reported) {
+            (Some(inside), Some(dir)) => Some(inside.profile_at(&dir)),
+            _ => self.profile(settings, here),
+        }
+    }
+
+    pub fn run_shell(&self, settings: &Settings, cwd: Option<&Path>) -> crate::shell::Shell {
+        let running = self.groups.iter().flat_map(|g| &g.panes).find(|p| Some(p.id) == self.run_id && p.is_alive() && p.running() != Some(true)).and_then(|p| p.profile.clone());
+        running.or_else(|| self.profile(settings, cwd)).map_or(crate::shell::Shell::Posix, |p| crate::shell::Shell::of(&p.program))
+    }
+
     pub fn run(&mut self, line: &str, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
         let find = |groups: &[Group], id: Option<u64>| {
-            let pane = |g: &Group| g.panes.iter().position(|p| Some(p.id) == id && p.is_alive());
+            let pane = |g: &Group| g.panes.iter().position(|p| Some(p.id) == id && p.is_alive() && p.running() != Some(true));
             groups.iter().enumerate().find_map(|(index, g)| Some((index, pane(g)?)))
         };
         self.configure(settings);
@@ -287,8 +315,12 @@ impl BottomPanel {
         self.groups[index].active = pane;
         self.groups[index].panes[pane].write(format!("{line}\r"));
         self.groups[index].panes[pane].focus();
-        self.run_line = line.to_owned();
+        self.mirror(self.groups[index].panes[pane].id, line);
         self.console.shown = false;
+    }
+
+    fn mirror(&mut self, id: u64, line: &str) {
+        (self.mirrored, self.run_line, self.debug) = (Some(id), line.to_owned(), String::new());
     }
 
     fn task_position(&self, matches: impl Fn(&Terminal) -> bool) -> Option<(usize, usize)> {
@@ -310,26 +342,26 @@ impl BottomPanel {
         let terminal = Terminal::start(id, label, program, args, &env, cwd, Some(label), "", Backend::Local, ctx.clone())
             .map_err(|e| format!("Could not start task {label} ({program}): {e}"))?;
         self.started = true;
-        match self.task_position(|p| p.task.as_deref() == Some(label)) {
-            Some((g, p)) => {
-                self.groups[g].panes[p] = terminal;
-                self.groups[g].active = p;
-                if reveal {
-                    self.active = g;
-                }
-            }
-            None => {
-                let profile = ShellProfile { name: label.to_owned(), program: program.to_owned(), args: args.to_vec() };
-                self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-                if reveal {
-                    self.active = self.groups.len() - 1;
-                }
-            }
-        }
+        let old = self.task_position(|p| p.task.as_deref() == Some(label));
+        let group = self.place(terminal, old);
         if reveal {
-            self.tab = PanelTab::Terminal;
+            (self.active, self.tab) = (group, PanelTab::Terminal);
+            self.mirror(id, label);
         }
         Ok(id)
+    }
+
+    fn place(&mut self, mut terminal: Terminal, old: Option<(usize, usize)>) -> usize {
+        let Some((g, p)) = old else {
+            self.groups.push(Group { panes: vec![terminal], active: 0 });
+            return self.groups.len() - 1;
+        };
+        let group = &mut self.groups[g];
+        let was = &group.panes[p];
+        (terminal.label, terminal.color) = (was.label.clone(), was.color);
+        terminal.want_focus |= self.focused && was.focused;
+        (group.panes[p], group.active) = (terminal, p);
+        g
     }
 
     pub fn reveal_task(&mut self, id: u64) {
@@ -340,15 +372,18 @@ impl BottomPanel {
     }
 
     pub fn busy_terminals(&self) -> Vec<String> {
-        self.groups.iter().flat_map(|g| &g.panes).filter(|p| p.task.is_none() && busy(p)).map(Terminal::title).collect()
+        self.groups.iter().flat_map(|g| &g.panes).filter(|p| p.task.is_none() && p.running() != Some(false)).map(Terminal::title).collect()
     }
 
     pub fn leave_folder(&mut self) {
-        for group in &mut self.groups {
-            group.panes.retain(|p| p.task.is_some() || busy(p));
-        }
+        self.keep(|p| if p.task.is_some() { !p.settled } else { p.running() != Some(false) });
         self.prune();
+        self.lost.clear();
         self.started = false;
+    }
+
+    pub fn terminals_of_folder(&self) -> impl Iterator<Item = u64> + '_ {
+        self.groups.iter().flat_map(|g| &g.panes).filter(|p| self.owns(p)).map(|p| p.id)
     }
 
     pub fn terminal_list(&self) -> Vec<(u64, String)> {
@@ -363,14 +398,13 @@ impl BottomPanel {
         let Some((g, p)) = self.task_position(|t| t.id == id) else { return };
         let pane = &mut self.groups[g].panes[p];
         let status = code.map_or("terminated".to_owned(), |c| format!("exit {c}"));
-        pane.name = format!("{label} ({status})");
+        (pane.name, pane.settled) = (format!("{label} ({status})"), true);
         pane.note(&format!("\r\n\x1b[2m[Task {label} finished: {status}]\x1b[0m\r\n"));
     }
 
     pub fn kill_task(&mut self, id: u64) {
-        if let Some((g, p)) = self.task_position(|t| t.id == id) {
-            self.groups[g].panes.remove(p);
-            self.prune();
+        if let Some(at) = self.task_position(|t| t.id == id) {
+            self.remove(at);
         }
     }
 
@@ -378,7 +412,7 @@ impl BottomPanel {
         if self.console.shown {
             return self.console.ui(ui, body, theme, font_size);
         }
-        if let Some(pane) = self.groups.iter().flat_map(|g| &g.panes).find(|p| Some(p.id) == self.run_id) {
+        if let Some(pane) = self.groups.iter().flat_map(|g| &g.panes).find(|p| Some(p.id) == self.mirrored) {
             self.debug = pane.text();
         }
         if self.run_line.is_empty() {
@@ -394,25 +428,46 @@ impl BottomPanel {
     }
 
     fn kill_active(&mut self) {
-        if let Some(group) = self.groups.get_mut(self.active)
+        if let Some(group) = self.groups.get(self.active)
             && group.active < group.panes.len()
         {
-            group.panes.remove(group.active).kill();
-            group.active = group.active.saturating_sub(1);
-            if let Some(pane) = group.panes.get_mut(group.active) {
-                pane.focus();
+            let others = group.panes.len() > 1;
+            self.remove((self.active, group.active)).kill();
+            if others {
+                self.focus();
             }
         }
         self.prune();
     }
 
-    fn prune(&mut self) {
-        for group in &mut self.groups {
-            group.panes.retain(|p| p.is_alive() || p.task.is_some());
-            group.active = group.active.min(group.panes.len().saturating_sub(1));
+    fn remove(&mut self, (g, p): (usize, usize)) -> Terminal {
+        let group = &mut self.groups[g];
+        let pane = group.panes.remove(p);
+        if p <= group.active {
+            group.active = group.active.saturating_sub(1);
         }
+        self.prune();
+        pane
+    }
+
+    fn prune(&mut self) {
+        self.keep(Terminal::settle);
+    }
+
+    fn keep(&mut self, mut stays: impl FnMut(&mut Terminal) -> bool) {
+        for group in &mut self.groups {
+            let (mut at, mut gone) = (0, 0);
+            group.panes.retain_mut(|pane| {
+                let stay = stays(pane);
+                gone += usize::from(!stay && at < group.active);
+                at += 1;
+                stay
+            });
+            group.active = (group.active - gone).min(group.panes.len().saturating_sub(1));
+        }
+        let gone = self.groups.iter().take(self.active).filter(|g| g.panes.is_empty()).count();
         self.groups.retain(|g| !g.panes.is_empty());
-        self.active = self.active.min(self.groups.len().saturating_sub(1));
+        self.active = (self.active - gone).min(self.groups.len().saturating_sub(1));
     }
 
     pub(super) fn active_pane(&mut self) -> Option<&mut Terminal> {
@@ -424,9 +479,17 @@ impl BottomPanel {
         self.active_pane().map(|p| p.recent()).unwrap_or_default()
     }
 
+    pub fn owns(&self, terminal: &Terminal) -> bool {
+        terminal.home == self.hosts
+    }
+
     pub fn persisted(&self, limit: usize) -> Vec<Saved> {
         let panes = self.groups.iter().enumerate().flat_map(|(g, group)| group.panes.iter().enumerate().map(move |(p, pane)| (g, p, group.active == p, pane)));
-        panes.filter_map(|(g, p, active, pane)| Some(Saved { place: Place::Panel(g, p), active: active && g == self.active, ..pane.persist(limit)? })).collect()
+        let lost = self.lost.iter().map(|saved| {
+            let place = if let Place::Panel(g, p) = saved.place { Place::Panel(self.groups.len() + g, p) } else { saved.place };
+            Saved { place, active: false, ..saved.clone() }
+        });
+        panes.filter(|pane| self.owns(pane.3)).filter_map(|(g, p, active, pane)| Some(Saved { place: Place::Panel(g, p), active: active && g == self.active, ..pane.persist(limit)? })).chain(lost).collect()
     }
 
     pub fn create(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) -> Result<Terminal, String> {
@@ -436,43 +499,60 @@ impl BottomPanel {
     }
 
     pub fn take_active(&mut self) -> Option<Terminal> {
-        let group = self.groups.get_mut(self.active).filter(|g| g.panes.get(g.active).is_some_and(|p| p.task.is_none()))?;
-        let pane = group.panes.remove(group.active);
-        self.prune();
-        Some(pane)
+        let group = self.groups.get(self.active).filter(|g| g.panes.get(g.active).is_some_and(|p| p.task.is_none()))?;
+        Some(self.remove((self.active, group.active)))
     }
 
     pub fn adopt(&mut self, mut terminal: Terminal) {
-        let profile = terminal.profile.clone().unwrap_or_else(|| ShellProfile { name: terminal.name.clone(), program: String::new(), args: vec![] });
         terminal.focus();
-        self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-        (self.active, self.started, self.tab) = (self.groups.len() - 1, true, PanelTab::Terminal);
+        (self.active, self.started, self.tab) = (self.place(terminal, None), true, PanelTab::Terminal);
+    }
+
+    fn lose(&mut self, saved: &Saved, why: &str) {
+        ui::notify_error(format!("{why} Its history is kept and is tried again the next time this folder opens."));
+        self.lost.push(Saved { id: 0, ..saved.clone() });
     }
 
     fn revive_one(&mut self, saved: &Saved, settings: &Settings, root: Option<&Path>, ctx: &egui::Context) -> Option<Terminal> {
-        let cwd = saved.cwd.clone().filter(|dir| dir.is_dir()).or_else(|| root.map(Path::to_path_buf));
+        let cwd = saved.cwd.clone().filter(|dir| crate::wsl::reachable(dir, root)).or_else(|| root.map(Path::to_path_buf));
         let wanted = saved.profile.as_ref().map(|p| p.name.as_str());
-        let profile = wanted.and_then(|name| settings.terminal(name)).cloned().or_else(|| self.profile(settings, cwd.as_deref()))?;
-        let note = match wanted.filter(|name| *name != profile.name) {
-            Some(name) => format!("{} (the profile {name} no longer exists, {} is used)", crate::terminal_restore::MARKER, profile.name),
-            None => crate::terminal_restore::MARKER.to_owned(),
+        let Some(profile) = wanted.and_then(|name| settings.terminal(name)).cloned().or_else(|| self.profile(settings, cwd.as_deref())) else {
+            self.lose(saved, "A terminal could not be restored because no terminal profile is configured in settings.json.");
+            return None;
+        };
+        let note = match (wanted.filter(|name| *name != profile.name), &saved.launched) {
+            (Some(name), _) => format!("{} (the profile {name} no longer exists, {} is used)", crate::terminal_restore::MARKER, profile.name),
+            (None, Some(name)) => format!("{} ({name} ended, this is a new {} on this computer)", crate::terminal_restore::MARKER, profile.name),
+            (None, None) => crate::terminal_restore::MARKER.to_owned(),
         };
         let id = self.next_id;
         self.next_id += 1;
         let hosted = saved.host.as_deref().zip(self.hosts.as_deref()).filter(|_| self.keep_alive.is_some());
-        let (prelude, link) = match hosted.and_then(|(host, dir)| crate::termhost::attach(dir, host, START).ok()) {
+        let attached = hosted.map(|(host, dir)| crate::termhost::attach(dir, host, START).map_err(|e| (e, dir.join(format!("{host}.json")))));
+        if let Some(Err((error, file))) = &attached
+            && !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput)
+            && file.exists()
+        {
+            let name = saved.label.as_deref().unwrap_or(&profile.name);
+            self.lose(saved, &format!("Could not reconnect to the terminal {name}, which was left running: {error}."));
+            return None;
+        }
+        let (prelude, link) = match attached.and_then(Result::ok) {
             Some((remote, hosted)) => (format!("\x1b[0;2m{} (the shell kept running)\x1b[0m\r\n", crate::terminal_restore::MARKER), Backend::Attach(remote, hosted)),
             None => (format!("{}\x1b[0;2m{note}\x1b[0m\r\n", saved.text), self.link()),
         };
         let mut terminal = match Terminal::spawn_shell(id, &profile, cwd.as_deref(), self.integrate, &prelude, &self.env, link, ctx.clone()) {
             Ok(terminal) => terminal,
             Err(error) => {
-                self.error = Some(format!("Could not restore {} ({}): {error}", profile.name, profile.program));
+                self.lose(saved, &format!("Could not restore {} ({}): {error}.", profile.name, profile.program));
                 return None;
             }
         };
-        (terminal.label, terminal.color, terminal.want_focus) = (saved.label.clone(), saved.color, false);
-        *terminal.shared.title.lock().unwrap() = Some(saved.title.clone()).filter(|t| !t.is_empty());
+        (terminal.label, terminal.color, terminal.want_focus) = (saved.label.clone().filter(|_| saved.launched.is_none()), saved.color, false);
+        terminal.home.clone_from(&self.hosts);
+        if terminal.host.as_ref().is_some_and(|h| Some(&h.id) == saved.host.as_ref()) {
+            *terminal.shared.title.lock().unwrap() = Some(saved.title.clone()).filter(|t| !t.is_empty());
+        }
         terminal.integration.lock().unwrap().restored = saved.recent.clone();
         Some(terminal)
     }
@@ -488,10 +568,7 @@ impl BottomPanel {
             };
             match self.groups.last_mut().filter(|_| last == Some(group)) {
                 Some(open) => open.panes.push(terminal),
-                None => {
-                    let profile = terminal.profile.clone().unwrap_or_else(|| ShellProfile { name: terminal.name.clone(), program: String::new(), args: vec![] });
-                    self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-                }
+                None => _ = self.place(terminal, None),
             }
             (last, self.started) = (Some(group), true);
             let (g, p) = (self.groups.len() - 1, self.groups.last().map_or(0, |g| g.panes.len() - 1));
@@ -512,8 +589,7 @@ impl BottomPanel {
             }
             Command::RenameTerminal => {
                 let Some(pane) = self.active_pane() else { return false };
-                let rename = (pane.id, pane.title(), true);
-                (self.renaming, self.tab) = (Some(rename), PanelTab::Terminal);
+                (self.renaming, self.tab) = (Some(pane.rename(pane.id)), PanelTab::Terminal);
             }
             Command::NewTerminal => self.new_group(self.profile(settings, cwd).as_ref(), cwd, ctx),
             Command::NewTerminalWith(name) => self.new_group(settings.terminal(name), cwd, ctx),
@@ -691,18 +767,18 @@ impl BottomPanel {
                             let pane = &mut group.panes[at];
                             let failed = pane.failed();
                             ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, icon, font, pane.tint(theme));
-                            match self.renaming.as_mut().filter(|(id, _, _)| *id == pane.id) {
-                                Some((_, text, focus)) => {
+                            match self.renaming.as_mut().filter(|rename| rename.0 == pane.id) {
+                                Some((_, text, focus, before)) => {
                                     let field = ui.put(r.shrink2(vec2(28.0, 2.0)).translate(vec2(2.0, 0.0)), TextEdit::singleline(text).margin(ui::FIELD));
                                     if std::mem::take(focus) {
                                         field.request_focus();
                                     }
                                     if field.lost_focus() {
-                                        if !ui.input(|i| i.key_pressed(Key::Escape)) {
-                                            pane.label = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
-                                        }
+                                        let back = pane.renamed(ui, text, before);
                                         self.renaming = None;
-                                        pane.focus();
+                                        if back {
+                                            pane.focus();
+                                        }
                                     }
                                 }
                                 None => {
@@ -713,7 +789,7 @@ impl BottomPanel {
                             resp.context_menu(|ui| {
                                 ui::menu_pad(ui);
                                 if ui::menu_item(ui, "Rename...").clicked() {
-                                    self.renaming = Some((pane.id, pane.title(), true));
+                                    self.renaming = Some(pane.rename(pane.id));
                                 }
                                 ui.menu_button("Change Color", |ui| {
                                     for (color, name) in color_names() {
@@ -755,9 +831,8 @@ impl BottomPanel {
                     }
                 });
             });
-            if let Some((index, at)) = kill {
-                self.groups[index].panes.remove(at).kill();
-                self.prune();
+            if let Some(at) = kill {
+                self.remove(at).kill();
             }
         }
 
@@ -784,15 +859,18 @@ impl BottomPanel {
         }
     }
 
-    fn ports_ui(&mut self, ui: &mut Ui, body: Rect, theme: &Theme, cmds: &mut Vec<Command>) {
-        if !self.ports_loaded && self.ports_rx.is_none() {
+    pub(super) fn ports_ui(&mut self, ui: &mut Ui, body: Rect, theme: &Theme, cmds: &mut Vec<Command>) {
+        let old = self.ports_at.is_none_or(|at| at.elapsed() >= PORTS_EVERY) && ui.input(|i| i.focused);
+        if (!self.ports_loaded || old) && self.ports_rx.is_none() {
             self.ports_rx = Some(background(ui.ctx(), list_ports));
         }
         if let Some(rows) = self.ports_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.ports = rows;
             self.ports_rx = None;
             self.ports_loaded = true;
+            self.ports_at = Some(Instant::now());
         }
+        ui.ctx().request_repaint_after(PORTS_EVERY);
         if !self.ports_loaded {
             empty(ui, theme, "Looking for listening ports...");
             return;
@@ -849,27 +927,27 @@ fn problems_ui(
             filter.active_only ^= true;
         }
     });
-    let from_tasks = task_files.iter().map(|(path, items)| (path, items));
-    let all: Vec<_> = lsp.problems().map(|file| (&file.path, &file.items)).chain(from_tasks).filter(|(_, items)| items.iter().any(|d| d.severity <= 3)).collect();
+    let from_tasks = task_files.iter().map(|(path, items)| (path, items, false));
+    let all: Vec<_> = lsp.problems().map(|file| (&file.path, &file.items, true)).chain(from_tasks).filter(|(_, items, _)| items.iter().any(|d| d.severity <= 3)).collect();
+    let within = |path: &Path| cwd.and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path).to_path_buf();
     if all.is_empty() {
         return empty(ui, theme, "No problems have been detected in the workspace.");
     }
     let active = active.map(crate::lsp::key);
     let files: Vec<_> = all
         .into_iter()
-        .filter(|(path, _)| !filter.active_only || active.as_ref().is_some_and(|a| *a == crate::lsp::key(crate::lsp::notebook_of(path).as_ref().unwrap_or(path))))
-        .map(|(path, items)| (path, items.iter().filter(|d| filter.shows(path, d)).collect::<Vec<_>>()))
-        .filter(|(_, items)| !items.is_empty())
+        .filter(|(path, ..)| !filter.active_only || active.as_ref().is_some_and(|a| *a == crate::lsp::key(crate::lsp::notebook_of(path).as_ref().unwrap_or(path))))
+        .map(|(path, items, utf16)| (path, items.iter().filter(|d| filter.shows(&within(path), d)).collect::<Vec<_>>(), utf16))
+        .filter(|(_, items, _)| !items.is_empty())
         .collect();
     if files.is_empty() {
         return empty(ui, theme, "No results found with provided filter criteria.");
     }
     ScrollArea::vertical().id_salt("problems").auto_shrink(false).show(ui, |ui| {
         ui.add_space(4.0);
-        for (path, items) in files {
+        for (path, items, utf16) in files {
             let notebook = crate::lsp::notebook_of(path);
-            let path_shown = notebook.as_ref().unwrap_or(path);
-            let shown = cwd.and_then(|root| path_shown.strip_prefix(root).ok()).unwrap_or(path_shown);
+            let shown = within(notebook.as_ref().unwrap_or(path));
             let name = shown.file_name().unwrap_or(shown.as_os_str()).to_string_lossy();
             let folder = shown.parent().map(|dir| dir.to_string_lossy()).unwrap_or_default();
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
@@ -900,7 +978,8 @@ fn problems_ui(
                 ui::fit(ui, pos2(end + 10.0, r.center().y), Align2::LEFT_CENTER, &place, FontId::proportional(ui::NOTE), theme.text_dim, max - end - 10.0);
                 if row.clicked() {
                     cmds.push(Command::OpenPath(path.clone()));
-                    cmds.push(Command::GoTo(problem.start.0 + 1, problem.start.1 + 1));
+                    let go = if utf16 { Command::GoToUtf16 } else { Command::GoTo };
+                    cmds.push(go(problem.start.0 + 1, problem.start.1 + 1));
                 }
                 row.on_hover_text(&problem.message);
             }

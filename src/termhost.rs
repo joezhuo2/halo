@@ -65,6 +65,10 @@ struct Info {
     port: u16,
     pid: u32,
     token: String,
+    #[serde(default)]
+    proof: String,
+    #[serde(default)]
+    nonce: String,
 }
 
 fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
@@ -122,7 +126,7 @@ fn decode(body: &[u8]) -> Option<WindowSize> {
     Some(WindowSize { num_cols: cols.clamp(2, 1000), num_lines: rows.clamp(1, 1000), cell_width: width, cell_height: height })
 }
 
-fn random() -> u128 {
+pub fn random() -> u128 {
     use std::hash::BuildHasher;
     let half = || std::collections::hash_map::RandomState::new().hash_one((std::process::id(), Instant::now())) as u128;
     (half() << 64) | half()
@@ -156,6 +160,7 @@ struct Host {
     code: Mutex<Option<i32>>,
     sender: OnceLock<EventLoopSender>,
     scrollback: usize,
+    proof: String,
 }
 
 impl Host {
@@ -297,7 +302,7 @@ fn client(mut stream: TcpStream, token: [u8; 16], host: Arc<Host>, term: Arc<Fai
             host.resize(&mut term, size);
             snapshot(&mut term, host.scrollback)
         };
-        send(&mut writer, READY, &[])?;
+        send(&mut writer, READY, host.proof.as_bytes())?;
         send(&mut writer, OUTPUT, text.as_bytes())?;
         *slot = Some((generation, writer));
         host.attached.store(true, Ordering::Relaxed);
@@ -339,6 +344,7 @@ fn serve(spec: Spec) -> io::Result<()> {
     let window = WindowSize { num_cols: spec.size.0.clamp(2, 1000), num_lines: spec.size.1.clamp(1, 1000), cell_width: 8, cell_height: 16 };
     let shell = tty::Shell::new(spec.program.clone(), spec.args.clone());
     let options = tty::Options { shell: Some(shell), working_directory: spec.cwd.clone(), env: spec.env.clone(), ..Default::default() };
+    crate::shell::leave_folder();
     let pty = tty::new(&options, window, 0)?;
     let host = Arc::new(Host {
         client: Mutex::new(None),
@@ -348,6 +354,7 @@ fn serve(spec: Spec) -> io::Result<()> {
         code: Mutex::new(None),
         sender: OnceLock::new(),
         scrollback: spec.scrollback,
+        proof: hex(&random().to_le_bytes()),
     });
     let events = Events(host.clone());
     let config = Config { scrolling_history: spec.scrollback, ..Default::default() };
@@ -356,7 +363,8 @@ fn serve(spec: Spec) -> io::Result<()> {
     let event_loop = EventLoop::new(term.clone(), events, relay, true, false)?;
     let _ = host.sender.set(event_loop.channel());
     let running = event_loop.spawn();
-    let text = serde_json::to_string(&Info { port: listener.local_addr()?.port(), pid: std::process::id(), token: hex(&token) })?;
+    let nonce = spec.env.get(crate::shell_integration::NONCE).cloned().unwrap_or_default();
+    let text = serde_json::to_string(&Info { port: listener.local_addr()?.port(), pid: std::process::id(), token: hex(&token), proof: host.proof.clone(), nonce })?;
     publish(&spec.file, &text)?;
     let mut out = io::stdout();
     let _ = writeln!(out, "{text}").and_then(|()| out.flush());
@@ -404,6 +412,7 @@ pub fn main() -> i32 {
 
 pub struct Hosted {
     pub id: String,
+    pub nonce: String,
     kill: Arc<AtomicBool>,
 }
 
@@ -602,7 +611,7 @@ pub fn alive(_: u32) -> bool {
     true
 }
 
-fn knock(dir: &Path, id: &str) -> io::Result<TcpStream> {
+fn knock(dir: &Path, id: &str) -> io::Result<(TcpStream, Info)> {
     if id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::new(ErrorKind::InvalidInput, "not a terminal host id"));
     }
@@ -622,18 +631,19 @@ fn knock(dir: &Path, id: &str) -> io::Result<TcpStream> {
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.write_all(&token)?;
-    Ok(stream)
+    Ok((stream, info))
 }
 
 pub fn attach(dir: &Path, id: &str, window: WindowSize) -> io::Result<(Remote, Hosted)> {
-    let mut stream = knock(dir, id)?;
+    let (mut stream, info) = knock(dir, id)?;
     stream.write_all(&frame(ATTACH, &encode(window)))?;
-    if read_frame(&mut stream)?.0 != READY {
+    let (kind, proof) = read_frame(&mut stream)?;
+    if kind != READY || proof != info.proof.as_bytes() {
         return Err(io::Error::new(ErrorKind::ConnectionRefused, "the terminal host refused the connection"));
     }
     stream.set_read_timeout(None)?;
     let (remote, kill) = remote(stream)?;
-    Ok((remote, Hosted { id: id.to_owned(), kill }))
+    Ok((remote, Hosted { id: id.to_owned(), nonce: info.nonce, kill }))
 }
 
 fn remote(stream: TcpStream) -> io::Result<(Remote, Arc<AtomicBool>)> {
@@ -657,7 +667,7 @@ fn remote(stream: TcpStream) -> io::Result<(Remote, Arc<AtomicBool>)> {
 pub fn reap(dir: &Path, keep: &[&str]) {
     let ids = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some(e.path().file_stem()?.to_str()?.to_owned()));
     for id in ids.filter(|id| !keep.contains(&id.as_str())) {
-        if let Ok(mut stream) = knock(dir, &id) {
+        if let Ok((mut stream, _)) = knock(dir, &id) {
             let _ = stream.write_all(&frame(KILL, &[]));
         }
     }
@@ -874,6 +884,27 @@ pub mod tests {
         hosted.kill();
         drop(remote);
         assert!(hosts.gone(&hosted.id, pid));
+    }
+
+    #[test]
+    fn a_program_that_took_over_the_port_of_a_host_gets_no_terminal() {
+        let dir = std::env::temp_dir().join(format!("halo-hosts-port-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let text = serde_json::to_string(&Info { port: listener.local_addr().unwrap().port(), pid: std::process::id(), token: hex(&[7; 16]), proof: "ab".into(), nonce: "n1".into() }).unwrap();
+        let taken = std::thread::spawn(move || {
+            for proof in [&b""[..], b"wrong", b"ab"] {
+                let mut stream = listener.accept().unwrap().0;
+                stream.read_exact(&mut [0; 16]).unwrap();
+                read_frame(&mut stream).unwrap();
+                stream.write_all(&frame(READY, proof)).unwrap();
+            }
+        });
+        std::fs::write(dir.join("00ff.json"), text).unwrap();
+        let found: Vec<_> = (0..3).map(|_| attach(&dir, "00ff", WINDOW).ok().map(|(_, hosted)| hosted.nonce)).collect();
+        assert_eq!(found, [None, None, Some("n1".to_owned())]);
+        taken.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

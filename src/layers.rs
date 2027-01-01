@@ -340,6 +340,12 @@ struct Layers {
     scoped: BTreeMap<(usize, String), Settings>,
 }
 
+impl Layers {
+    fn trusted(&self) -> bool {
+        self.folder.iter().chain(&self.file).chain(&self.roots).all(|path| crate::trust::trusted(path))
+    }
+}
+
 static LAYERS: Mutex<Option<Layers>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut Layers) -> R) -> R {
@@ -444,9 +450,8 @@ pub fn load() -> Settings {
         crate::settings::write(&path, &Settings::default());
     }
     let mut errors = vec![];
-    let (multi, file, untitled, roots, target) = with(|l| (l.multi, l.file.clone(), l.untitled.clone(), l.roots.clone(), l.target));
+    let (multi, file, untitled, roots, target, trusted) = with(|l| (l.multi, l.file.clone(), l.untitled.clone(), l.roots.clone(), l.target, l.trusted()));
     let user = read_file(&path, &mut errors);
-    let trusted = with(|l| l.folder.clone()).is_none_or(|f| crate::trust::trusted(&f)) && roots.iter().all(|r| crate::trust::trusted(r));
     let workspace = match (multi, &file) {
         (false, _) => workspace_path().and_then(|p| read_file(&p, &mut errors)),
         (true, Some(file)) => read_file(file, &mut errors).map(|m| m.get("settings").and_then(Value::as_object).cloned().unwrap_or_default()),
@@ -591,6 +596,19 @@ mod tests {
 
     fn obj(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_workspace_file_needs_trust_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("halo-layers-trust-{}", std::process::id()));
+        let file = dir.join("all.code-workspace");
+        let workspace = crate::workspace::Workspace::parse(r#"{"folders": [], "settings": {}, "tasks": {"tasks": []}, "launch": {}}"#, &file).unwrap();
+        let layers = Layers { multi: true, file: Some(file.clone()), ..Default::default() };
+        let sections = || ["tasks", "launch"].map(|key| workspace.section(key).is_some());
+        assert!(layers.trusted() && workspace.untrusted().is_none() && sections() == [true; 2]);
+        crate::trust::DISTRUSTED.lock().unwrap().push(file.clone());
+        assert!(!layers.trusted() && workspace.untrusted() == Some(file.clone()) && sections() == [false; 2]);
+        crate::trust::DISTRUSTED.lock().unwrap().retain(|d| *d != file);
     }
 
     #[test]

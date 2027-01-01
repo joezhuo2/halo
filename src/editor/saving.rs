@@ -1,10 +1,31 @@
 use super::*;
 
+pub(super) fn save_dir<'a>(path: Option<&'a Path>, remote: &HashMap<PathBuf, String>, root: Option<&'a Path>) -> Option<&'a Path> {
+    match path {
+        Some(path) if remote.contains_key(path) => root,
+        path => path?.parent(),
+    }
+}
+
 impl Editors {
     pub(super) fn save_doc(&mut self, id: u64, ask: bool) -> bool {
-        if let Some(load::Content::Hex(hex)) = self.docs.get_mut(&id).map(|d| &mut d.content) {
+        if !ask && let Some(path) = self.docs.get(&id).and_then(|d| d.buf.path.clone()).filter(|p| self.held.contains_key(p)) {
+            self.load_now(id);
+            if let Some(doc) = self.docs.get_mut(&id).filter(|d| !matches!(d.content, load::Content::Text | load::Content::Hex(_))) {
+                doc.buf.mark_clean();
+                self.intel.saved_files.push((path, true));
+                return true;
+            }
+        }
+        if let Some(doc) = self.docs.get_mut(&id)
+            && let load::Content::Hex(hex) = &mut doc.content
+        {
             return match hex.save() {
-                Ok(()) => true,
+                Ok(()) => {
+                    doc.buf.mark_clean();
+                    self.intel.saved_files.extend(doc.buf.path.clone().map(|path| (path, true)));
+                    true
+                }
                 Err(error) => {
                     self.banner = Some((error, None));
                     false
@@ -14,24 +35,17 @@ impl Editors {
         if !ask && let Some(saved) = self.save_results_now(id) {
             return saved;
         }
-        let Some(doc) = self.docs.get_mut(&id).filter(|d| d.content.is_text()) else { return false };
+        let quiet = self.quiet;
+        let Some(doc) = self.docs.get(&id).filter(|d| d.content.is_text()) else { return false };
         if doc.buf.path.is_none() || ask {
             let mut dialog = rfd::FileDialog::new().set_file_name(search_editor::file_name(&doc.buf).unwrap_or_else(|| doc.buf.title.clone()));
-            if let Some(dir) = doc.buf.path.as_ref().and_then(|p| p.parent()) {
+            if let Some(dir) = save_dir(doc.buf.path.as_deref(), &self.remote, self.root.as_deref()) {
                 dialog = dialog.set_directory(dir);
             }
             let Some(path) = dialog.save_file() else { return false };
-            doc.hl = Highlighter::new(Some(&path), &doc.buf.rope);
-            if !doc.transient_marks.is_empty() {
-                self.style_marks.insert(path.clone(), std::mem::take(&mut doc.transient_marks));
-            } else if let Some(list) = doc.buf.path.as_ref().and_then(|p| self.style_marks.get(p)).cloned() {
-                self.style_marks.insert(path.clone(), list);
-            }
-            if let Some(old) = doc.buf.path.replace(path) {
-                self.lsp.close(&old);
-            }
-            doc.lang = Lang::default();
+            self.save_under(id, path);
         }
+        let Some(doc) = self.docs.get_mut(&id) else { return false };
         if !ask && doc.buf.disk_changed() {
             doc.stale = true;
             return false;
@@ -60,11 +74,15 @@ impl Editors {
                 if !doc.buf.large {
                     self.history.save(doc.buf.path.as_deref().unwrap(), bytes, doc.buf.encoding);
                 }
-                self.lsp.save(doc.buf.path.as_deref().unwrap_or(Path::new("")));
-                self.intel.saved_files.extend(doc.buf.path.clone());
+                doc.guest_edits &= quiet;
+                let own = !doc.guest_edits;
+                if own {
+                    self.lsp.save(doc.buf.path.as_deref().unwrap_or(Path::new("")));
+                }
+                self.intel.saved_files.extend(doc.buf.path.clone().map(|path| (path, own)));
                 let saved = doc.buf.path.clone();
                 self.groups.iter_mut().flat_map(|group| &mut group.tabs).filter(|tab| tab.doc == id).for_each(|tab| tab.preview = false);
-                if let Some(path) = saved {
+                if let Some(path) = saved.filter(|_| own) {
                     self.assembly_saved(&path);
                 }
                 true
@@ -74,6 +92,20 @@ impl Editors {
                 false
             }
         }
+    }
+
+    pub(super) fn save_under(&mut self, id: u64, path: PathBuf) {
+        let Some(doc) = self.docs.get_mut(&id) else { return };
+        doc.hl = Highlighter::new(Some(&path), &doc.buf.rope);
+        if !doc.transient_marks.is_empty() {
+            self.style_marks.insert(path.clone(), std::mem::take(&mut doc.transient_marks));
+        } else if let Some(list) = doc.buf.path.as_ref().and_then(|p| self.style_marks.get(p)).cloned() {
+            self.style_marks.insert(path.clone(), list);
+        }
+        if let Some(old) = doc.buf.path.replace(path) {
+            self.lsp.close(&old);
+        }
+        (doc.lang, doc.buf.read_only) = (Lang::default(), false);
     }
 
     pub(super) fn dirty_saved(&self) -> Vec<u64> {
@@ -90,13 +122,15 @@ impl Editors {
     }
 
     pub fn auto_save(&mut self, settings: &Settings, ctx: &egui::Context) {
-        let held = |doc: &Doc| doc.buf.has_results() || doc.buf.path.as_ref().is_some_and(|p| self.held.contains(p));
+        let held = |doc: &Doc| doc.buf.has_results() || doc.buf.path.as_ref().is_some_and(|p| self.held.contains_key(p));
         let ids: Vec<u64> = self.dirty_saved().into_iter().filter(|id| !self.docs.get(id).is_some_and(held)).collect();
+        self.quiet = true;
         for id in ids {
             if !self.save_participants(id, false, settings, ctx) {
                 self.save_doc(id, false);
             }
         }
+        self.quiet = false;
     }
 
     pub fn auto_save_due(&mut self, now: f64, delay: f64) -> bool {
@@ -108,7 +142,7 @@ impl Editors {
     }
 
     pub fn auto_save_waits(&self) -> bool {
-        self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && !d.buf.has_results() && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)))
+        self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && !d.buf.has_results() && d.buf.path.as_ref().is_some_and(|p| !self.held.contains_key(p)))
     }
 
     pub fn not_backed_up(&self, kept: usize) -> (u64, usize) {
@@ -209,18 +243,30 @@ impl Editors {
         self.docs.values().any(Doc::dirty)
     }
 
-    pub fn hold(&mut self, path: &Path) -> Option<u64> {
-        self.held.insert(path.to_path_buf());
-        let doc = self.docs.values_mut().find(|d| d.buf.path.as_deref() == Some(path))?;
-        doc.buf.mark_dirty();
-        Some(doc.buf.version)
+    pub fn hold(&mut self, path: &Path) {
+        let doc = self.docs.values_mut().find(|d| d.buf.path.as_deref() == Some(path));
+        let saved = doc.and_then(|doc| {
+            let saved = (!doc.buf.is_dirty()).then_some(doc.buf.version);
+            doc.buf.mark_dirty();
+            saved
+        });
+        self.held.insert(path.to_path_buf(), saved);
     }
 
-    pub fn release(&mut self, path: &Path, version: Option<u64>) {
-        self.held.remove(path);
-        if let Some(doc) = self.docs.values_mut().find(|d| d.buf.path.as_deref() == Some(path) && Some(d.buf.version) == version) {
+    pub fn release(&mut self, path: &Path) {
+        let Some(saved) = self.held.remove(path) else { return };
+        if let Some(doc) = self.docs.values_mut().find(|d| d.buf.path.as_deref() == Some(path) && Some(d.buf.version) == saved) {
             doc.buf.mark_clean();
         }
+    }
+
+    #[cfg(test)]
+    pub fn release_all(&mut self) {
+        self.docs.values_mut().for_each(|doc| doc.buf.mark_clean());
+    }
+
+    pub fn only_held(&self) -> bool {
+        self.docs.values().filter(|d| d.dirty()).all(|d| d.buf.path.as_ref().is_some_and(|p| self.held.contains_key(p)))
     }
 
     pub fn dirty_count(&self) -> usize {
@@ -232,14 +278,20 @@ impl Editors {
     }
 
     pub fn hex_dirty(&self) -> bool {
-        self.docs.values().any(|d| d.dirty() && !d.buf.is_dirty())
+        self.docs.values().any(|d| d.dirty() && matches!(d.content, load::Content::Hex(_)))
     }
 
     pub fn discard_all(&mut self) {
-        for doc in self.docs.values_mut() {
+        for (id, doc) in &mut self.docs {
+            self.marks.discard(*id, &doc.buf);
             doc.buf.mark_clean();
             if let load::Content::Hex(hex) = &mut doc.content {
                 hex.dirty = false;
+            }
+        }
+        for path in std::mem::take(&mut self.held).into_keys() {
+            if let Some(id) = self.find_doc(&path) {
+                self.close_doc_tabs(id);
             }
         }
     }
@@ -267,6 +319,7 @@ impl Editors {
                     doc.max_cols = (0, 0);
                     doc.folds.clear();
                     doc.buf = buf;
+                    doc.blame.refresh();
                     reloaded = true;
                 }
                 Ok(buf) => (doc.buf.disk, doc.buf.disk_hash) = (buf.disk, buf.disk_hash),
@@ -291,6 +344,7 @@ impl Editors {
         self.bookmarks.path_changed(old, new);
         self.hotkey_files.path_changed(old, new);
         if let Some(new) = new {
+            self.marks.path_changed(old, new);
             for id in self.lsp.will_rename(old, new) {
                 self.intel.wants.push((id, intel::Want::FileRename { old: old.to_path_buf(), new: new.to_path_buf() }));
             }
@@ -313,6 +367,9 @@ impl Editors {
                     let target = if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) };
                     doc.buf.title = target.file_name().unwrap_or(target.as_os_str()).to_string_lossy().into_owned();
                     doc.hl = Highlighter::new(Some(&target), &doc.buf.rope);
+                    if let load::Content::Hex(hex) = &mut doc.content {
+                        hex.path.clone_from(&target);
+                    }
                     doc.buf.path = Some(target);
                 }
                 None if doc.buf.is_dirty() => {

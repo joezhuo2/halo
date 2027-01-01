@@ -627,9 +627,9 @@ impl Settings {
         self.terminal(&self.default_terminal).or_else(|| self.terminals.first())
     }
 
-    pub fn run_command(&self, file: &Path, shell_path: &str) -> Option<String> {
+    pub fn run_command(&self, file: &Path, shell_path: &str, shell: crate::shell::Shell) -> Option<Result<String, String>> {
         let ext = file.extension()?.to_string_lossy().to_lowercase();
-        Some(self.run.get(&ext)?.replace("{file}", shell_path))
+        Some(shell.fill(self.run.get(&ext)?, "{file}", shell_path))
     }
 }
 
@@ -705,6 +705,7 @@ pub struct Session {
     pub pinned: Vec<(usize, PathBuf)>,
     pub grid: Option<serde_json::Value>,
     pub backups: Vec<Backup>,
+    pub remote_files: Vec<crate::remote::File>,
     pub recent: Vec<PathBuf>,
     pub recent_files: Vec<PathBuf>,
     pub sidebar: bool,
@@ -717,6 +718,7 @@ pub struct Session {
     pub agent_changes: crate::agent_changes::Strip,
     pub breakpoints: BTreeMap<PathBuf, BTreeMap<PathBuf, Vec<crate::debug::Breakpoint>>>,
     pub function_breakpoints: BTreeMap<PathBuf, Vec<crate::debug::FunctionBreakpoint>>,
+    pub watches: BTreeMap<PathBuf, Vec<String>>,
     pub style_marks: crate::editor::mark_style::Files,
     pub bookmarks: BTreeMap<PathBuf, crate::editor::bookmarks::Files>,
     pub hotkey_files: crate::editor::hotkey_files::Saved,
@@ -728,6 +730,7 @@ pub struct Session {
     pub layouts: crate::editor::layouts::Saved,
     pub layout: crate::workbench::Workbench,
     pub recent_commands: Vec<String>,
+    pub commit_message: String,
 }
 
 impl Default for Session {
@@ -740,6 +743,7 @@ impl Default for Session {
             pinned: vec![],
             grid: None,
             backups: vec![],
+            remote_files: vec![],
             recent: vec![],
             recent_files: vec![],
             sidebar: true,
@@ -752,6 +756,7 @@ impl Default for Session {
             agent_changes: Default::default(),
             breakpoints: BTreeMap::new(),
             function_breakpoints: BTreeMap::new(),
+            watches: BTreeMap::new(),
             style_marks: BTreeMap::new(),
             bookmarks: BTreeMap::new(),
             hotkey_files: BTreeMap::new(),
@@ -761,6 +766,7 @@ impl Default for Session {
             layouts: BTreeMap::new(),
             layout: Default::default(),
             recent_commands: vec![],
+            commit_message: String::new(),
         }
     }
 }
@@ -860,8 +866,8 @@ mod tests {
         assert_eq!(settings.tasks[0].command, "cargo build");
         assert!(settings.lsp && settings.code_lens && !settings.format_on_save);
         assert_eq!(settings.servers.get("rs").map(String::as_str), Some("rust-analyzer"));
-        assert_eq!(settings.run_command(Path::new("a/b.PY"), "x y.py").as_deref(), Some("python \"x y.py\""));
-        assert_eq!(settings.run_command(Path::new("notes.txt"), "notes.txt"), None);
+        assert_eq!(settings.run_command(Path::new("a/b.PY"), "x y.py", crate::shell::Shell::Cmd), Some(Ok("python \"x y.py\"".into())));
+        assert_eq!(settings.run_command(Path::new("notes.txt"), "notes.txt", crate::shell::Shell::Cmd), None);
     }
 
     #[test]

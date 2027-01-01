@@ -39,7 +39,7 @@ impl Explorer {
         if let Some(root) = path.filter(|p| self.is_root(p)) {
             ui.separator();
             if self.clipboard.is_some() && ui::menu_item(ui, "Paste").clicked() {
-                *action = Some(Action::Paste);
+                *action = Some(Action::Paste(dir));
                 ui.close();
             }
             if ui::menu_item(ui, "Add Folder to Workspace...").clicked() {
@@ -68,7 +68,7 @@ impl Explorer {
         let targets: Vec<PathBuf> = match path {
             Some(_) if many => self.sel.paths.clone(),
             Some(p) => vec![p.to_path_buf()],
-            None => vec![dir],
+            None => vec![dir.clone()],
         };
         if let Some(path) = path {
             ui.separator();
@@ -93,7 +93,7 @@ impl Explorer {
             }
         }
         if self.clipboard.is_some() && ui::menu_item(ui, "Paste").clicked() {
-            *action = Some(Action::Paste);
+            *action = Some(Action::Paste(dir));
             ui.close();
         }
         if let Some(path) = path {
@@ -171,7 +171,7 @@ impl Explorer {
         } else if copy {
             *action = Some(Action::Clip(false));
         } else if paste {
-            *action = Some(Action::Paste);
+            *action = Some(Action::Paste(self.dir_for_new(self.sel.cursor.as_deref())));
         }
         if pressed(Modifiers::NONE, Key::Escape) {
             if self.filter.open {
@@ -221,9 +221,12 @@ impl Explorer {
             let open = self.opened(&row);
             let folds = row.is_dir || !row.kids.is_empty();
             if pressed(Modifiers::NONE, Key::ArrowRight) && folds {
-                *action = if open { at(i + 1).map(Action::Select) } else { Some(Action::Toggle(row.path)) };
+                *action = match open {
+                    true => at(i + 1).filter(|_| self.rows[i + 1].depth > row.depth).map(Action::Select),
+                    false => Some(Action::Toggle(row.path)),
+                };
             } else if pressed(Modifiers::NONE, Key::ArrowLeft) {
-                *action = if folds && open && cursor == row.path {
+                *action = if folds && open && cursor == row.path && !self.filtering() {
                     Some(Action::Toggle(row.path))
                 } else if let Some(owner) = self.rows[..i].iter().rev().find(|r| r.depth < row.depth).filter(|r| !r.is_dir && cursor == row.path) {
                     Some(Action::Select(owner.path.clone()))
@@ -309,7 +312,9 @@ impl Explorer {
 
         let mut action = None;
         let groups = tabs.iter().filter(|g| !g.is_empty()).count();
-        let lines = tabs.iter().map(Vec::len).sum::<usize>() + if groups > 1 { groups } else { 0 };
+        let folders = |group: &Vec<OpenTab>| group.iter().map(|tab| panels::open_dir(&root, tab)).filter(|dir| !dir.is_empty()).collect::<HashSet<_>>().len();
+        let folders: usize = tabs.iter().filter(|_| settings.open_editors_tree && self.open_editors).map(folders).sum();
+        let lines = tabs.iter().map(Vec::len).sum::<usize>() + folders + if groups > 1 { groups } else { 0 };
         let open = ((lines as f32).min(OPEN_ROWS) * ROW).min(ui.available_height() * 0.5);
         let panes = [&[(self.open_editors, Some(open)), (!self.collapsed, None)][..], others].concat();
         ui::stack(ui, theme, stack, &panes, sizes, |ui, i| match i {
@@ -346,11 +351,8 @@ impl Explorer {
         if resp.clicked() {
             self.collapsed ^= true;
         }
-        let root = match self.root.is_some() {
-            true => root.to_path_buf(),
-            false => self.dir_for_new(self.sel.cursor.as_deref()),
-        };
         if h > 0.0 {
+            let dir = self.dir_for_new(self.sel.cursor.as_deref());
             ui.scope_builder(UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 1.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
                 ui.set_opacity(h);
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -361,10 +363,10 @@ impl Explorer {
                     *action = Some(Action::Refresh);
                 }
                 if ui::icon_button(ui, theme, icons::FOLDER_PLUS, 22.0, false, "New Folder").clicked() {
-                    *action = Some(Action::New(EditKind::NewFolder, root.to_path_buf()));
+                    *action = Some(Action::New(EditKind::NewFolder, dir.clone()));
                 }
                 if ui::icon_button(ui, theme, icons::FILE_PLUS, 22.0, false, "New File").clicked() {
-                    *action = Some(Action::New(EditKind::NewFile, root.to_path_buf()));
+                    *action = Some(Action::New(EditKind::NewFile, dir));
                 }
             });
         }
@@ -399,7 +401,10 @@ impl Explorer {
             self.focused = false;
             return;
         }
-        let pointer = ui.ctx().pointer_latest_pos().filter(|p| area.contains(*p) && !self.collapsed);
+        self.drop_area = (!self.collapsed).then(|| (ui.ctx().viewport_id(), ui.ctx().cumulative_frame_nr(), area));
+        let incoming = ui.input(|i| !i.raw.dropped_files.is_empty());
+        let dropped_at = if incoming { crate::windows::cursor_pos(ui.ctx()) } else { None };
+        let pointer = dropped_at.or_else(|| ui.ctx().pointer_latest_pos()).filter(|p| area.contains(*p) && !self.collapsed);
         let files: Vec<PathBuf> = match pointer {
             Some(_) => ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)).into_iter().map(|f| f.path().to_path_buf()).collect(),
             None => vec![],
@@ -416,15 +421,16 @@ impl Explorer {
         if !self.collapsed {
             bg.context_menu(|ui| self.menu(ui, None, action));
         }
-        if self.focused && self.edit.is_none() {
-            ui.memory_mut(|m| {
-                m.set_focus_lock_filter(tree_id, egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, ..Default::default() });
-            });
-            self.keyboard(ui, action);
-        }
         let dragging = self.drag.is_some();
         if dragging && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.drag = None;
+        }
+        if self.focused && self.edit.is_none() {
+            let escape = self.filter.open || matches!(self.clipboard, Some((_, true)));
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(tree_id, egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, escape, ..Default::default() });
+            });
+            self.keyboard(ui, action);
         }
 
         let animation = self.animation.take();
@@ -446,7 +452,7 @@ impl Explorer {
         }
         let cut: Vec<PathBuf> = self.clipboard.as_ref().filter(|(_, cut)| *cut).map(|(p, _)| p.clone()).unwrap_or_default();
         let mut commit = false;
-        let mut cancel = false;
+        let mut cancel = self.edit.as_ref().is_some_and(|edit| !edit.focus);
         let mut over_row = false;
         let mut over_dir: Option<PathBuf> = None;
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
@@ -486,7 +492,14 @@ impl Explorer {
                             false => (!row.kids.is_empty()).then(|| self.opened(row)),
                         });
                         let under = interactive && pointer.is_some_and(|p| rect.contains(p));
-                        over_row |= under;
+                        let root_file = self.root.is_some() && row.depth == 0 && !row.is_dir;
+                        over_row |= under && !(dragging && root_file);
+                        if under && !row.is_dir && !files.is_empty() {
+                            over_dir = Some(self.dir_for_new(Some(&row.path)));
+                        }
+                        if under && row.is_dir && !files.is_empty() {
+                            over_dir = Some(row.path.clone());
+                        }
                         if under && row.is_dir && dragging {
                             over_dir = Some(row.path.clone());
                             ui.painter().rect_filled(rect, 0, ui::with_alpha(theme.accent, 0.18));
@@ -503,7 +516,7 @@ impl Explorer {
                         let open = self.opened(row);
                         let state = match open || row.kids.is_empty() {
                             true => git.state(&row.path),
-                            false => row.kids.iter().chain([&row.path]).filter_map(|p| git.state(p)).max_by_key(|s| s.strength()),
+                            false => strongest(git.state(&row.path), row.kids.iter().filter_map(|p| git.state(p))),
                         };
                         let dimmed = if cut.iter().any(|c| row.path.starts_with(c)) { 0.45 } else { 1.0 };
                         let color = ui::with_alpha(state_color(theme, state), fade * dimmed);
@@ -542,14 +555,16 @@ impl Explorer {
                                 let out = ui.put(
                                     field,
                                     egui::TextEdit::singleline(&mut edit.text)
+                                        .id(Id::new("explorer_edit"))
                                         .font(FontId::proportional(ui::BODY))
                                         .margin(egui::Margin::symmetric(4, 1)),
                                 );
+                                cancel = !edit.focus && !out.has_focus();
                                 if edit.focus {
                                     out.request_focus();
                                     edit.focus = false;
                                 } else if out.lost_focus() {
-                                    if ui.input(|i| i.key_pressed(Key::Enter)) { commit = true } else { cancel = true }
+                                    commit = ui.input(|i| i.key_pressed(Key::Enter));
                                 }
                             }
                             continue;
@@ -639,6 +654,7 @@ impl Explorer {
             self.commit_edit(cmds);
         } else if cancel {
             self.edit = None;
+            self.error = None;
             self.dirty = true;
         }
         if self.filter.open && !self.collapsed {

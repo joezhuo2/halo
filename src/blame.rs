@@ -167,7 +167,7 @@ pub struct Blame {
 
 impl Blame {
     pub fn refresh(&mut self) {
-        (self.disk, self.version, self.failed) = (None, None, false);
+        (self.disk, self.version, self.pending, self.failed) = (None, None, None, false);
     }
 
     pub fn update(&mut self, path: &Path, text: &Rope, version: u64, dirty: bool, ctx: &egui::Context) {
@@ -182,7 +182,7 @@ impl Blame {
                 }
                 Err(error) => {
                     (self.failed, self.lines) = (true, None);
-                    if error.starts_with("Could not run") && !crate::trust::locked(path) { crate::ui::notify(error) }
+                    if error.starts_with("Could not run") && !crate::trust::withheld(path) { crate::ui::notify(error) }
                 }
             }
         }
@@ -344,6 +344,19 @@ mod tests {
         let commit = Some(Some(("Ada".to_owned(), "First lines".to_owned(), "a b.txt".to_owned())));
         assert_eq!(settle("one\ntwo\nthree\n", 1, false), [commit.clone(), commit.clone(), Some(None), Some(None)]);
         assert_eq!(settle("zero\none\ntwo\nthree\n", 2, true), [Some(None), commit.clone(), commit, Some(None)]);
+        std::fs::write(dir.join("a b.txt"), "zero\none\ntwo\n").unwrap();
+        run(&["commit", "-q", "-am", "Another line"]);
+        blame.update(&path, &Rope::from_str("zero\none\ntwo\n"), 3, false, &ctx);
+        blame.refresh();
+        let mut settle = || {
+            for _ in 0..500 {
+                blame.update(&path, &Rope::from_str("zero\none\ntwo\n"), 3, false, &ctx);
+                if blame.version == Some(3) { break; }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            (0..3).map(|n| blame.line(n).flatten().map(|c| c.subject.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(settle(), ["Another line", "First lines", "First lines"].map(|s| Some(s.to_owned())));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

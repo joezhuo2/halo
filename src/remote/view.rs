@@ -115,6 +115,12 @@ impl Remote {
         }
         ScrollArea::vertical().id_salt("remote").auto_shrink(false).show(ui, |ui| {
             for row in &rows {
+                let place = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 22.0));
+                if !matches!(row.kind, Kind::Note | Kind::Problem) && !ui.is_rect_visible(place) {
+                    ui.add_space(place.height());
+                    ui.skip_ahead_auto_ids(1);
+                    continue;
+                }
                 self.row_ui(ui, theme, row, settings, cmds);
             }
             self.hits_ui(ui, theme, cmds);
@@ -202,7 +208,7 @@ impl Remote {
         let ok = choice.or(modal.should_close().then_some(false))?;
         let dialog = self.dialog.take()?;
         match (ok, dialog) {
-            (false, _) => None,
+            (false, dialog) => saves(&dialog).map(|local| Answer::Keep(local.to_path_buf())),
             (true, Dialog::Input { ask, text, local, .. }) => Some(Answer::Input(ask, text.trim().to_owned(), local.trim().to_owned())),
             (true, Dialog::Confirm { host, job, reconnect, .. }) => Some(Answer::Confirm(host, job, reconnect)),
             (true, Dialog::Share { port, client, .. }) => Some(Answer::Share(port, client)),

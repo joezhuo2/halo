@@ -1,7 +1,7 @@
 use super::*;
 
 impl Halo {
-    pub(super) fn dispatch(&mut self, cmd: Command, ctx: &egui::Context) {
+    pub(crate) fn dispatch(&mut self, cmd: Command, ctx: &egui::Context) {
         use Command::*;
         let cwd = self.active_root();
         match cmd {
@@ -48,6 +48,7 @@ impl Halo {
             }
             OpenFileHistory => self.editors.open_file_history(ctx),
             OpenProcessExplorer => self.editors.open_process_explorer(ctx),
+            ReopenClosed if self.remote_closed() => {}
             OpenRemoteRepository => self.editors.open_remote_repository(),
             OpenText(title, text, path) => self.editors.open_text(&title, &text, Some(&path)),
             SetLanguage(title, name) => self.editors.set_language_of(&title, &name),
@@ -94,6 +95,7 @@ impl Halo {
                 }
                 self.editors.open(&command::path());
             }
+            RunFile | RunTask(_) if self.asks_trust(cwd.clone()) => {}
             RunFile | RunTask(_) => {
                 let line = match &cmd {
                     RunTask(name) => {
@@ -106,8 +108,8 @@ impl Halo {
                             Some(path) => {
                                 let in_wsl = cwd.as_deref().and_then(wsl::parse).is_some();
                                 let shown = if in_wsl { wsl::shell_path(&path) } else { path.to_string_lossy().into_owned() };
-                                self.settings.run_command(&path, &shown).ok_or_else(|| {
-                                    format!("No run command is set for {}. Add one under \"run\" in settings.json.", path.display())
+                                self.settings.run_command(&path, &shown, self.bottom.run_shell(&self.settings, cwd.as_deref())).unwrap_or_else(|| {
+                                    Err(format!("No run command is set for {}. Add one under \"run\" in settings.json.", path.display()))
                                 })
                             }
                             None => Err("Open a saved file to run it.".to_owned()),
@@ -160,7 +162,7 @@ impl Halo {
                 if matches!(cmd, AddWatch | AddFunctionBreakpoint | BreakOnValueChange) {
                     self.reveal(View::RunAndDebug);
                 }
-                if matches!(cmd, RunWithoutDebugging | StartDebuggingWith(_)) || (cmd == StartDebugging && !self.debug.paused()) {
+                if matches!(cmd, RunWithoutDebugging | StartDebuggingWith(_) | RestartDebugging) || (cmd == StartDebugging && !self.debug.paused()) {
                     self.editors.exec(&SaveAll, &self.settings, ctx);
                 }
                 self.debug_exec(&cmd, ctx);
@@ -549,7 +551,7 @@ impl Halo {
                     Some(terminal) => terminal.recent(),
                     None => self.bottom.recent(),
                 };
-                let items: Vec<_> = lines.into_iter().map(|line| (line.clone(), String::new(), RunCommandLine(line))).collect();
+                let items: Vec<_> = lines.into_iter().map(|line| (crate::terminal_suggest::one_line(&line), String::new(), RunCommandLine(line))).collect();
                 match items.is_empty() {
                     true => ui::notify("No commands were seen in the active terminal yet. It needs shell integration."),
                     false => self.search.pick("Select a command to run", items),
@@ -635,6 +637,14 @@ impl Halo {
                 }
                 self.after_save(ctx);
             }
+            RenameTerminal => {
+                let first = self.zone != Zone::Terminal && self.editors.exec(&cmd, &self.settings, ctx);
+                if !first && self.bottom.exec(&cmd, &self.settings, cwd.as_deref(), ctx) {
+                    self.reveal(View::Terminal);
+                } else if !first {
+                    self.editors.exec(&cmd, &self.settings, ctx);
+                }
+            }
             other if self.exec_compare(&other, ctx) => {}
             other if self.exec_github(&other, ctx) => {}
             other if self.python_exec(&other, ctx) => {}
@@ -685,7 +695,7 @@ impl Halo {
             let Some(first) = self.chord else {
                 for binding in bindings.iter() {
                     let chord = binding.chord.is_some();
-                    if (binding.scope == Scope::Global || (chord && editor)) && binding.active(&keys) && command::consume(i, &binding.shortcut) {
+                    if (binding.scope == Scope::Global || (chord && editor)) && binding.active(&keys) && !(editor && command::outranked(i, binding, &bindings, &keys)) && command::consume(i, &binding.shortcut) {
                         match chord {
                             true => self.chord = Some(binding.shortcut),
                             false => self.cmds.push(binding.command.clone()),

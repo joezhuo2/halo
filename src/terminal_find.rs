@@ -23,7 +23,7 @@ pub fn segments(cells: &[(usize, usize)], (from, to): (usize, usize)) -> Vec<(us
     let mut out: Vec<(usize, usize, usize)> = vec![];
     for &(row, col) in &cells[from..to.min(cells.len())] {
         match out.last_mut() {
-            Some(last) if last.0 == row && last.2 == col => last.2 = col + 1,
+            Some(last) if last.0 == row && (last.2 == col || last.2 == col + 1) => last.2 = col + 1,
             _ => out.push((row, col, col + 1)),
         }
     }

@@ -32,9 +32,11 @@ impl Default for Place {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Saved {
+    pub id: u64,
     pub place: Place,
     pub active: bool,
     pub profile: Option<ShellProfile>,
+    pub launched: Option<String>,
     pub cwd: Option<PathBuf>,
     pub label: Option<String>,
     pub title: String,
@@ -58,7 +60,7 @@ pub fn folder_dir(base: &Path, folder: Option<&Path>) -> PathBuf {
 
 pub fn collect(panel: &BottomPanel, editors: &Editors, limit: usize) -> Vec<Saved> {
     let mut all = panel.persisted(limit);
-    for (g, t, active, terminal) in editors.terminal_tabs() {
+    for (g, t, active, terminal) in editors.terminal_tabs().into_iter().filter(|tab| panel.owns(tab.3)) {
         all.extend(terminal.persist(limit).map(|saved| Saved { place: Place::Editor(g, t), active, ..saved }));
     }
     all
@@ -73,7 +75,7 @@ pub fn write_all(dir: &Path, saved: &[Saved]) {
     for (index, item) in saved.iter().enumerate() {
         let (path, text) = (dir.join(format!("{index}.json")), serde_json::to_string(item).unwrap_or_default());
         if written.get(&path) != Some(&text) {
-            match std::fs::write(&path, &text) {
+            match crate::settings::replace(&path, &text) {
                 Ok(()) => drop(written.insert(path, text)),
                 Err(error) => crate::output::log("Terminal", format!("{} could not be written: {error}", path.display())),
             }
@@ -123,13 +125,15 @@ pub fn restore_in(base: &Path, panel: &mut BottomPanel, editors: &mut Editors, s
     ARMED.store(true, Ordering::Relaxed);
     clean(base, Duration::from_secs(30 * 86400));
     let dir = folder_dir(base, folder);
-    let saved = if settings.terminal_persistent_sessions { read_all(&dir) } else { vec![] };
+    let mut saved = if settings.terminal_persistent_sessions { read_all(&dir) } else { vec![] };
     let kept: Vec<&str> = saved.iter().filter(|_| keep_alive(settings).is_some()).filter_map(|s| s.host.as_deref()).collect();
     crate::termhost::reap(&dir.join("hosts"), &kept);
     panel.hosts = Some(dir.join("hosts"));
     if !settings.terminal_persistent_sessions {
         return;
     }
+    let here: Vec<u64> = panel.terminals_of_folder().chain(editors.terminal_tabs().iter().filter(|tab| panel.owns(tab.3)).map(|tab| tab.3.id)).collect();
+    saved.retain(|s| !here.contains(&s.id));
     for (place, active, terminal) in panel.revive(&saved, settings, folder, ctx) {
         if let Place::Editor(g, t) = place {
             editors.insert_terminal((g, t), active, terminal);
@@ -181,11 +185,12 @@ fn blank(cell: &Cell) -> bool {
 
 pub fn serialize<T: EventListener>(term: &mut Term<T>, limit: usize) -> String {
     if term.mode().contains(TermMode::ALT_SCREEN) {
-        let alt = term.grid().clone();
+        let (alt, selection) = (term.grid().clone(), term.selection.take());
         term.swap_alt();
         let text = serialize(term, limit);
         term.swap_alt();
         *term.grid_mut() = alt;
+        term.selection = selection;
         return text;
     }
     let (top, last, grid) = (term.topmost_line().0, term.last_column().0, term.grid());
@@ -236,6 +241,8 @@ pub fn print<T: EventListener>(term: &mut Term<T>, text: &str) {
 mod tests {
     use super::*;
     use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::index::{Point, Side};
+    use alacritty_terminal::selection::{Selection, SelectionType};
     use alacritty_terminal::term::Config;
     use alacritty_terminal::vte::ansi::Rgb;
 
@@ -301,6 +308,11 @@ mod tests {
         assert_eq!(text, "normal\r\n");
         assert!(full.mode().contains(TermMode::ALT_SCREEN));
         assert_eq!(find(&full, 'f').c, 'f');
+        let (from, to) = ((Line(1), Column(0)), (Line(1), Column(3)));
+        full.selection = Some(Selection::new(SelectionType::Simple, Point::new(from.0, from.1), Side::Left));
+        full.selection.as_mut().unwrap().update(Point::new(to.0, to.1), Side::Right);
+        serialize(&mut full, 1000);
+        assert_eq!(full.selection_to_string().as_deref(), Some("full"));
         assert_eq!(serialize(&mut term(""), 1000), "");
     }
 
@@ -314,7 +326,9 @@ mod tests {
         write_all(&dir, &[item("a", Place::Panel(0, 0)), item("b", Place::Editor(1, 2))]);
         let back: Saved = serde_json::from_str(&std::fs::read_to_string(dir.join("1.json")).unwrap()).unwrap();
         assert_eq!((back.text.as_str(), back.place), ("b", Place::Editor(1, 2)));
+        let before = std::fs::File::open(dir.join("0.json")).unwrap();
         write_all(&dir, &[item("c", Place::Panel(0, 0))]);
+        assert!(std::io::read_to_string(before).unwrap().contains("\"a\""), "the old file stays whole until the new one is complete");
         assert!(!dir.join("1.json").exists() && std::fs::read_to_string(dir.join("0.json")).unwrap().contains("\"c\""));
         write_all(&dir, &[]);
         assert!(!dir.exists());

@@ -288,7 +288,7 @@ impl Editors {
         tab: &mut Tab,
     ) {
         let zoomed;
-        let mut settings = settings.of(doc.buf.path.as_deref());
+        let mut settings = settings.of(doc.buf.kind_path());
         let zoom = self.groups[g].zoom;
         if zoom != 0 {
             zoomed = Settings { font_size: settings.font_size * 1.1f32.powi(zoom), ..settings.clone() };
@@ -318,11 +318,11 @@ impl Editors {
             }
         }
         if let (Some((line, delta)), Some(path)) = (settle(buf, hl, lang, &mut self.lsp, folds, ranges), &buf.path) {
-            self.marks.shift(path, line, delta);
             self.profile.shift(path, line, delta, buf);
             self.bookmarks.shift(path, line, delta);
             self.tests.edited(path, line, delta);
         }
+        self.marks.follow(doc_id, buf);
         buf.clamp(&mut tab.sels);
         let mut shown = tab.diff.take();
         let mut merging = tab.merge.take();
@@ -446,11 +446,11 @@ impl Editors {
                 }
             }
             if let (Some((line, delta)), Some(path)) = (settle(buf, hl, lang, &mut self.lsp, folds, ranges), &buf.path) {
-                self.marks.shift(path, line, delta);
                 self.profile.shift(path, line, delta, buf);
                 self.bookmarks.shift(path, line, delta);
             self.tests.edited(path, line, delta);
             }
+            self.marks.follow(doc_id, buf);
             intel::sync(&mut self.lsp, buf, lang, &ctx);
             if let Some(c) = typed {
                 let prose = matches!(hl.language.as_str(), "Plain Text" | "Markdown");
@@ -1833,7 +1833,11 @@ impl Editors {
             self.asm.over(doc_id, linked_over, &ctx);
         }
         self.track_hover(over_spell.or(over_word).or(over_problem), over_spell, g, doc_id, buf, lang, now, &ctx);
-        let debug_word = over_word.filter(|(a, _)| masked(buf, buf.line_of(*a), &tab.sels).is_none()).map(|(a, b)| buf.text_of(a, b));
+        let debug_word = over_word.filter(|(a, _)| masked(buf, buf.line_of(*a), &tab.sels).is_none()).and_then(|(a, b)| {
+            let line = buf.line_of(a);
+            let start = buf.line_start(line);
+            crate::debug::hover_expression(&buf.line_text(line), a - start, b - start)
+        });
         crate::debug::hover_ui(&ctx, theme, &mut self.marks, (g, doc_id), debug_word, now);
         let hover_line = self.intel.hover.as_ref().filter(|h| h.doc == doc_id).and_then(|h| masked(buf, buf.line_of(h.word.0.min(buf.len())), &tab.sels));
         self.hover_ui(&ctx, theme, &font, g, doc_id, hover_at, line_h, hover_line.as_deref());

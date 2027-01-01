@@ -45,11 +45,9 @@ pub fn tree(all: &[Raw], root: u32) -> Vec<(usize, &Raw)> {
 }
 
 #[cfg(windows)]
-fn sample(root: u32) -> Vec<Raw> {
-    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+pub fn running() -> Vec<Raw> {
+    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     let mut all = vec![];
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return all };
@@ -62,6 +60,15 @@ fn sample(root: u32) -> Vec<Raw> {
         }
         let _ = CloseHandle(snap);
     }
+    all
+}
+
+#[cfg(windows)]
+fn sample(root: u32) -> Vec<Raw> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut all = running();
     let mine: Vec<u32> = tree(&all, root).into_iter().map(|(_, p)| p.pid).collect();
     let seconds = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f64 / 1e7;
     for p in all.iter_mut().filter(|p| mine.contains(&p.pid)) {
@@ -120,6 +127,11 @@ pub fn parse_ps(text: &str) -> Vec<Raw> {
 fn sample(_root: u32) -> Vec<Raw> {
     let out = std::process::Command::new("ps").args(["-axo", "pid=,ppid=,rss=,time=,comm="]).output();
     parse_ps(&out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
+}
+
+pub fn has_children(pid: u32) -> Option<bool> {
+    let all = sample(pid);
+    all.iter().any(|p| p.pid == pid).then(|| all.iter().any(|p| p.ppid == pid && p.pid != pid))
 }
 
 fn rows(all: &[Raw], root: u32, before: &HashMap<u32, f64>, elapsed: f64, cores: f64) -> Vec<Row> {

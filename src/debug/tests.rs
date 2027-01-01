@@ -30,24 +30,32 @@ fn reads_launch_json_with_comments_and_trailing_commas() {
 
 #[test]
 fn substitutes_launch_variables() {
+    let expand = |text: &str, vars: &Vars| {
+        let mut value = json!(text);
+        substitute(&mut value, vars).map(|_| value.as_str().unwrap().to_owned())
+    };
     let folder = PathBuf::from("/work/app");
     let mut all = Workspace::single(folder.clone());
     all.add(PathBuf::from("/work/api"));
-    let vars = Vars { folder: folder.clone(), file: Some(folder.join("src").join("main.test.py")), all };
-    assert_eq!(PathBuf::from(expand("${workspaceFolder:api}/x", &vars)), PathBuf::from("/work/api/x"));
+    let vars = Vars { workspace: folder.clone(), file: Some(folder.join("src").join("main.test.py")), all };
+    assert_eq!(PathBuf::from(expand("${workspaceFolder:api}/x", &vars).unwrap()), PathBuf::from("/work/api/x"));
     let shown = |p: PathBuf| p.to_string_lossy().into_owned();
-    assert_eq!(expand("${workspaceFolder}/bin", &vars), format!("{}/bin", shown(folder.clone())));
-    assert_eq!(expand("${file}", &vars), shown(folder.join("src").join("main.test.py")));
-    assert_eq!(expand("${fileBasename}|${fileBasenameNoExtension}", &vars), "main.test.py|main.test");
-    assert_eq!(expand("${fileDirname}", &vars), shown(folder.join("src")));
-    assert_eq!(expand("${relativeFile}", &vars), shown(PathBuf::from("src").join("main.test.py")));
+    assert_eq!(expand("${workspaceFolder}/bin", &vars).unwrap(), format!("{}/bin", shown(folder.clone())));
+    assert_eq!(expand("${file}", &vars).unwrap(), shown(folder.join("src").join("main.test.py")));
+    assert_eq!(expand("${fileBasename}|${fileBasenameNoExtension}", &vars).unwrap(), "main.test.py|main.test");
+    assert_eq!(expand("${fileDirname}", &vars).unwrap(), shown(folder.join("src")));
+    assert_eq!(expand("${relativeFile}", &vars).unwrap(), shown(PathBuf::from("src").join("main.test.py")));
     let key = if cfg!(windows) { "USERNAME" } else { "HOME" };
-    assert_eq!(expand(&format!("${{env:{key}}}"), &vars), std::env::var(key).unwrap_or_default());
-    assert_eq!(expand("${unknown} ${env:HALO_NO_SUCH_VAR}x ${unclosed", &vars), "${unknown} x ${unclosed");
-    let none = Vars { folder, file: None, all: Workspace::default() };
-    assert_eq!(expand("${file}", &none), "${file}");
+    assert_eq!(expand(&format!("${{env:{key}}}"), &vars).unwrap(), std::env::var(key).unwrap_or_default());
+    assert_eq!(expand("${unknown} ${env:HALO_NO_SUCH_VAR}x ${unclosed", &vars).unwrap(), "${unknown} x ${unclosed");
+    assert_eq!(expand("${workspaceFolderBasename}|${fileExtname}", &vars).unwrap(), "app|.py");
+    assert_eq!(expand("${command:pickProcess}", &vars).unwrap(), "${command:pickProcess}");
+    assert_eq!(expand("a ${input:port} b", &vars), Err("Halo cannot fill in ${input:port}".into()));
+    assert!(expand("${config:python.path}", &vars).is_err() && expand("${command:other}", &vars).is_err());
+    let none = Vars { workspace: folder, file: None, all: Workspace::default() };
+    assert_eq!(expand("${file}", &none), Err("${file} needs an open file.".into()));
     let config = parse_launch(r#"{"configurations": [{"name": "a", "type": "x", "program": "${fileBasename}", "args": ["${fileDirname}", 3], "env": {"K": "${fileBasenameNoExtension}"}}]}"#).unwrap();
-    let resolved = config[0].resolve(&vars);
+    let resolved = config[0].resolve(&vars).unwrap();
     assert_eq!(resolved.raw["program"], json!("main.test.py"));
     assert_eq!(resolved.raw["args"], json!([shown(PathBuf::from("/work/app").join("src")), 3]));
     assert_eq!(resolved.raw["env"]["K"], json!("main.test"));
@@ -68,13 +76,18 @@ fn adds_configurations_to_new_and_existing_files() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("// mine"));
     assert_eq!(parse_launch(&text).unwrap()[0].kind, "lldb");
+    std::fs::write(&path, "{\n  // \"configurations\": []\n  \"compounds\": [{\"name\": \"All\", \"configurations\": [\"a\"]}],\n  \"configurations\": [{\"name\": \"a\"}]\n}\n").unwrap();
+    add_configuration(&dir, Some(&dir.join("x.rs"))).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(parse_launch(&text).unwrap().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Rust: Debug", "a"]);
+    assert_eq!(parse_compounds(&text)[0].configurations, ["a"]);
     std::fs::write(&path, "{}").unwrap();
     assert!(add_configuration(&dir, None).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn breakpoints_follow_edits_and_carry_conditions() {
+fn breakpoints_toggle_and_carry_conditions() {
     let path = PathBuf::from("/w/a.rs");
     let mut marks = Marks::default();
     for line in [2, 5, 9] {
@@ -82,12 +95,9 @@ fn breakpoints_follow_edits_and_carry_conditions() {
     }
     marks.toggle(&path, 5);
     assert_eq!(marks.of(&path).iter().map(|b| b.line).collect::<Vec<_>>(), [2, 9]);
-    marks.shift(&path, 3, 2);
-    assert_eq!(marks.of(&path).iter().map(|b| b.line).collect::<Vec<_>>(), [2, 11]);
-    marks.shift(&path, 0, -1);
-    assert_eq!(marks.of(&path).iter().map(|b| b.line).collect::<Vec<_>>(), [1, 10]);
-    marks.shift(&path, 1, -20);
-    assert_eq!(marks.of(&path).iter().map(|b| b.line).collect::<Vec<_>>(), [1]);
+    marks.toggle(&path, 9);
+    marks.toggle(&path, 2);
+    marks.toggle(&path, 1);
     marks.toggle(&path, 4);
     marks.set(&path, 4, ["x > 1".into(), String::new(), String::new()]);
     marks.set(&path, 7, [String::new(), ">= 3".into(), "x is {x}".into()]);
@@ -95,19 +105,24 @@ fn breakpoints_follow_edits_and_carry_conditions() {
     let sent = source_breakpoints(&path, marks.of(&path));
     assert_eq!(sent["breakpoints"], json!([{"line": 5, "condition": "x > 1"}, {"line": 8, "hitCondition": ">= 3", "logMessage": "x is {x}"}]));
     assert_eq!(sent["source"]["name"], json!("a.rs"));
-    marks.verify(&path, &json!({"breakpoints": [{"id": 3, "verified": true}, {"id": 4, "verified": false}]}));
+    marks.verify(7, &path, &json!({"breakpoints": [{"id": 3, "verified": true}, {"id": 4, "verified": false}]}));
     let list = marks.of(&path);
-    assert_eq!(list.iter().map(|b| (b.line, b.verified, b.id)).collect::<Vec<_>>(), [(1, false, None), (4, true, Some(3)), (7, false, Some(4))]);
-    marks.update(&json!({"id": 4, "verified": true}));
-    assert!(marks.of(&path)[2].verified);
+    assert_eq!(list.iter().map(|b| (b.line, b.verified, b.seen.clone())).collect::<Vec<_>>(), [(1, false, vec![]), (4, true, vec![(7, true, Some(3))]), (7, false, vec![(7, false, Some(4))])]);
+    marks.verify(8, &path, &json!({"breakpoints": [{"id": 4, "verified": false}, {"id": 3, "verified": false}]}));
+    assert_eq!(marks.of(&path).iter().map(|b| b.verified).collect::<Vec<_>>(), [false, true, false]);
+    marks.update(7, &json!({"id": 4, "verified": true}));
+    assert_eq!(marks.of(&path).iter().map(|b| b.verified).collect::<Vec<_>>(), [false, true, true]);
+    marks.leave(7);
+    assert!(marks.of(&path).iter().all(|b| !b.verified));
     marks.apply(&path, Gutter::Ask(4, Ask::Log));
     assert_eq!(marks.ask, Some((path.clone(), 4, Ask::Log)));
     let mut session = crate::settings::Session { folder: Some(PathBuf::from("/w")), ..Default::default() };
-    restore(&session, &mut Marks::default());
+    restore(&session, &mut Marks::default(), &mut vec![]);
     marks.folder = session.folder.clone();
-    store(&mut session, &marks);
-    let mut back = Marks::default();
-    restore(&session, &mut back);
+    store(&mut session, &marks, &["x + 1".into()]);
+    let (mut back, mut watches) = (Marks::default(), vec![]);
+    restore(&session, &mut back, &mut watches);
+    assert_eq!(watches, ["x + 1"]);
     assert_eq!(back.of(&path).len(), 3);
     assert_eq!(back.of(&path)[1].condition, "x > 1");
     let text = serde_json::to_string(&session).unwrap();
@@ -397,12 +412,13 @@ fn reads_compounds_and_resolves_their_names_across_folders() {
     let text = r#"{"configurations": [{"name": "Run", "type": "x"}, {"name": "Api", "type": "x"}],
             "compounds": [{"name": "All", "configurations": ["Run", {"name": "Api"}, "Gone"], "stopAll": true, "preLaunchTask": "build"}, {"name": "Plain", "configurations": []}]}"#;
     let compounds = parse_compounds(text);
-    let all = Compound { name: "All".into(), configurations: vec!["Run".into(), "Api".into(), "Gone".into()], stop_all: true, pre_launch_task: Some("build".into()) };
+    let all = Compound { name: "All".into(), configurations: vec!["Run".into(), "Api".into(), "Gone".into()], stop_all: true, pre_launch_task: Some("build".into()), source: PathBuf::new() };
     assert_eq!(compounds[0], all);
     assert!(!compounds[1].stop_all && compounds[1].pre_launch_task.is_none() && compounds[1].configurations.is_empty());
     assert!(parse_compounds("{ bad").is_empty());
     let other = r#"{"configurations": [{"name": "Run", "type": "y"}], "compounds": [{"name": "Two", "configurations": ["Run"]}]}"#;
-    let (configs, compounds, error) = launch_configs(&[(PathBuf::from("/a"), "a".into(), text.into()), (PathBuf::from("/b"), "b".into(), other.into())]);
+    let (configs, compounds, error) = launch_configs(&[(PathBuf::from("/a"), "a".into(), text.into(), "a.json".into()), (PathBuf::from("/b"), "b".into(), other.into(), "b.json".into())]);
+    assert_eq!((configs[0].source.as_path(), compounds[2].source.as_path()), (Path::new("a.json"), Path::new("b.json")));
     assert!(error.is_none());
     assert_eq!(configs.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Run (a)", "Api", "Run (b)"]);
     assert_eq!(compounds[0].configurations, ["Run (a)", "Api", "Gone"]);
@@ -501,7 +517,7 @@ fn runs_several_sessions_and_compounds_against_fake_adapters() {
     debug.focus_on(1, &mut marks, &mut cmds);
     pump!(|d: &Debug| d.live[1].children.contains_key(&100));
     assert_eq!(marks.inline_label("x"), "x = 2");
-    debug.reply(0, Want::Variables(100), true, String::new(), json!({"variables": [{"name": "x", "value": "10"}]}), &mut env!());
+    debug.reply(0, Want::Variables(100, 0), true, String::new(), json!({"variables": [{"name": "x", "value": "10"}]}), &mut env!());
     assert_eq!(marks.inline_label("x"), "x = 2");
     debug.event(0, "continued", &Value::Null, &mut env!());
     assert_eq!(marks.inline_label("x"), "x = 2");
@@ -553,10 +569,9 @@ fn runs_several_sessions_and_compounds_against_fake_adapters() {
     let points = |i: usize| sent[i].iter().filter(|r| r["command"] == "setBreakpoints").map(|r| &r["arguments"]["breakpoints"]).collect::<Vec<_>>();
     let (c, d) = (points(2), points(3));
     assert_eq!(c.len(), 4);
-    assert_eq!(d.len(), 2);
+    assert_eq!(d.len(), 0);
     assert_eq!(c[2], &json!([{"line": 1}, {"line": 3}, {"line": 4}, {"line": 2}]));
-    assert_eq!(d[1], &json!([{"line": 1}, {"line": 3}, {"line": 4}]));
-    assert_eq!(c[3], d[1]);
+    assert_eq!(c[3], &json!([{"line": 1}, {"line": 3}, {"line": 4}]));
     assert!(sent[3].iter().any(|r| r["command"] == "launch" && r["arguments"]["noDebug"] == true));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -615,4 +630,20 @@ fn picks_a_process_before_attaching_to_a_fake_adapter() {
     assert_eq!(attach["arguments"]["note"], json!(format!("pid {me} in {}", dir.to_string_lossy())));
     assert!(!sent.iter().any(|r| r["command"] == "launch"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nothing_is_started_in_a_folder_that_is_not_trusted() {
+    let folder = std::env::temp_dir().join(format!("halo-debug-trust-{}", std::process::id()));
+    let (ctx, settings, workspace) = (egui::Context::default(), Settings::default(), Workspace::default());
+    let (mut marks, mut bottom, mut tasks, mut cmds, mut panel) = (Marks::default(), BottomPanel::new(), Tasks::default(), vec![], false);
+    let mut debug = Debug::default();
+    let config = Config { folder: Some(folder.clone()), ..parse_launch(r#"{"configurations": [{"name": "a", "type": "x", "debugServer": 9}]}"#).unwrap().remove(0) };
+    crate::trust::DISTRUSTED.lock().unwrap().push(folder.clone());
+    for left in [0, 1] {
+        let mut env = Env { folder: None, workspace: &workspace, file: None, cursor_line: None, settings: &settings, marks: &mut marks, bottom: &mut bottom, tasks: &mut tasks, panel: &mut panel, cmds: &mut cmds, ctx: &ctx };
+        debug.begin(config.clone(), false, &mut env);
+        assert_eq!(debug.live.len(), left);
+        crate::trust::DISTRUSTED.lock().unwrap().retain(|d| *d != folder);
+    }
 }

@@ -774,7 +774,13 @@ own Halo. Guests connect straight to the host: there is no server or account.
   `.pem` or `.npmrc` are never listed or opened. A file a guest opens also
   opens as a tab on the host, and edits go through the host's normal editing,
   so undo, unsaved state and language features keep working there. Guests
-  cannot run commands, tasks, terminals or settings on the host.
+  cannot run commands, tasks, terminals or settings on the host: a guest's
+  save never starts your file watchers or a language server's on-save check
+  (your own save does), and in a session that allows editing, guests cannot
+  open files that start programs, such as anything under `.vscode`, `.cargo`,
+  `.claude` or `.devcontainer`, `.mcp.json` and `.code-workspace` files. Code
+  a guest writes still runs when you, or a tool you started, build or run the
+  project, so invite people you trust.
 - **Reaching the host**: by default the host listens on 127.0.0.1 only, on a
   port the system picks, so only the same computer can join. To invite
   someone else, either tick **Share on the local network** in the start dialog

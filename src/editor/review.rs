@@ -160,7 +160,7 @@ fn fetch(top: &Path, number: u64) -> Result<(Pr, String), String> {
     let pr = load(top, number)?;
     let have = |oid: &str| crate::git::exec(top, &["cat-file", "-e", &format!("{oid}^{{commit}}")]).is_ok();
     if !have(&pr.head_ref_oid) || !have(&pr.base_ref_oid) {
-        crate::git::exec(top, &["fetch", "--no-tags", "origin", &format!("refs/pull/{number}/head"), &pr.base_ref_name])?;
+        crate::git::exec(top, &["fetch", "--no-tags", "--", "origin", &format!("refs/pull/{number}/head"), &pr.base_ref_name])?;
     }
     let base = crate::git::exec(top, &["merge-base", &pr.base_ref_oid, &pr.head_ref_oid])?.trim().to_owned();
     Ok((pr, base))

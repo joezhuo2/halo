@@ -1,11 +1,12 @@
 mod cursor;
+mod follow;
 pub use cursor::CursorCommands;
 
 use crate::app::{Halo, note};
 use crate::command::Command;
 use crate::dap::{self, Incoming};
 use crate::settings::Settings;
-use crate::tasks::{Outcome, Tasks};
+use crate::tasks::{Outcome, Tasks, Vars};
 use crate::terminal::BottomPanel;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
@@ -30,9 +31,11 @@ mod breakpoints;
 mod panel;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod flow_tests;
 pub use breakpoints::{BreakpointCommands, FunctionBreakpoint};
 use breakpoints::{DataBreakpoint, Verification};
-pub use panel::{gutter_menu, hover_ui, paint_gutter};
+pub use panel::{gutter_menu, hover_expression, hover_ui, paint_gutter};
 use panel::{inline_edit, pair, row};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -46,7 +49,15 @@ pub struct Breakpoint {
     #[serde(skip)]
     pub verified: bool,
     #[serde(skip)]
-    pub id: Option<i64>,
+    seen: Vec<(u64, bool, Option<i64>)>,
+}
+
+impl Breakpoint {
+    fn report(&mut self, session: u64, state: Option<(bool, Option<i64>)>) {
+        self.seen.retain(|s| s.0 != session);
+        self.seen.extend(state.map(|(verified, id)| (session, verified, id)));
+        self.verified = self.seen.iter().any(|s| s.1);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,6 +91,7 @@ pub struct Marks {
     functions: Vec<FunctionBreakpoint>,
     functions_changed: bool,
     changed: Vec<PathBuf>,
+    texts: HashMap<u64, (u64, ropey::Rope)>,
     folder: Option<PathBuf>,
     pub live: bool,
     pub stopped: Option<(PathBuf, usize)>,
@@ -169,39 +181,25 @@ impl Marks {
         }
     }
 
-    pub fn shift(&mut self, path: &Path, edited: usize, delta: isize) {
-        let Some(at) = self.files.iter().position(|f| same(&f.0, path)) else { return };
-        let mut moved = false;
-        for b in self.files[at].1.iter_mut().filter(|b| b.line > edited) {
-            let line = (b.line as isize + delta).max(edited as isize) as usize;
-            moved |= line != b.line;
-            b.line = line;
-        }
-        if moved {
-            self.list(path);
-            self.tidy();
-        }
-    }
-
-    fn verify(&mut self, path: &Path, body: &Value) {
+    fn verify(&mut self, session: u64, path: &Path, body: &Value) {
         let Some(at) = self.files.iter().position(|f| same(&f.0, path)) else { return };
         let reported = body["breakpoints"].as_array().map_or(&[] as &[Value], Vec::as_slice);
         let mut reported = reported.iter();
         for b in self.files[at].1.iter_mut() {
-            b.verified = false;
-            b.id = None;
-            if let Some(found) = b.enabled.then(|| reported.next()).flatten() {
-                b.verified = found["verified"] == true;
-                b.id = found["id"].as_i64();
-            }
+            let found = b.enabled.then(|| reported.next()).flatten();
+            b.report(session, found.map(|f| (f["verified"] == true, f["id"].as_i64())));
         }
     }
 
-    fn update(&mut self, found: &Value) {
+    fn update(&mut self, session: u64, found: &Value) {
         let Some(id) = found["id"].as_i64() else { return };
-        for b in self.files.iter_mut().flat_map(|f| f.1.iter_mut()).filter(|b| b.id == Some(id)) {
-            b.verified = found["verified"] == true;
+        for b in self.files.iter_mut().flat_map(|f| f.1.iter_mut()).filter(|b| b.seen.iter().any(|s| (s.0, s.2) == (session, Some(id)))) {
+            b.report(session, Some((found["verified"] == true, Some(id))));
         }
+    }
+
+    fn leave(&mut self, session: u64) {
+        self.files.iter_mut().flat_map(|f| f.1.iter_mut()).for_each(|b| b.report(session, None));
     }
 
     fn reset(&mut self, live: bool) {
@@ -212,13 +210,19 @@ impl Marks {
         self.paused.clear();
         self.hover = None;
         for b in self.files.iter_mut().flat_map(|f| f.1.iter_mut()) {
-            (b.verified, b.id) = (false, None);
+            b.verified = false;
+            b.seen.clear();
         }
     }
 }
 
-pub fn store(session: &mut crate::settings::Session, marks: &Marks) {
+pub fn store(session: &mut crate::settings::Session, marks: &Marks, watches: &[String]) {
     let Some(folder) = &marks.folder else { return };
+    if watches.is_empty() {
+        session.watches.remove(folder);
+    } else {
+        session.watches.insert(folder.clone(), watches.to_vec());
+    }
     let files: BTreeMap<PathBuf, Vec<Breakpoint>> = marks.files.iter().filter(|f| !f.1.is_empty()).cloned().collect();
     if marks.functions.is_empty() {
         session.function_breakpoints.remove(folder);
@@ -232,12 +236,39 @@ pub fn store(session: &mut crate::settings::Session, marks: &Marks) {
     }
 }
 
-pub fn restore(session: &crate::settings::Session, marks: &mut Marks) {
+pub fn carry(session: &mut crate::settings::Session, marks: &mut Marks, watches: &mut Vec<String>, folder: PathBuf) {
+    store(session, marks, watches);
+    for (path, list) in session.breakpoints.get(&folder).cloned().unwrap_or_default() {
+        if marks.of(&path).is_empty() {
+            marks.files.push((path, list));
+        }
+    }
+    for point in session.function_breakpoints.get(&folder).cloned().unwrap_or_default() {
+        if !marks.functions.iter().any(|f| f.same_as(&point)) {
+            marks.functions.push(point);
+        }
+    }
+    for watch in session.watches.get(&folder).cloned().unwrap_or_default() {
+        if !watches.contains(&watch) {
+            watches.push(watch);
+        }
+    }
+    marks.folder = Some(folder);
+}
+
+pub fn restore(session: &crate::settings::Session, marks: &mut Marks, watches: &mut Vec<String>) {
+    let before: Vec<PathBuf> = std::mem::take(&mut marks.files).into_iter().map(|f| f.0).collect();
     marks.folder = session.folder.clone();
+    *watches = marks.folder.as_ref().and_then(|f| session.watches.get(f)).cloned().unwrap_or_default();
     marks.functions = marks.folder.as_ref().and_then(|f| session.function_breakpoints.get(f)).cloned().unwrap_or_default();
     marks.functions_changed = true;
     marks.files = marks.folder.as_ref().and_then(|f| session.breakpoints.get(f)).map(|m| m.clone().into_iter().collect()).unwrap_or_default();
-    marks.changed.clear();
+    marks.changed = marks.files.iter().map(|f| f.0.clone()).collect();
+    for path in before {
+        if !marks.changed.iter().any(|c| same(c, &path)) {
+            marks.changed.push(path);
+        }
+    }
 }
 
 pub fn source_breakpoints(path: &Path, list: &[Breakpoint]) -> Value {
@@ -266,12 +297,18 @@ pub struct Config {
     pub pre_launch_task: Option<String>,
     pub raw: Map<String, Value>,
     pub folder: Option<PathBuf>,
+    pub source: PathBuf,
 }
 
 pub fn parse_launch(text: &str) -> Result<Vec<Config>, String> {
     let value = crate::jsonc::parse(text).map_err(|e| format!("launch.json could not be read: {e}"))?;
     let configs = value["configurations"].as_array().into_iter().flatten().filter_map(|item| {
-        let raw = item.as_object()?.clone();
+        let mut raw = item.as_object()?.clone();
+        for os in ["windows", "osx", "linux"] {
+            if let Some(Value::Object(over)) = raw.remove(os).filter(|_| os == crate::tasks::os_key()) {
+                raw.extend(over);
+            }
+        }
         let text = |key: &str| raw.get(key).and_then(Value::as_str).map(str::to_owned);
         Some(Config {
             name: text("name").unwrap_or_else(|| "Unnamed".into()),
@@ -280,6 +317,7 @@ pub fn parse_launch(text: &str) -> Result<Vec<Config>, String> {
             pre_launch_task: text("preLaunchTask"),
             raw,
             folder: None,
+            source: PathBuf::new(),
         })
     });
     Ok(configs.collect())
@@ -291,6 +329,7 @@ pub struct Compound {
     pub configurations: Vec<String>,
     pub stop_all: bool,
     pub pre_launch_task: Option<String>,
+    pub source: PathBuf,
 }
 
 pub fn parse_compounds(text: &str) -> Vec<Compound> {
@@ -300,23 +339,18 @@ pub fn parse_compounds(text: &str) -> Vec<Compound> {
         configurations: item["configurations"].as_array().into_iter().flatten().filter_map(|c| c.as_str().or(c["name"].as_str())).map(str::to_owned).collect(),
         stop_all: item["stopAll"] == true,
         pre_launch_task: item["preLaunchTask"].as_str().map(str::to_owned),
+        source: PathBuf::new(),
     });
     compounds.collect()
 }
 
-struct Vars {
-    folder: PathBuf,
-    file: Option<PathBuf>,
-    all: Workspace,
-}
-
-fn launch_configs(texts: &[(PathBuf, String, String)]) -> (Vec<Config>, Vec<Compound>, Option<String>) {
+fn launch_configs(texts: &[(PathBuf, String, String, PathBuf)]) -> (Vec<Config>, Vec<Compound>, Option<String>) {
     let (mut configs, mut compounds, mut error) = (vec![], vec![], None);
-    for (folder, tag, text) in texts {
+    for (folder, tag, text, source) in texts {
         match parse_launch(text) {
             Ok(found) => {
-                configs.extend(found.into_iter().map(|c| (Config { folder: Some(folder.clone()), ..c }, tag)));
-                compounds.extend(parse_compounds(text).into_iter().map(|c| (c, folder)));
+                configs.extend(found.into_iter().map(|c| (Config { folder: Some(folder.clone()), source: source.clone(), ..c }, tag)));
+                compounds.extend(parse_compounds(text).into_iter().map(|c| (Compound { source: source.clone(), ..c }, folder)));
             }
             Err(e) => error = error.or(Some(e)),
         }
@@ -335,49 +369,75 @@ fn launch_configs(texts: &[(PathBuf, String, String)]) -> (Vec<Config>, Vec<Comp
     (named.collect(), compounds, None)
 }
 
-fn expand(text: &str, vars: &Vars) -> String {
-    let shown = |path: &Path| path.to_string_lossy().into_owned();
-    let file = vars.file.as_deref();
-    let value = |name: &str| -> Option<String> {
-        Some(match name {
-            "workspaceFolder" => shown(&vars.folder),
-            "file" => shown(file?),
-            "fileBasename" => file?.file_name()?.to_string_lossy().into_owned(),
-            "fileBasenameNoExtension" => file?.file_stem()?.to_string_lossy().into_owned(),
-            "fileDirname" => shown(file?.parent()?),
-            "relativeFile" => shown(file?.strip_prefix(&vars.folder).unwrap_or(file?)),
-            _ if name.starts_with("workspaceFolder:") => shown(&vars.all.folders[vars.all.find(&name[16..])?].path),
-            _ => std::env::var(name.strip_prefix("env:")?).unwrap_or_default(),
-        })
-    };
-    let (mut out, mut rest) = (String::new(), text);
-    while let Some(at) = rest.find("${") {
-        let Some(end) = rest[at..].find('}').map(|end| at + end) else { break };
-        out.push_str(&rest[..at]);
-        match value(&rest[at + 2..end]) {
-            Some(found) => out.push_str(&found),
-            None => out.push_str(&rest[at..=end]),
+const UNKNOWN: [&str; 7] = ["${input:", "${command:", "${config:", "${lineNumber}", "${columnNumber}", "${selectedText}", "${defaultBuildTask}"];
+
+fn substitute(value: &mut Value, vars: &Vars) -> Result<(), String> {
+    match value {
+        Value::String(text) => {
+            *text = crate::tasks::substitute(text, vars)?;
+            let left = text.match_indices("${").map(|(at, _)| &text[at..]).find(|rest| UNKNOWN.iter().any(|u| rest.starts_with(u)) && !procs::pick(rest));
+            left.map_or(Ok(()), |rest| Err(format!("Halo cannot fill in {}", &rest[..rest.find('}').map_or(rest.len(), |end| end + 1)])))
         }
-        rest = &rest[end + 1..];
+        Value::Array(items) => items.iter_mut().try_for_each(|item| substitute(item, vars)),
+        Value::Object(map) => map.values_mut().try_for_each(|item| substitute(item, vars)),
+        _ => Ok(()),
     }
-    out + rest
 }
 
-fn substitute(value: &mut Value, vars: &Vars) {
-    match value {
-        Value::String(text) => *text = expand(text, vars),
-        Value::Array(items) => items.iter_mut().for_each(|item| substitute(item, vars)),
-        Value::Object(map) => map.values_mut().for_each(|item| substitute(item, vars)),
-        _ => {}
+fn parse_env(text: &str) -> Vec<(String, String)> {
+    let entry = |line: &str| {
+        let line = line.trim();
+        let (key, value) = line.strip_prefix("export ").unwrap_or(line).split_once('=').filter(|_| !line.starts_with('#'))?;
+        let value = value.trim();
+        let quoted = |mark: char| value.strip_prefix(mark).and_then(|rest| rest.split_once(mark)).map(|(inner, _)| inner);
+        let value = match (quoted('"'), quoted('\'')) {
+            (Some(inner), _) => inner.replace("\\n", "\n"),
+            (_, Some(inner)) => inner.to_owned(),
+            _ => value.split(" #").next().unwrap_or_default().trim_end().to_owned(),
+        };
+        Some((key.trim().to_owned(), value)).filter(|(key, _)| !key.is_empty())
+    };
+    text.trim_start_matches('\u{feff}').lines().filter_map(entry).collect()
+}
+
+fn read_env_files(raw: &mut Map<String, Value>, folder: &Path) -> Result<(), String> {
+    let files: Vec<PathBuf> = match raw.remove("envFile") {
+        Some(Value::String(file)) if !file.is_empty() => vec![folder.join(file)],
+        Some(Value::Array(files)) => files.iter().filter_map(Value::as_str).map(|f| folder.join(f)).collect(),
+        _ => return Ok(()),
+    };
+    let mut found = BTreeMap::new();
+    for file in files {
+        match std::fs::read_to_string(&file) {
+            Ok(text) => found.extend(parse_env(&text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => ui::notify(format!("The envFile {} was not found, so its variables are not set.", file.display())),
+            Err(e) => return Err(format!("the envFile {} could not be read: {e}", file.display())),
+        }
     }
+    match raw.entry("env").or_insert(Value::Null) {
+        Value::Array(list) => {
+            let known = |key: &str| list.iter().filter_map(Value::as_str).any(|e| e.split('=').next() == Some(key));
+            let fresh: Vec<Value> = found.iter().filter(|(key, _)| !known(key)).map(|(key, value)| json!(format!("{key}={value}"))).collect();
+            list.extend(fresh);
+        }
+        Value::Object(map) => found.into_iter().for_each(|(key, value)| _ = map.entry(key).or_insert(Value::String(value))),
+        env => *env = json!(found),
+    }
+    Ok(())
 }
 
 impl Config {
-    fn resolve(&self, vars: &Vars) -> Config {
+    fn resolve(&self, vars: &Vars) -> Result<Config, String> {
         let mut raw = Value::Object(self.raw.clone());
-        substitute(&mut raw, vars);
-        let Value::Object(raw) = raw else { unreachable!() };
-        Config { raw, ..self.clone() }
+        let failed = |error: String| format!("\"{}\" was not started: {error}", self.name);
+        substitute(&mut raw, vars).map_err(failed)?;
+        let Value::Object(mut raw) = raw else { unreachable!() };
+        read_env_files(&mut raw, &vars.workspace).map_err(failed)?;
+        Ok(Config { raw, ..self.clone() })
+    }
+
+    fn post_task(&self) -> Option<&str> {
+        self.raw.get("postDebugTask").and_then(Value::as_str).filter(|t| !t.is_empty())
     }
 }
 
@@ -405,18 +465,19 @@ pub fn add_configuration(folder: &Path, file: Option<&Path>) -> Result<PathBuf, 
     let entry = serde_json::to_string_pretty(&template(folder, file)).unwrap_or_default().replace('\n', "\n    ");
     let text = match crate::jsonc::load(&path)? {
         Some(text) => {
-            let list = text.find("\"configurations\"").and_then(|at| text[at..].find('[').map(|open| at + open + 1));
-            let at = list.ok_or("launch.json has no \"configurations\" list to add to.")?;
+            let at = crate::jsonc::list_start(&text, "configurations").ok_or("launch.json has no \"configurations\" list to add to.")?;
             let tail = if text[at..].trim_start().starts_with(']') { "\n  " } else { "," };
             format!("{}\n    {entry}{tail}{}", &text[..at], &text[at..])
         }
         None => format!("{{\n  \"version\": \"0.2.0\",\n  \"configurations\": [\n    {entry}\n  ]\n}}\n"),
     };
-    std::fs::create_dir_all(folder.join(".vscode")).and_then(|_| std::fs::write(&path, text)).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    crate::jsonc::write(&path, &text)?;
     Ok(path)
 }
 
 const LONGEST: usize = 64 * 1024;
+const LEVELS: usize = 50;
+const ROWS: usize = 1000;
 
 #[derive(Default)]
 pub struct Console {
@@ -569,9 +630,9 @@ enum Want {
     Data(Vec<String>),
     Plain(String),
     Threads,
-    Stack,
+    Stack(usize),
     Scopes(i64),
-    Variables(i64),
+    Variables(i64, usize),
     Watch(String),
     Repl,
     Hover(String),
@@ -599,8 +660,10 @@ struct Live {
     thread: Option<i64>,
     frames: Vec<Frame>,
     frame: usize,
+    more_frames: bool,
     scopes: Vec<Var>,
     children: HashMap<i64, Vec<Var>>,
+    shown: HashMap<i64, usize>,
     asked: HashSet<i64>,
     watch: HashMap<String, Result<String, String>>,
     wants: HashMap<i64, Want>,
@@ -608,6 +671,7 @@ struct Live {
     data: Vec<DataBreakpoint>,
     configured: bool,
     stopping: u8,
+    exited: bool,
     restart: bool,
     temporary: Option<(PathBuf, usize)>,
     id: u64,
@@ -661,9 +725,9 @@ impl Live {
         marks.inline.clear();
         marks.stopped = None;
         marks.cursor = self.cursor_commands();
-        self.wants.retain(|_, w| !matches!(w, Want::Scopes(_) | Want::Variables(_) | Want::SetVariable(..)));
+        self.wants.retain(|_, w| !matches!(w, Want::Scopes(_) | Want::Variables(..) | Want::SetVariable(..)));
         self.frame = index;
-        (self.scopes, self.children, self.asked) = (vec![], HashMap::new(), HashSet::new());
+        (self.scopes, self.children, self.asked, self.shown) = (vec![], HashMap::new(), HashSet::new(), HashMap::new());
         let Some(frame) = self.frames.get(index).cloned() else { return };
         marks.hover = None;
         if let Some(path) = frame.path.filter(|p| p.is_file()) {
@@ -683,18 +747,37 @@ impl Live {
     }
 
     fn running(&mut self, marks: Option<&mut Marks>) {
-        self.wants.retain(|_, w| !matches!(w, Want::Threads | Want::Stack | Want::Scopes(_) | Want::Variables(_) | Want::SetVariable(..)
+        self.wants.retain(|_, w| !matches!(w, Want::Threads | Want::Stack(_) | Want::Scopes(_) | Want::Variables(..) | Want::SetVariable(..)
             | Want::Run | Want::RunTo(..) | Want::GotoTargets(_) | Want::Goto));
         self.state = State::Running;
-        (self.frames, self.scopes, self.children, self.asked) = (vec![], vec![], HashMap::new(), HashSet::new());
+        self.clear_frames();
         self.watch.clear();
-        self.place = None;
         if let Some(marks) = marks {
             self.focus_marks(marks);
         }
     }
 
+    fn clear_frames(&mut self) {
+        (self.frames, self.scopes, self.children, self.asked, self.shown) = (vec![], vec![], HashMap::new(), HashSet::new(), HashMap::new());
+        (self.more_frames, self.place) = (false, None);
+    }
+
+    fn arguments(&self) -> Value {
+        let mut args = Value::Object(self.config.raw.clone());
+        if self.no_debug {
+            args["noDebug"] = json!(true);
+        }
+        args
+    }
+
+    fn values_changed(&mut self, watches: &[String]) {
+        self.epoch += 1;
+        self.asked.clear();
+        self.watch_all(watches);
+    }
+
     fn send_breakpoints(&mut self, path: &Path, list: &[Breakpoint]) {
+        let list = if self.no_debug { &[] } else { list };
         let mut args = source_breakpoints(path, list);
         if let Some((_, line)) = self.temporary.as_ref().filter(|(p, _)| same(p, path)) {
             args = cursor::with_cursor(args, *line).0;
@@ -703,18 +786,26 @@ impl Live {
     }
 
     fn stack(&mut self, thread: i64) {
-        self.ask("stackTrace", json!({"threadId": thread, "startFrame": 0, "levels": 50}), Want::Stack);
+        let start = self.frames.len();
+        self.ask("stackTrace", json!({"threadId": thread, "startFrame": start, "levels": LEVELS}), Want::Stack(start));
+    }
+
+    fn pick_thread(&mut self, thread: i64) {
+        self.wants.retain(|_, w| !matches!(w, Want::Stack(_) | Want::Scopes(_) | Want::Variables(..) | Want::SetVariable(..)));
+        self.clear_frames();
+        self.thread = Some(thread);
+        self.stack(thread);
     }
 
     fn send_filters(&mut self, filters: &[(String, String, bool)]) {
         let known = self.caps["exceptionBreakpointFilters"].as_array().map_or(&[] as &[Value], Vec::as_slice);
-        let on: Vec<&str> = filters.iter().filter(|f| f.2 && known.iter().any(|k| k["filter"] == f.0.as_str())).map(|f| f.0.as_str()).collect();
+        let on: Vec<&str> = filters.iter().filter(|f| f.2 && !self.no_debug && known.iter().any(|k| k["filter"] == f.0.as_str())).map(|f| f.0.as_str()).collect();
         self.ask("setExceptionBreakpoints", json!({"filters": on}), Want::Plain("setExceptionBreakpoints".into()));
     }
 
     fn configure(&mut self, marks: &mut Marks, filters: &[(String, String, bool)]) {
         for (path, list) in marks.files.clone() {
-            if list.iter().any(|b| b.enabled) {
+            if list.iter().any(|b| b.enabled) && !self.no_debug {
                 self.send_breakpoints(&path, &list);
             }
         }
@@ -730,13 +821,13 @@ impl Live {
     }
 
     fn fetch(&mut self, expanded: &HashSet<String>, inline: bool) {
-        fn walk(children: &HashMap<i64, Vec<Var>>, vars: &[Var], prefix: &str, expanded: &HashSet<String>, wanted: &mut Vec<i64>) {
+        fn walk(children: &HashMap<i64, Vec<Var>>, vars: &[Var], prefix: &str, expanded: &HashSet<String>, wanted: &mut Vec<(i64, usize)>) {
             for var in vars.iter().filter(|v| v.reference > 0) {
                 let path = format!("{prefix}/{}", var.name);
                 if expanded.contains(&path) {
-                    match children.get(&var.reference) {
-                        Some(found) => walk(children, found, &path, expanded, wanted),
-                        None => wanted.push(var.reference),
+                    wanted.push((var.reference, var.indexed));
+                    if let Some(found) = children.get(&var.reference) {
+                        walk(children, found, &path, expanded, wanted);
                     }
                 }
             }
@@ -744,12 +835,25 @@ impl Live {
         let mut wanted = vec![];
         walk(&self.children, &self.scopes, "", expanded, &mut wanted);
         if inline {
-            wanted.extend(self.scopes.iter().filter(|s| !s.expensive && s.reference > 0).map(|s| s.reference));
+            wanted.extend(self.scopes.iter().filter(|s| !s.expensive && s.reference > 0).map(|s| (s.reference, s.indexed)));
         }
-        for reference in wanted {
+        for (reference, indexed) in wanted {
             if self.asked.insert(reference) {
-                self.ask("variables", json!({"variablesReference": reference}), Want::Variables(reference));
+                let args = match indexed > ROWS {
+                    true => json!({"variablesReference": reference, "start": 0, "count": ROWS}),
+                    false => json!({"variablesReference": reference}),
+                };
+                self.ask("variables", args, Want::Variables(reference, 0));
             }
+        }
+    }
+
+    fn show_more(&mut self, reference: i64, indexed: usize) {
+        let shown = self.shown.entry(reference).or_insert(ROWS);
+        *shown += ROWS;
+        let (shown, held) = (*shown, self.children.get(&reference).map_or(0, Vec::len));
+        if held < shown.min(indexed) {
+            self.ask("variables", json!({"variablesReference": reference, "start": held, "count": ROWS}), Want::Variables(reference, held));
         }
     }
 }
@@ -784,22 +888,40 @@ enum Editing {
     Value(i64, String, String),
 }
 
-type Pending = (Vec<Config>, bool, Option<String>, std::sync::mpsc::Receiver<Outcome>);
-type Picking = (Vec<Config>, bool, Option<String>, Option<std::sync::mpsc::Receiver<Vec<procs::Process>>>);
+#[derive(Clone)]
+struct Start {
+    config: Config,
+    no_debug: bool,
+    group: Option<String>,
+    built: bool,
+}
+
+struct Pending {
+    task: String,
+    starts: Vec<Start>,
+    done: std::sync::mpsc::Receiver<Outcome>,
+}
+
+type Picking = (Vec<Start>, Option<std::sync::mpsc::Receiver<Vec<procs::Process>>>);
+
+type LaunchFile = (Option<SystemTime>, PathBuf);
 
 pub struct Debug {
     configs: Vec<Config>,
     error: Option<String>,
     present: bool,
-    stamp: (Option<PathBuf>, Option<SystemTime>, f64),
+    untrusted: bool,
+    fallback: Option<PathBuf>,
+    stamp: (Option<PathBuf>, (u64, Vec<LaunchFile>), f64),
     selected: String,
     live: Vec<Live>,
     focus: usize,
     next: u64,
     compounds: Vec<Compound>,
     pending: Vec<Pending>,
-    watches: Vec<String>,
+    pub watches: Vec<String>,
     filters: Vec<(String, String, bool)>,
+    chosen: HashMap<String, bool>,
     open: [bool; 4],
     expanded: HashSet<String>,
     editing: Option<Editing>,
@@ -816,7 +938,9 @@ impl Default for Debug {
             configs: vec![],
             error: None,
             present: false,
-            stamp: (None, None, f64::NEG_INFINITY),
+            untrusted: false,
+            fallback: None,
+            stamp: (None, Default::default(), f64::NEG_INFINITY),
             selected: String::new(),
             live: vec![],
             focus: 0,
@@ -825,6 +949,7 @@ impl Default for Debug {
             pending: vec![],
             watches: vec![],
             filters: vec![],
+            chosen: HashMap::new(),
             open: [true; 4],
             expanded: HashSet::new(),
             editing: None,
@@ -850,6 +975,14 @@ fn run_in_terminal(args: &Value, env: &mut Env) -> Result<Value, String> {
     let pid = env.bottom.launch(title, program, rest, cwd.as_deref(), &vars, env.ctx)?;
     *env.panel = true;
     Ok(pid.map_or(json!({}), |pid| json!({"processId": pid})))
+}
+
+fn adapter_command(command: &str, found: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut parts = crate::lsp::split_command(command);
+    if let Some(program) = parts.first_mut().filter(|p| *p == "python" && !found("python") && found("python3")) {
+        *program = "python3".into();
+    }
+    parts
 }
 
 impl Debug {
@@ -886,21 +1019,33 @@ impl Debug {
         };
         let file = workspace.file.clone().filter(|_| multi);
         let files = roots.iter().map(|(r, _)| launch_path(r)).chain(file.clone());
-        let modified = files.filter_map(|p| std::fs::metadata(p).ok()?.modified().ok()).max().map(|t| t + std::time::Duration::from_nanos(crate::trust::generation()));
-        let unchanged = self.stamp.0.as_deref() == folder && self.stamp.1 == modified && self.stamp.2 > f64::NEG_INFINITY;
-        self.stamp = (folder.map(Path::to_path_buf), modified, now);
+        let read = (crate::trust::generation(), files.map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).ok(), p)).collect());
+        let unchanged = self.stamp.0.as_deref() == folder && self.stamp.1 == read && self.stamp.2 > f64::NEG_INFINITY;
+        self.stamp = (folder.map(Path::to_path_buf), read, now);
         if unchanged {
             return;
         }
-        let mut texts: Vec<(PathBuf, String, String)> =
-            roots.into_iter().filter(|(root, _)| crate::trust::trusted(root)).filter_map(|(root, tag)| Some((root.clone(), tag, std::fs::read_to_string(launch_path(&root)).ok()?))).collect();
-        let shared = file.and_then(|f| Workspace::open(&f).ok()).unwrap_or_else(|| workspace.clone());
-        if let (true, Some(launch), Some(first)) = (multi, shared.section("launch"), workspace.first().filter(|f| crate::trust::trusted(f))) {
-            texts.push((first, "workspace".into(), launch.to_string()));
+        let (mut texts, mut unread) = (vec![], None);
+        let (trusted, held): (Vec<_>, Vec<_>) = roots.into_iter().partition(|(root, _)| crate::trust::trusted(root));
+        for (root, tag) in trusted {
+            let path = launch_path(&root);
+            match std::fs::read_to_string(&path) {
+                Ok(text) => texts.push((root, tag, text, path)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => unread = Some((format!("{} could not be read: {e}", path.display()), path)),
+            }
         }
-        self.present = !texts.is_empty();
+        let shared = file.as_ref().and_then(|f| Workspace::open(f).ok()).unwrap_or_else(|| workspace.clone());
+        if let (true, Some(launch), Some(first)) = (multi, shared.section("launch"), workspace.first().filter(|f| crate::trust::trusted(f))) {
+            texts.push((first, "workspace".into(), launch.to_string(), file.unwrap_or_default()));
+        }
+        self.present = !texts.is_empty() || unread.is_some();
+        self.untrusted = !self.present && held.iter().any(|(root, _)| launch_path(root).exists());
         (self.configs, self.compounds, self.error) = launch_configs(&texts);
-        if !self.configs.iter().any(|c| c.name == self.selected) && !self.compounds.iter().any(|c| c.name == self.selected) {
+        let broken = || texts.iter().find(|t| parse_launch(&t.2).is_err()).or(texts.first()).map(|t| t.3.clone());
+        self.fallback = unread.as_ref().map(|u| u.1.clone()).or_else(broken);
+        self.error = self.error.take().or(unread.map(|u| u.0));
+        if self.error.is_none() && !self.configs.iter().any(|c| c.name == self.selected) && !self.compounds.iter().any(|c| c.name == self.selected) {
             self.selected = self.configs.first().map(|c| c.name.clone()).unwrap_or_default();
         }
     }
@@ -910,59 +1055,73 @@ impl Debug {
         self.picking = None;
         self.reload(env.workspace, env.folder, now, true);
         let Some(folder) = env.folder.filter(|_| self.present) else { return env.cmds.push(Command::RunFile) };
-        if let Some(error) = &self.error {
+        if let Some(error) = self.error.as_ref().filter(|_| self.configs.is_empty()) {
             return ui::notify(error.clone());
         }
         let compound = self.compounds.iter().find(|c| c.name == self.selected && !self.configs.iter().any(|x| x.name == c.name)).cloned();
-        let names = match &compound {
+        let mut names = match &compound {
             Some(compound) => compound.configurations.clone(),
             None => match self.configs.iter().find(|c| c.name == self.selected).or(self.configs.first()) {
                 Some(config) => vec![config.name.clone()],
                 None => return ui::notify("launch.json has no configurations. Use Debug: Add Configuration... to add one."),
             },
         };
-        let busy = |name: &String| self.live.iter().any(|l| l.stopping == 0 && l.config.name == *name) || self.pending.iter().any(|p| p.0.iter().any(|c| c.name == *name));
+        let busy = |name: &String| self.live.iter().any(|l| l.stopping == 0 && l.config.name == *name) || self.pending.iter().any(|p| p.starts.iter().any(|s| s.config.name == *name));
         if !names.is_empty() && names.iter().all(busy) {
             return ui::notify(format!("{} is already running. Stop or restart it first.", names.join(", ")));
         }
-        let resolve = |c: &Config| c.resolve(&Vars { folder: c.folder.clone().unwrap_or_else(|| folder.to_path_buf()), file: env.file.clone(), all: env.workspace.clone() });
-        let configs: Vec<Config> = names.iter().filter_map(|n| self.configs.iter().find(|c| c.name == *n)).map(resolve).collect();
-        let Some(compound) = compound else { return self.launch(configs, no_debug, None, env) };
+        names.retain(|name| !busy(name));
         let missing: Vec<&str> = names.iter().filter(|n| !self.configs.iter().any(|c| c.name == **n)).map(String::as_str).collect();
-        if !missing.is_empty() {
+        if let Some(compound) = compound.as_ref().filter(|_| !missing.is_empty()) {
             return ui::notify_error(format!("Compound \"{}\" names configurations that launch.json does not have: {}", compound.name, missing.join(", ")));
         }
-        let group = compound.stop_all.then(|| compound.name.clone());
-        let Some(task) = compound.pre_launch_task else { return self.launch(configs, no_debug, group, env) };
-        match env.tasks.run_label(&task, env.workspace, env.file.clone(), env.settings, env.bottom, env.ctx) {
-            Ok(done) => self.pending.push((configs, no_debug, group, done)),
-            Err(error) => ui::notify(format!("preLaunchTask \"{task}\": {error}")),
+        let group = compound.as_ref().filter(|c| c.stop_all).map(|c| c.name.clone());
+        let resolve = |c: &Config| {
+            let vars = Vars { workspace: c.folder.clone().unwrap_or_else(|| folder.to_path_buf()), file: env.file.clone(), all: env.workspace.clone() };
+            Ok(Start { config: c.resolve(&vars)?, no_debug, group: group.clone(), built: false })
+        };
+        let starts = match names.iter().filter_map(|n| self.configs.iter().find(|c| c.name == *n)).map(resolve).collect::<Result<Vec<_>, String>>() {
+            Ok(starts) => starts,
+            Err(error) => return ui::notify(error),
+        };
+        match compound.and_then(|c| c.pre_launch_task) {
+            Some(task) => self.run_first(task, starts, env),
+            None => self.launch(starts, env),
         }
     }
 
-    fn launch(&mut self, mut configs: Vec<Config>, no_debug: bool, group: Option<String>, env: &mut Env) {
-        let rest = configs.split_off(configs.iter().position(|c| c.raw.values().any(procs::wants)).unwrap_or(configs.len()));
-        if !rest.is_empty() {
-            self.picking = Some((rest, no_debug, group.clone(), Some(procs::list(env.ctx))));
+    fn run_first(&mut self, task: String, starts: Vec<Start>, env: &mut Env) {
+        if let Some(waiting) = self.pending.iter_mut().find(|p| p.task == task) {
+            return waiting.starts.extend(starts);
         }
-        for mut config in configs {
-            match config.pre_launch_task.take() {
-                Some(task) => match env.tasks.run_label(&task, env.workspace, env.file.clone(), env.settings, env.bottom, env.ctx) {
-                    Ok(done) => self.pending.push((vec![config], no_debug, group.clone(), done)),
-                    Err(error) => ui::notify(format!("preLaunchTask \"{task}\": {error}")),
-                },
-                None => {
-                    let count = self.live.len();
-                    self.begin(config, no_debug, env);
-                    if let Some(live) = self.live.get_mut(count) {
-                        live.group = group.clone();
-                    }
-                }
+        match env.tasks.run_label(&task, env.workspace, env.file.clone(), env.settings, env.bottom, env.ctx) {
+            Ok(done) => self.pending.push(Pending { task, starts, done }),
+            Err(error) => ui::notify(format!("The task \"{task}\" did not start, so debugging did not start: {error}")),
+        }
+    }
+
+    fn launch(&mut self, mut starts: Vec<Start>, env: &mut Env) {
+        let rest = starts.split_off(starts.iter().position(|s| s.config.raw.values().any(procs::wants)).unwrap_or(starts.len()));
+        if !rest.is_empty() {
+            self.picking = Some((rest, Some(procs::list(env.ctx))));
+        }
+        for start in starts {
+            if let Some(task) = start.config.pre_launch_task.clone().filter(|_| !start.built) {
+                self.run_first(task, vec![Start { built: true, ..start }], env);
+                continue;
+            }
+            let count = self.live.len();
+            self.begin(start.config, start.no_debug, env);
+            if let Some(live) = self.live.get_mut(count) {
+                live.group = start.group;
             }
         }
     }
 
     pub(crate) fn begin(&mut self, config: Config, no_debug: bool, env: &mut Env) {
+        if let Some(folder) = config.folder.as_deref().or(env.folder).filter(|f| !crate::trust::trusted(f)) {
+            return ui::notify(format!("{} is not trusted, so nothing was started in it.", folder.display()));
+        }
         let client = match config.raw.get("debugServer").and_then(Value::as_u64) {
             Some(port) => dap::Client::connect(port as u16, env.ctx),
             None => {
@@ -970,7 +1129,7 @@ impl Debug {
                     let text = format!("No debug adapter is set for type \"{}\". Add one under \"debug_adapters\" in settings.json.", config.kind);
                     return ui::notify(text);
                 };
-                let command: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
+                let command = adapter_command(command, |name| crate::lsp::find_program(name).is_some());
                 match dap::Client::spawn(&command, config.folder.as_deref().or(env.folder), env.ctx) {
                     Ok(client) => {
                         crate::output::log("Debug", format!("Started debug adapter: {}", command.join(" ")));
@@ -994,8 +1153,10 @@ impl Debug {
             thread: None,
             frames: vec![],
             frame: 0,
+            more_frames: false,
             scopes: vec![],
             children: HashMap::new(),
+            shown: HashMap::new(),
             asked: HashSet::new(),
             watch: HashMap::new(),
             wants: HashMap::new(),
@@ -1003,6 +1164,7 @@ impl Debug {
             data: vec![],
             configured: false,
             stopping: 0,
+            exited: false,
             restart: false,
             temporary: None,
             id: self.next,
@@ -1047,6 +1209,7 @@ impl Debug {
         let was_focused = self.focus == index;
         let mut live = self.live.remove(index);
         live.clear_temporary(env.marks);
+        env.marks.leave(live.id);
         if live.stopping < 2 {
             live.client.request("disconnect", json!({"restart": false, "terminateDebuggee": live.config.request == "launch"}));
         }
@@ -1061,10 +1224,19 @@ impl Debug {
             self.live[self.focus].focus_marks(env.marks);
         }
         env.bottom.console.tagged(&tag, "console", "Debugging ended.\n");
+        let after = live.config.post_task().map(str::to_owned);
         if live.restart {
-            let (config, no_debug, group) = (Config { pre_launch_task: None, ..live.config.clone() }, live.no_debug, live.group.clone());
+            let start = Start { config: live.config.clone(), no_debug: live.no_debug, group: live.group.clone(), built: false };
             drop(live);
-            return self.launch(vec![config], no_debug, group, env);
+            return match after {
+                Some(task) => self.run_first(task, vec![start], env),
+                None => self.launch(vec![start], env),
+            };
+        }
+        if let Some(task) = after
+            && let Err(error) = env.tasks.run_label(&task, env.workspace, env.file.clone(), env.settings, env.bottom, env.ctx)
+        {
+            ui::notify(format!("postDebugTask \"{task}\": {error}"));
         }
         let Some(group) = live.group else { return };
         for at in 0..self.live.len() {
@@ -1115,13 +1287,16 @@ impl Debug {
             StopDebugging => {
                 self.pending.clear();
                 self.picking = None;
+                if let Some(live) = self.live.get_mut(self.focus) {
+                    live.restart = false;
+                }
                 self.stop(self.focus, env);
             }
             RestartDebugging => match self.live.get_mut(self.focus) {
                 None => self.start(false, env),
-                Some(live) if live.can("supportsRestartRequest") => {
+                Some(live) if live.can("supportsRestartRequest") && live.config.pre_launch_task.is_none() && live.config.post_task().is_none() => {
                     live.clear_temporary(env.marks);
-                    let args = json!({"arguments": Value::Object(live.config.raw.clone())});
+                    let args = json!({"arguments": live.arguments()});
                     live.ask("restart", args, Want::Restart);
                 }
                 Some(live) => {
@@ -1173,9 +1348,9 @@ impl Debug {
             OpenMemory => self.views.ask_memory(self.live.get(self.focus)),
             OpenArrayView => self.views.arrays.push(String::new()),
             AttachProcess(pid) => {
-                if let Some((mut configs, no_debug, group, _)) = self.picking.take() {
-                    configs[0].raw.values_mut().for_each(|v| procs::fill(v, *pid));
-                    self.launch(configs, no_debug, group, env);
+                if let Some((mut starts, _)) = self.picking.take() {
+                    starts[0].config.raw.values_mut().for_each(|v| procs::fill(v, *pid));
+                    self.launch(starts, env);
                 }
             }
             _ => return false,
@@ -1187,20 +1362,20 @@ impl Debug {
     pub fn poll(&mut self, env: &mut Env) {
         let mut at = 0;
         while at < self.pending.len() {
-            let Ok(outcome) = self.pending[at].3.try_recv() else {
+            let Ok(outcome) = self.pending[at].done.try_recv() else {
                 at += 1;
                 continue;
             };
-            let (configs, no_debug, group, _) = self.pending.remove(at);
+            let Pending { task, starts, .. } = self.pending.remove(at);
             match outcome.ok {
-                true => self.launch(configs, no_debug, group, env),
-                false => ui::notify(outcome.error.unwrap_or_else(|| "The preLaunchTask failed, so debugging did not start.".to_owned())),
+                true => self.launch(starts, env),
+                false => ui::notify(outcome.error.unwrap_or_else(|| format!("The task \"{task}\" failed, so debugging did not start."))),
             }
         }
         if let Some(picking) = self.picking.as_mut()
-            && let Some(found) = picking.3.as_ref().and_then(|rx| rx.try_recv().ok())
+            && let Some(found) = picking.1.as_ref().and_then(|rx| rx.try_recv().ok())
         {
-            picking.3 = None;
+            picking.1 = None;
             match found.is_empty() {
                 true => {
                     self.picking = None;
@@ -1222,7 +1397,7 @@ impl Debug {
         if self.live.iter().any(|l| l.configured) {
             for path in std::mem::take(&mut env.marks.changed) {
                 let list = env.marks.of(&path).to_vec();
-                self.live.iter_mut().filter(|l| l.configured).for_each(|l| l.send_breakpoints(&path, &list));
+                self.live.iter_mut().filter(|l| l.configured && !l.no_debug).for_each(|l| l.send_breakpoints(&path, &list));
             }
         }
         for id in self.live.iter().map(|l| l.id).collect::<Vec<_>>() {
@@ -1276,8 +1451,11 @@ impl Debug {
                 crate::output::log("Debug", format!("The debug adapter for \"{}\" exited{}", live.config.name, error.as_ref().map_or(String::new(), |e| format!(": {e}"))));
                 if let Some(error) = error {
                     ui::notify(error);
-                } else if live.state == State::Starting && live.stopping == 0 {
-                    ui::notify(format!("The debug adapter for \"{}\" exited before the session started. See the Debug Console.", live.config.name));
+                } else if live.stopping == 0 && !live.exited {
+                    let when = if live.state == State::Starting { "exited before the session started" } else { "stopped unexpectedly, so the session ended" };
+                    let text = format!("The debug adapter for \"{}\" {when}.", live.config.name);
+                    env.bottom.console.tagged(&tag, "stderr", &format!("{text}\n"));
+                    ui::notify(format!("{text} See the Debug Console."));
                 }
                 live.stopping = 2;
                 self.end(index, env);
@@ -1295,19 +1473,16 @@ impl Debug {
             }
             Want::Initialize => {
                 live.caps = body;
-                let mut args = Value::Object(live.config.raw.clone());
-                if live.no_debug {
-                    args["noDebug"] = json!(true);
-                }
+                let args = live.arguments();
                 let request = if live.config.request == "attach" { "attach" } else { "launch" };
                 live.ask(request, args, Want::Launch);
-                let old = std::mem::take(&mut self.filters);
+                self.filters.clear();
                 for filter in self.live.iter().flat_map(|l| l.caps["exceptionBreakpointFilters"].as_array().into_iter().flatten()) {
                     let id = filter["filter"].as_str().unwrap_or_default().to_owned();
                     if self.filters.iter().any(|f| f.0 == id) {
                         continue;
                     }
-                    let on = old.iter().find(|f| f.0 == id).map_or(filter["default"] == true, |f| f.2);
+                    let on = self.chosen.get(&id).copied().unwrap_or(filter["default"] == true);
                     self.filters.push((id, filter["label"].as_str().unwrap_or_default().to_owned(), on));
                 }
             }
@@ -1337,7 +1512,7 @@ impl Debug {
                 }
             }
             Want::DataInfo(_) | Want::Data(_) => ui::notify(message),
-            Want::Breakpoints(path) if success => env.marks.verify(&path, &body),
+            Want::Breakpoints(path) if success => env.marks.verify(live.id, &path, &body),
             Want::Threads if success => {
                 live.threads = body["threads"].as_array().into_iter().flatten().map(|t| (t["id"].as_i64().unwrap_or(0), t["name"].as_str().unwrap_or_default().to_owned())).collect();
                 if live.state == State::Stopped && live.thread.is_none() && let Some(&(thread, _)) = live.threads.first() {
@@ -1345,7 +1520,7 @@ impl Debug {
                     live.stack(thread);
                 }
             }
-            Want::Stack if success => {
+            Want::Stack(start) if success => {
                 let frame = |f: &Value| Frame {
                     id: f["id"].as_i64().unwrap_or(0),
                     name: f["name"].as_str().unwrap_or_default().to_owned(),
@@ -1354,8 +1529,12 @@ impl Debug {
                     column: f["column"].as_u64().unwrap_or(0) as usize,
                     ip: f["instructionPointerReference"].as_str().map(str::to_owned),
                 };
-                live.frames = body["stackFrames"].as_array().into_iter().flatten().map(frame).collect();
-                if live.state == State::Stopped {
+                let found: Vec<Frame> = body["stackFrames"].as_array().into_iter().flatten().map(frame).collect();
+                let count = found.len();
+                live.frames.truncate(start);
+                live.frames.extend(found);
+                live.more_frames = count > 0 && body["totalFrames"].as_u64().map_or(count == LEVELS, |total| live.frames.len() < total as usize);
+                if live.state == State::Stopped && start == 0 {
                     self.focus = index;
                     let index = live.frames.iter().position(|f| f.path.as_deref().is_some_and(Path::is_file)).unwrap_or(0);
                     live.select(index, &self.watches, env.marks, env.cmds);
@@ -1369,8 +1548,14 @@ impl Debug {
                     self.expanded.extend(live.scopes.iter().find(|s| !s.expensive).map(|s| format!("/{}", s.name)));
                 }
             }
-            Want::Variables(reference) => {
-                live.children.insert(reference, if success { vars(&body, "variables") } else { vec![] });
+            Want::Variables(reference, start) => {
+                let list = live.children.entry(reference).or_default();
+                list.truncate(start);
+                match success {
+                    true => list.extend(vars(&body, "variables")),
+                    false if start > 0 => env.bottom.console.tagged(&tag, "stderr", &format!("variables: {message}\n")),
+                    false => {}
+                }
                 if index == self.focus && live.scopes.iter().any(|s| !s.expensive && s.reference == reference) {
                     live.refresh_inline(env.marks);
                 }
@@ -1380,7 +1565,7 @@ impl Debug {
             }
             Want::Repl => match success {
                 true => {
-                    live.epoch += 1;
+                    live.values_changed(&self.watches);
                     env.bottom.console.tagged(&tag, "repl", &format!("{}\n", body["result"].as_str().unwrap_or_default()));
                 }
                 false => env.bottom.console.tagged(&tag, "stderr", &format!("{message}\n")),
@@ -1395,17 +1580,16 @@ impl Debug {
                 if let Some(var) = live.children.get_mut(&reference).into_iter().flatten().find(|v| v.name == name) {
                     var.value = body["value"].as_str().unwrap_or_default().to_owned();
                 }
-                live.epoch += 1;
                 if index == self.focus {
                     live.refresh_inline(env.marks);
                 }
-                live.watch_all(&self.watches);
+                live.values_changed(&self.watches);
             }
             Want::SetVariable(..) => ui::notify(format!("The value could not be set: {message}")),
             Want::RunTo(thread, index) => {
                 let Some((path, _)) = &live.temporary else { return };
                 if success {
-                    env.marks.verify(path, &body);
+                    env.marks.verify(live.id, path, &body);
                 }
                 if success && body["breakpoints"][index]["verified"] == true && live.stopping == 0 {
                     live.ask("continue", json!({"threadId": thread}), Want::Run);
@@ -1425,18 +1609,23 @@ impl Debug {
             Want::Goto | Want::GotoTargets(_) if !success => ui::notify(format!("Jump to Cursor failed: {message}")),
             Want::Goto | Want::Run if success => live.running((index == self.focus).then_some(env.marks)),
             Want::Disconnect => self.end(index, env),
+            Want::Restart if !success && live.stopping > 0 => {}
             Want::Restart if !success => {
                 live.restart = true;
                 self.stop(index, env);
             }
-            Want::Restart => live.running((index == self.focus).then_some(env.marks)),
+            Want::Restart => {
+                live.exited = false;
+                live.running((index == self.focus).then_some(env.marks));
+            }
             Want::Run => {
                 live.clear_temporary(env.marks);
                 env.bottom.console.tagged(&tag, "stderr", &format!("{message}\n"));
             }
+            Want::Stack(_) => env.bottom.console.tagged(&tag, "stderr", &format!("stackTrace: {message}\n")),
             Want::Plain(command) if !success => env.bottom.console.tagged(&tag, "stderr", &format!("{command}: {message}\n")),
-            Want::Disassemble(ip) => self.views.disassembled(live, &ip, success, &message, &body, env.marks),
-            Want::ReadMemory(reference) => self.views.memory_read(&reference, success, &message, &body),
+            Want::Disassemble(ip) if index == self.focus => self.views.disassembled(live, &ip, success, &message, &body, env.marks),
+            Want::ReadMemory(reference) => self.views.memory_read(live.id, &reference, success, &message, &body),
             Want::MemoryAt(expression) => self.views.memory_found(live, &expression, success, &message, &body),
             Want::Array(view, ticket, ask) => self.views.replies.push(array::Reply { view, ticket, ask, result: if success { Ok(body) } else { Err(message) } }),
             _ => {}
@@ -1461,7 +1650,10 @@ impl Debug {
                 }
             }
             "continued" => live.running((index == self.focus).then_some(env.marks)),
-            "exited" => env.bottom.console.tagged(&tag, "console", &format!("Process exited with code {}.\n", body["exitCode"])),
+            "exited" => {
+                live.exited = true;
+                env.bottom.console.tagged(&tag, "console", &format!("Process exited with code {}.\n", body["exitCode"]));
+            }
             "terminated" => self.end(index, env),
             "output" if body["category"] != "telemetry" => {
                 let category = body["category"].as_str().unwrap_or("console");
@@ -1469,7 +1661,7 @@ impl Debug {
             }
             "breakpoint" => {
                 if !live.update_breakpoint(&body["breakpoint"]) {
-                    env.marks.update(&body["breakpoint"]);
+                    env.marks.update(live.id, &body["breakpoint"]);
                 }
             }
             "thread" => live.ask("threads", json!({}), Want::Threads),

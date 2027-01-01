@@ -89,6 +89,10 @@ fn resolve(path: &Path, root: Option<&Path>, rel: &str) -> PathBuf {
     }
 }
 
+fn foreign(target: &Path, path: &Path) -> bool {
+    crate::wsl::network(target) && target.components().next() != path.components().next()
+}
+
 fn attrs<'a>(html: &'a str, names: &[&str]) -> Vec<(usize, &'a str)> {
     let mut out = vec![];
     for name in names {
@@ -143,11 +147,15 @@ pub(super) fn items(text: &str, path: &Path, root: Option<&Path>, target: &Targe
         Target::Anchor(file) if file.is_empty() => headings(text),
         Target::Anchor(file) => {
             let target = resolve(path, root, file);
-            let read = is_markdown(&target).then(|| std::fs::read_to_string(&target).ok()).flatten();
+            let read = (is_markdown(&target) && !foreign(&target, path)).then(|| std::fs::read_to_string(&target).ok()).flatten();
             read.map(|text| headings(&text)).unwrap_or_default()
         }
         Target::Path(dir) => {
-            let Ok(entries) = std::fs::read_dir(resolve(path, root, dir)) else { return vec![] };
+            let dir = resolve(path, root, dir);
+            if foreign(&dir, path) {
+                return vec![];
+            }
+            let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
             return entries
                 .flatten()
                 .take(5000)
@@ -185,6 +193,9 @@ fn problem(dest: &str, path: &Path, root: Option<&Path>, own: &[String], cache: 
         own
     } else {
         let mut target = resolve(path, root, file);
+        if foreign(&target, path) {
+            return None;
+        }
         if !target.exists() && target.extension().is_none() && target.with_extension("md").exists() {
             target.set_extension("md");
         }
@@ -311,6 +322,21 @@ mod tests {
     fn at(text: &str) -> Option<(usize, Target)> {
         let caret = text.find('|').unwrap();
         context(&text.replace('|', ""), caret)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn links_to_another_computer_are_never_looked_up() {
+        let dir = folder("network");
+        let path = dir.join("docs/readme.md");
+        let text = "![a](%5C%5Chalo-no-such-host%5Cshare%5Ca.png)\n\n<img src=\"\\\\halo-no-such-host\\share\\b.png\">\n\n[c](/%5C%5Chalo-no-such-host%5Cshare%5Cc)\n\n![d](gone.png)\n";
+        let found = validate(text, &path, Some(&dir));
+        assert_eq!(found.iter().map(|d| d.start.0).collect::<Vec<_>>(), [6], "{found:?}");
+        assert!(foreign(Path::new(r"\\host\share\x.md"), &path) && foreign(Path::new("//host/share/x.md"), &path));
+        assert!(foreign(Path::new(r"\\other\share\x.md"), Path::new(r"\\host\share\a.md")));
+        assert!(!foreign(&resolve(Path::new(r"\\host\share\docs\a.md"), None, "b.md"), Path::new(r"\\host\share\docs\a.md")));
+        assert!(!foreign(&dir.join("x.md"), &path));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn folder(name: &str) -> PathBuf {

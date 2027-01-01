@@ -126,7 +126,7 @@ impl Halo {
         }
         let session = Session::load();
         if server.is_some() {
-            crate::remote::clear_cache();
+            crate::remote::clear_cache(&session.remote_files);
         }
         std::thread::spawn(crate::crash::report);
         crate::login_path::start(ctx);
@@ -178,6 +178,9 @@ impl Halo {
     fn finish_startup(&mut self, startup: Startup, ctx: &egui::Context) {
         let Startup { arg, restore, args, cmds, .. } = startup;
         let state = self.startup_state(arg.as_deref(), restore);
+        if self.inbox.is_some() {
+            self.remote_restore();
+        }
         let saved = self.session.workspace.clone();
         let last = match &saved.file {
             _ if !restore => Workspace::default(),
@@ -194,7 +197,8 @@ impl Halo {
             self.restore_folder_state(&state);
         }
         self.editors.restore(&self.session.backups);
-        crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
+        self.remote_reopen();
+        self.restore_terminals(ctx);
         self.open_args(args, None, ctx);
         self.cmds.extend(cmds);
         crate::windows::rest(true);
@@ -228,13 +232,17 @@ impl Halo {
         crate::icon_theme::select(&settings.icon_theme, &crate::settings::dir());
 
         let font = format!("{}\n{}", settings.font_family, settings.terminal_font_family);
+        let mut scm = Scm::new();
+        if !crate::windows::secondary() {
+            scm.message.clone_from(&session.commit_message);
+        }
         let mut app = Self {
             theme,
             settings,
             session,
             git: Git::new(),
             explorer: Explorer::new(),
-            scm: Scm::new(),
+            scm,
             timeline: Timeline::default(),
             compare: Default::default(),
             github: Default::default(),
@@ -352,17 +360,25 @@ impl Halo {
         self.session.grid = Some(self.editors.grid_state());
         self.session.save();
         if moved {
-            crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
+            self.restore_terminals(ctx);
         }
+    }
+
+    pub(crate) fn restore_terminals(&mut self, ctx: &egui::Context) {
+        self.python_frame(ctx);
+        crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
     }
 
     fn set_workspace(&mut self, workspace: Workspace, ctx: &egui::Context) {
         let moved = self.session.folder != workspace.first();
         self.store_folder_state();
+        if let Some(folder) = workspace.first().filter(|_| moved) {
+            crate::debug::carry(&mut self.session, &mut self.editors.marks, &mut self.debug.watches, folder);
+        }
         self.configure_workspace(workspace, ctx);
         self.session.save();
         if moved {
-            crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
+            self.restore_terminals(ctx);
         }
     }
 
@@ -374,7 +390,7 @@ impl Halo {
             crate::terminal_restore::save(&self.bottom, &self.editors, &self.settings, self.session.folder.as_deref());
             self.bottom.leave_folder();
         }
-        crate::debug::store(&mut self.session, &self.editors.marks);
+        crate::debug::store(&mut self.session, &self.editors.marks, &self.debug.watches);
         self.session.style_marks.clone_from(&self.editors.style_marks);
         self.editors.bookmarks.store(&mut self.session.bookmarks);
         self.editors.hotkey_files.store(&mut self.session.hotkey_files);
@@ -396,7 +412,7 @@ impl Halo {
         self.git.set_roots(workspace.roots(), ctx);
         self.session.folder = folder;
         self.session.workspace = workspace;
-        crate::debug::restore(&self.session, &mut self.editors.marks);
+        crate::debug::restore(&self.session, &mut self.editors.marks, &mut self.debug.watches);
         self.editors.bookmarks.restore(&self.session.bookmarks, self.session.folder.clone());
         self.editors.hotkey_files.restore(&self.session.hotkey_files, self.session.folder.clone());
         self.editors.layouts.restore(&self.session.layouts, self.session.folder.clone());
@@ -439,8 +455,14 @@ impl Halo {
                 };
                 if let Some(file) = dialog.save_file() {
                     let mut workspace = self.session.workspace.clone();
-                    match workspace.save_as(&strip_unc(file)) {
-                        Ok(()) => self.set_workspace(workspace, ctx),
+                    let file = strip_unc(file);
+                    match workspace.save_as(&file) {
+                        Ok(()) => {
+                            if self.untrusted().is_none() {
+                                crate::trust::set(&file, true);
+                            }
+                            self.set_workspace(workspace, ctx)
+                        }
                         Err(error) => ui::notify(error),
                     }
                 }
@@ -456,6 +478,13 @@ impl Halo {
             },
             _ => self.set_folder(None, ctx),
         }
+    }
+
+    pub(crate) fn asks_trust(&mut self, folder: Option<PathBuf>) -> bool {
+        let folder = folder.filter(|f| !crate::trust::trusted(f));
+        let asks = folder.is_some();
+        self.trust.folder = folder.or(self.trust.folder.take());
+        asks
     }
 
     pub fn active_root(&self) -> Option<PathBuf> {
@@ -500,14 +529,16 @@ impl Halo {
             return self.session.save();
         }
         let backups = crate::settings::dir().join("backups");
+        self.session.commit_message.clone_from(&self.scm.message);
         self.session.files = self.editors.open_paths();
         self.session.pinned = self.editors.pinned_paths();
         self.session.grid = Some(self.editors.grid_state());
+        self.session.remote_files = self.remote.kept(&self.editors);
         self.session.backups = if self.settings.hot_exit { self.editors.backup(&backups) } else { vec![] };
         if !self.settings.hot_exit {
             let _ = std::fs::remove_dir_all(backups);
         }
-        crate::debug::store(&mut self.session, &self.editors.marks);
+        crate::debug::store(&mut self.session, &self.editors.marks, &self.debug.watches);
         self.session.style_marks.clone_from(&self.editors.style_marks);
         self.editors.layouts.store(&mut self.session.layouts);
         self.session.save();
@@ -545,11 +576,13 @@ impl Halo {
         }
     }
 
-    fn saved_files(&mut self, ctx: &egui::Context) {
-        let saved = self.editors.take_saved_files();
+    pub(crate) fn saved_files(&mut self, ctx: &egui::Context) {
+        let files = self.editors.take_saved_files();
+        let own: Vec<_> = files.iter().filter(|f| f.1).map(|f| f.0.clone()).collect();
+        let saved: Vec<_> = files.into_iter().map(|f| f.0).collect();
         self.ai.saved(&saved, ctx);
         self.remote_saved(&saved, ctx);
-        self.watchers.update(&saved, &self.settings, &self.session.workspace, &mut self.tasks, &mut self.bottom, ctx);
+        self.watchers.update(&own, &self.settings, &self.session.workspace, &mut self.tasks, &mut self.bottom, ctx);
     }
 
     fn handle_window_events(&mut self, ctx: &egui::Context) {
@@ -557,6 +590,17 @@ impl Halo {
             let v = i.viewport();
             (v.close_requested(), v.focused.unwrap_or(true))
         });
+        let uploading = close_requested && !self.exiting && self.remote.pending();
+        if uploading {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.confirm_exit = std::mem::replace(&mut self.remote.leaving, true);
+            if self.confirm_exit {
+                self.remote.leaving = false;
+            } else {
+                ui::notify_info("Halo closes when your files have been uploaded to the remote host.");
+            }
+        }
+        let close_requested = close_requested && !uploading;
         let kept = close_requested && self.settings.hot_exit && !crate::windows::secondary() && !self.editors.hex_dirty() && {
             self.save_session();
             !self.editors.unbacked
@@ -587,7 +631,8 @@ impl Halo {
         if let Some((paths, _)) = self.explorer.take_drop().filter(|(_, pos)| area.contains(*pos)) {
             files.extend(paths);
         }
-        if pointer.is_none_or(|p| area.contains(p)) {
+        let at = ctx.input(|i| !i.raw.dropped_files.is_empty()).then(|| crate::windows::cursor_pos(&ctx)).flatten().or(pointer);
+        if !at.is_some_and(|p| self.explorer.takes_drop(&ctx, p)) {
             let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
             let dropped: Vec<PathBuf> = dropped.into_iter().map(|f| f.path().to_path_buf()).collect();
             files.extend(dropped.iter().cloned());
@@ -657,7 +702,7 @@ impl Halo {
             self.profile_changed(ctx);
             self.editors.open_markdown_text("VS Code Import", &report);
         }
-        self.session.workspace.roots().iter().for_each(|root| self.trust.check(Some(root)));
+        self.session.workspace.sources().iter().for_each(|path| self.trust.check(Some(path)));
         if let Some(cmd) = self.trust.ui(ctx, &self.theme) {
             self.cmds.push(cmd);
         }
@@ -720,7 +765,9 @@ impl Halo {
                 if !save {
                     self.editors.discard_all();
                 }
-                if !self.editors.any_dirty() {
+                if save && self.remote.pending() {
+                    self.remote.leaving = self.editors.only_held();
+                } else if !self.editors.any_dirty() {
                     self.exiting = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
@@ -830,6 +877,7 @@ impl Halo {
         self.git.watch((!minimized).then_some(std::time::Duration::from_secs(if self.focused { 1 } else { 3 })), &ctx);
         if self.git.take_outside() {
             self.explorer.rescan(&ctx);
+            self.editors.refresh_blame();
         }
         if self.editors.watch_disk(&ctx) {
             self.git.refresh(&ctx);
@@ -838,7 +886,11 @@ impl Halo {
             let active = self.editors.active_path();
             self.git.follow(active.as_deref(), &ctx);
         }
+        self.explorer.poll(&mut self.cmds);
         self.tasks.poll(&mut self.bottom, &ctx);
+        if std::mem::take(&mut self.tasks.ended) {
+            self.explorer.rescan(&ctx);
+        }
         self.saved_files(&ctx);
         self.ai.watch(&self.settings, self.session.folder.as_deref(), &ctx, &mut self.cmds);
         if self.editors.history.changed() {

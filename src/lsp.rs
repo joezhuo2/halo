@@ -660,9 +660,12 @@ pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     if direct.components().count() > 1 {
         return direct.is_file().then(|| direct.to_path_buf());
     }
-    let extensions: &[&str] = if cfg!(windows) && direct.extension().is_none() { &[".exe", ".cmd", ".bat"] } else { &[""] };
-    let paths = crate::login_path::get()?;
-    std::env::split_paths(&paths).find_map(|dir| extensions.iter().map(|e| dir.join(format!("{name}{e}"))).find(|p| p.is_file()))
+    find_in(&crate::login_path::get()?, name)
+}
+
+pub(crate) fn find_in(paths: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+    let extensions: &[&str] = if cfg!(windows) && Path::new(name).extension().is_none() { &[".exe", ".cmd", ".bat"] } else { &[""] };
+    std::env::split_paths(paths).filter(|dir| dir.is_absolute()).find_map(|dir| extensions.iter().map(|e| dir.join(format!("{name}{e}"))).find(|p| p.is_file()))
 }
 
 fn python_section(section: &str, python: Option<&str>) -> Value {
@@ -908,7 +911,7 @@ fn lacks_component(line: &str) -> bool {
     line.contains("'rust-analyzer") && (line.contains("Unknown binary") || line.contains("is not installed for the"))
 }
 
-fn split_command(command: &str) -> Vec<String> {
+pub(crate) fn split_command(command: &str) -> Vec<String> {
     let command = command.trim();
     let ends = command.match_indices(char::is_whitespace).map(|(i, _)| i).chain([command.len()]);
     let program = ends.map(|i| &command[..i]).find(|p| Path::new(p).is_absolute() && Path::new(p).is_file());
@@ -998,6 +1001,7 @@ pub struct Lsp {
     login_path: bool,
     servers: Vec<Server>,
     failed: HashSet<String>,
+    loose: HashMap<PathBuf, bool>,
     next_id: u64,
     replies: HashMap<u64, Option<Value>>,
     pulls: HashMap<u64, PathBuf>,
@@ -1073,6 +1077,7 @@ impl Lsp {
             crate::output::log("Language Servers", format!("[{}] stopped", server.name));
         }
         self.servers.clear();
+        self.loose.clear();
         self.failed.clear();
         self.problems.clear();
         self.replies.clear();
@@ -1099,8 +1104,14 @@ impl Lsp {
         owner.cloned().or_else(|| self.root.clone().filter(|root| side(root) == side(path)))
     }
 
-    fn allowed(&self, path: &Path, trusted: impl Fn(&Path) -> bool) -> bool {
-        self.owner(path).is_none_or(|folder| trusted(&folder))
+    fn allowed(&mut self, path: &Path, trusted: impl Fn(&Path) -> bool) -> bool {
+        match self.owner(path).filter(|_| !path.starts_with(crate::remote::cache_dir())) {
+            Some(folder) => trusted(&folder),
+            None => {
+                let Some(dir) = path.parent() else { return true };
+                *self.loose.entry(dir.to_path_buf()).or_insert_with(|| crate::trust::project(dir).is_none_or(|project| trusted(&project)))
+            }
+        }
     }
 
     pub fn open(&mut self, path: &Path, text: impl FnOnce() -> String, ctx: &egui::Context) -> bool {
@@ -1111,7 +1122,7 @@ impl Lsp {
             return false;
         }
         if !self.allowed(path, crate::trust::trusted) {
-            self.note(format!("{program} was not started for {}: its folder is not trusted", path.display()));
+            self.note(format!("{program} was not started for {}: its folder is not trusted. Open the folder and trust it to use a language server", path.display()));
             return false;
         }
         if self.index_of(path).is_some() {

@@ -940,6 +940,7 @@ impl Testing {
         ScrollArea::vertical().id_salt("testing").auto_shrink(false).show(ui, |ui| {
             if self.tests.is_empty() {
                 match (self.listing(), self.kinds.is_empty()) {
+                    _ if self.root.is_none() => note(ui, theme, "Open a folder you trust to see its tests."),
                     (true, _) => ui::skeleton(ui, theme, 5),
                     (false, true) => note(ui, theme, "No test framework found (Cargo.toml, pytest, go.mod, or jest/vitest in package.json)."),
                     (false, false) => note(ui, theme, "No tests were found."),
@@ -955,6 +956,9 @@ impl Testing {
 
 impl Halo {
     fn testing_act(&mut self, action: Action, ctx: &egui::Context) {
+        if self.asks_trust(self.active_root()) {
+            return;
+        }
         self.editors.exec(&Command::SaveAll, &self.settings, ctx);
         match action {
             Action::Run(jobs) => self.testing.start(jobs, ctx),
@@ -963,7 +967,7 @@ impl Halo {
     }
 
     pub(crate) fn testing_frame(&mut self, ctx: &egui::Context) {
-        let folder = self.active_root();
+        let folder = self.active_root().filter(|f| crate::trust::trusted(f));
         self.testing.set_root(folder.as_deref(), self.session.workspace.is_multi());
         self.testing.set_python(self.editors.python.as_deref());
         self.testing.poll(ctx);
@@ -976,7 +980,9 @@ impl Halo {
         for action in std::mem::take(&mut self.testing.actions) {
             self.testing_act(action, ctx);
         }
-        if let Some((line, cwd)) = self.editors.tests.run.take() {
+        if let Some((line, cwd)) = self.editors.tests.run.take()
+            && !self.asks_trust(self.active_root())
+        {
             self.editors.exec(&Command::SaveAll, &self.settings, ctx);
             self.session.panel = true;
             self.bottom.run(&line, &self.settings, cwd.as_deref(), ctx);
@@ -1005,6 +1011,9 @@ impl Halo {
 
     pub(crate) fn testing_exec(&mut self, cmd: &Command, ctx: &egui::Context) {
         use Command::*;
+        if *cmd != CancelTestRun && *cmd != ShowTestOutput && self.asks_trust(self.active_root()) {
+            return;
+        }
         self.testing.ensure(ctx);
         let cursor = || Some((self.editors.active_path()?, self.editors.status()?.line.saturating_sub(1)));
         let at_cursor = cursor().and_then(|(path, line)| self.testing.at(&path, line).map(|t| (t.kind, t.id.clone())));

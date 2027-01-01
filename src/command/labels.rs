@@ -112,7 +112,7 @@ impl Command {
             | ActivityBarSide | ActivityBarTop | ActivityBarHidden | MoveView | MoveViewTo(_) | MoveViewPlace(..) | MoveViewToNewWindow | MoveViewBackToMain | DetachView(_) | AttachView(_) | ResetViewLocations
             | SetWindowColor | SetWindowColorTo(_) | ZoomInEditor | ZoomOutEditor | ZoomResetEditor | SaveLayout | SwitchLayout | DeleteLayout
             | OpenLayout(_) | RemoveLayout(_) | ToggleOpenEditorsTree | CloseEditorsToTheRight | CloseSavedEditors | QuickOpenView | ShowView(_) => "View",
-            GoToFile | ShowCommands | FindInFiles | GoToSymbol | GoToLine | CursorWordPartLeft | CursorWordPartRight | GoToBracket | GoTo(..) | NextEditor | PrevEditor | GoBack
+            GoToFile | ShowCommands | FindInFiles | GoToSymbol | GoToLine | CursorWordPartLeft | CursorWordPartRight | GoToBracket | GoTo(..) | GoToUtf16(..) | NextEditor | PrevEditor | GoBack
             | GoForward | GoToLastEditLocation | ToggleBookmark | LabelBookmark | NextBookmark | PrevBookmark | ListBookmarks | ClearBookmarks
             | GoToBookmark(..) | PinFileToHotkey | EditHotkeyFiles | OpenHotkeyFile(_) | JumpToVisible | ShowTodos | ReopenClosed | KeepEditor | NextChange | PrevChange | ShowNextChange | ShowPrevChange | AccessibleDiffViewerNext | AccessibleDiffViewerPrev | GoToDefinition | PeekDefinition | GoToDeclaration | GoToTypeDefinition
             | GoToImplementation | FindReferences | GoToWorkspaceSymbol | ShowCallHierarchy | ShowTypeHierarchy | FindInFolder(_) | CountLines(_) | ShowAllEditors
@@ -455,7 +455,7 @@ impl Command {
             GoToSymbol => "Go to Symbol in Editor...",
             GoToLine => "Go to Line...",
             GoToBracket => "Go to Bracket",
-            GoTo(..) => "Go to Position",
+            GoTo(..) | GoToUtf16(..) => "Go to Position",
             NextEditor => "Next Editor",
             PrevEditor => "Previous Editor",
             GoBack => "Go Back",

@@ -6,12 +6,14 @@ fn confirm(ctx: &egui::Context, id: &str, title: &str, text: &str, ok: RichText)
     })
 }
 
+pub(super) fn open_dir(root: &Path, tab: &OpenTab) -> String {
+    let dir = tab.path.as_deref().and_then(Path::parent).map(|p| p.strip_prefix(root).unwrap_or(p));
+    dir.map(|d| d.to_string_lossy().replace('\\', "/")).unwrap_or_default()
+}
+
 impl Explorer {
     pub(super) fn open_editors(&mut self, ui: &mut Ui, theme: &Theme, root: &Path, tabs: &[Vec<OpenTab>], tree: bool, cmds: &mut Vec<Command>) {
-        let dir_of = |tab: &OpenTab| {
-            let dir = tab.path.as_deref().and_then(Path::parent).map(|p| p.strip_prefix(root).unwrap_or(p));
-            dir.map(|d| d.to_string_lossy().replace('\\', "/")).unwrap_or_default()
-        };
+        let dir_of = |tab: &OpenTab| open_dir(root, tab);
         let tabs: Vec<Vec<&OpenTab>> = tabs.iter().map(|group| {
             let mut sorted: Vec<&OpenTab> = group.iter().collect();
             if tree {
@@ -128,10 +130,8 @@ impl Explorer {
     }
 
     pub(super) fn filter_box(&mut self, ui: &mut Ui, theme: &Theme, area: Rect, action: &mut Option<Action>) {
-        let rect = Rect::from_min_size(pos2(area.right() - 248.0, area.top() + 4.0), vec2(240.0, 26.0));
-        if rect.left() < area.left() {
-            return;
-        }
+        let width = (area.width() - 16.0).clamp(0.0, 240.0);
+        let rect = Rect::from_min_size(pos2(area.right() - 8.0 - width, area.top() + 4.0), vec2(width, 26.0));
         ui.painter().rect_filled(rect, 4, theme.raised);
         ui.painter().rect_stroke(rect, 4, Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
@@ -199,7 +199,10 @@ impl Explorer {
         let now = ui.input(|i| i.time);
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         ctx.request_repaint();
-        let root_target = pointer.is_some() && !over_row;
+        let above = Rect::from_min_max(pos2(area.left(), area.top() - 24.0), area.right_top());
+        let on_header = self.root.is_some() && ctx.pointer_latest_pos().is_some_and(|p| above.contains(p));
+        let root_target = pointer.is_some() && !over_row || on_header;
+        let root = if paths.iter().any(|p| self.is_root(p)) { self.roots.last() } else { self.roots.first() };
         if root_target {
             ui.painter().rect_stroke(area, 0, Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
         }
@@ -228,7 +231,7 @@ impl Explorer {
             self.hover_dir = None;
             match (over_dir, root_target, ctx.pointer_latest_pos()) {
                 (Some(dir), _, _) => *action = Some(Action::Drop(paths, dir)),
-                (None, true, _) => *action = self.root.clone().or_else(|| self.roots.first().map(|(r, _)| r.clone())).map(|root| Action::Drop(paths, root)),
+                (None, true, _) => *action = root.map(|(root, _)| Action::Drop(paths, root.clone())),
                 (None, false, Some(pos)) => self.dropped = Some((paths, pos)),
                 _ => {}
             }
@@ -284,6 +287,8 @@ impl Explorer {
         if let Some(jobs) = self.clash.clone() {
             let names: Vec<PathBuf> = jobs.iter().filter(|j| j.replace).map(|j| j.to.clone()).collect();
             let text = format!("{} already exist{} in the destination. Replace {}?", count_text(&names), if names.len() == 1 { "s" } else { "" }, if names.len() == 1 { "it" } else { "them" });
+            let forever = if names.iter().all(|path| ops::recyclable(path)) { "" } else { " What is replaced cannot go to the recycle bin, so this cannot be undone." };
+            let text = text + forever;
             match confirm(&ctx, "explorer_replace", "Replace", &text, RichText::new("Replace").color(theme.deleted)) {
                 Some(true) => {
                     self.clash = None;

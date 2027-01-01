@@ -12,6 +12,7 @@ pub struct Repo {
     pub owner: String,
     pub name: String,
     pub reference: Option<String>,
+    pub page: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -21,8 +22,8 @@ pub struct Entry {
 }
 
 enum Msg {
-    Tree(String, Vec<Entry>, bool),
-    File(String, Result<String, String>),
+    Tree(String, String, Vec<Entry>, bool),
+    File(u64, String, Result<String, String>),
     Failed(String),
 }
 
@@ -34,12 +35,12 @@ pub fn parse_repo(input: &str) -> Option<Repo> {
     let mut parts = text.splitn(4, '/');
     let owner = parts.next().filter(|s| !s.is_empty())?.to_owned();
     let name = parts.next().filter(|s| !s.is_empty())?.trim_end_matches(".git").to_owned();
-    let reference = match (parts.next(), parts.next()) {
-        (Some("tree" | "blob"), Some(rest)) => Some(rest.to_owned()),
-        _ => at,
+    let (reference, page) = match (parts.next(), parts.next()) {
+        (Some("tree" | "blob"), Some(rest)) => (Some(crate::util::percent_decode(rest.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/'))), true),
+        _ => (at, false),
     };
     let valid = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    (valid(&owner) && valid(&name)).then_some(Repo { owner, name, reference: reference.filter(|r| !r.is_empty()) })
+    (valid(&owner) && valid(&name)).then_some(Repo { owner, name, reference: reference.filter(|r| !r.is_empty()), page })
 }
 
 pub fn encode(text: &str) -> String {
@@ -72,16 +73,29 @@ fn gh(args: &[&str]) -> Result<String, String> {
     })
 }
 
-fn load_tree(repo: &Repo) -> Result<(String, Vec<Entry>, bool), String> {
+fn resolve(given: &str, page: bool, mut ask: impl FnMut(&str) -> Result<String, String>) -> Result<(String, String, String), String> {
+    let cuts = given.match_indices('/').map(|(at, _)| at).filter(|_| page).chain([given.len()]);
+    let mut missing = String::new();
+    for at in cuts {
+        match ask(&given[..at]) {
+            Ok(text) => return Ok((given[..at].to_owned(), given[at..].trim_start_matches('/').to_owned(), text)),
+            Err(error) if error.contains("404") || error.contains("Not Found") => missing = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(missing)
+}
+
+fn load_tree(repo: &Repo) -> Result<(String, String, Vec<Entry>, bool), String> {
     let base = format!("repos/{}/{}", repo.owner, repo.name);
-    let reference = match &repo.reference {
+    let given = match &repo.reference {
         Some(r) => r.clone(),
         None => gh(&["api", &base, "--jq", ".default_branch"])?.trim().to_owned(),
     };
-    let text = gh(&["api", &format!("{base}/git/trees/{}?recursive=1", encode(&reference))])?;
+    let (reference, inside, text) = resolve(&given, repo.page, |r| gh(&["api", &format!("{base}/git/trees/{}?recursive=1", encode(r))]))?;
     let tree: Value = serde_json::from_str(&text).map_err(|e| format!("GitHub sent an unexpected reply: {e}"))?;
     let (list, truncated) = entries(&tree);
-    Ok((reference, list, truncated))
+    Ok((reference, inside, list, truncated))
 }
 
 pub struct RemoteView {
@@ -93,6 +107,7 @@ pub struct RemoteView {
     open: HashSet<String>,
     filter: String,
     fetching: HashSet<String>,
+    round: u64,
     loading: bool,
     error: Option<String>,
     tx: Sender<Msg>,
@@ -104,7 +119,7 @@ impl RemoteView {
     pub fn new() -> Self {
         let (tx, rx) = channel();
         let empty = HashSet::new();
-        Self { input: String::new(), repo: None, reference: String::new(), entries: vec![], truncated: false, open: empty.clone(), filter: String::new(), fetching: empty, loading: false, error: None, tx, rx, focus: true }
+        Self { input: String::new(), repo: None, reference: String::new(), entries: vec![], truncated: false, open: empty.clone(), filter: String::new(), fetching: empty, round: 0, loading: false, error: None, tx, rx, focus: true }
     }
 
     fn submit(&mut self, ctx: &egui::Context) {
@@ -113,10 +128,12 @@ impl RemoteView {
             return;
         };
         (self.repo, self.loading, self.error, self.entries, self.open) = (Some(repo.clone()), true, None, vec![], HashSet::new());
+        self.round += 1;
+        self.fetching.clear();
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let _ = tx.send(match load_tree(&repo) {
-                Ok((reference, list, truncated)) => Msg::Tree(reference, list, truncated),
+                Ok((reference, inside, list, truncated)) => Msg::Tree(reference, inside, list, truncated),
                 Err(e) => Msg::Failed(e),
             });
             ctx.request_repaint();
@@ -128,12 +145,12 @@ impl RemoteView {
         if !self.fetching.insert(path.to_owned()) {
             return;
         }
-        let (tx, ctx, path, reference) = (self.tx.clone(), ctx.clone(), path.to_owned(), self.reference.clone());
+        let (tx, ctx, path, reference, round) = (self.tx.clone(), ctx.clone(), path.to_owned(), self.reference.clone(), self.round);
         std::thread::spawn(move || {
             let url = format!("repos/{}/{}/contents/{}?ref={}", repo.owner, repo.name, encode(&path), encode(&reference));
             let text = gh(&["api", "-H", "Accept: application/vnd.github.raw", &url]);
             let text = text.and_then(|t| if t.contains('\0') || t.contains('\u{FFFD}') { Err("This is a binary file.".to_owned()) } else { Ok(t) });
-            let _ = tx.send(Msg::File(path, text));
+            let _ = tx.send(Msg::File(round, path, text));
             ctx.request_repaint();
         });
     }
@@ -143,15 +160,19 @@ impl RemoteView {
         let ctx = ui.ctx().clone();
         for msg in self.rx.try_iter().collect::<Vec<_>>() {
             match msg {
-                Msg::Tree(reference, list, truncated) => (self.reference, self.entries, self.truncated, self.loading) = (reference, list, truncated, false),
+                Msg::Tree(reference, inside, list, truncated) => {
+                    self.open.extend(ancestors(&format!("{inside}/")).map(str::to_owned));
+                    (self.reference, self.entries, self.truncated, self.loading) = (reference, list, truncated, false);
+                }
                 Msg::Failed(e) => (self.error, self.loading) = (Some(e), false),
-                Msg::File(path, Ok(text)) => {
+                Msg::File(round, ..) if round != self.round => {}
+                Msg::File(_, path, Ok(text)) => {
                     self.fetching.remove(&path);
                     let name = path.rsplit('/').next().unwrap_or(&path);
                     let repo = self.repo.as_ref().map_or(String::new(), |r| format!("{}/{}@{}", r.owner, r.name, self.reference));
                     cmds.push(Command::OpenText(format!("{name} ({repo})"), text, PathBuf::from(&path)));
                 }
-                Msg::File(path, Err(e)) => {
+                Msg::File(_, path, Err(e)) => {
                     self.fetching.remove(&path);
                     ui::notify_error(format!("Could not open {path}: {e}"));
                 }
@@ -239,15 +260,47 @@ mod tests {
 
     #[test]
     fn reads_repositories_from_names_and_urls() {
-        let repo = |owner: &str, name: &str, reference: Option<&str>| Some(Repo { owner: owner.into(), name: name.into(), reference: reference.map(Into::into) });
+        let repo = |owner: &str, name: &str, reference: Option<&str>| Some(Repo { owner: owner.into(), name: name.into(), reference: reference.map(Into::into), page: false });
+        let page = |reference: &str| repo("a", "b", Some(reference)).map(|r| Repo { page: true, ..r });
         assert_eq!(parse_repo("rust-lang/rust"), repo("rust-lang", "rust", None));
         assert_eq!(parse_repo("rust-lang/rust@beta"), repo("rust-lang", "rust", Some("beta")));
         assert_eq!(parse_repo("https://github.com/a/b.git"), repo("a", "b", None));
-        assert_eq!(parse_repo("github.com/a/b/tree/feature/x"), repo("a", "b", Some("feature/x")));
+        assert_eq!(parse_repo("github.com/a/b/tree/feature/x"), page("feature/x"));
+        assert_eq!(parse_repo("https://github.com/a/b/blob/main/src/my%20file.rs?plain=1#L10"), page("main/src/my file.rs"));
         assert_eq!(parse_repo("git@github.com:a/b.git"), repo("a", "b", None));
         assert_eq!(parse_repo("just-a-name"), None);
         assert_eq!(parse_repo("a/b c"), None);
         assert_eq!(encode("src/a b+c.rs"), "src/a%20b%2Bc.rs");
+    }
+
+    #[test]
+    fn a_page_address_is_split_into_the_branch_and_the_path() {
+        let ask = |known: &'static str| move |r: &str| if r == known { Ok("tree".to_owned()) } else { Err("gh: Not Found (HTTP 404)".to_owned()) };
+        let found = |reference: &str, inside: &str| Ok((reference.to_owned(), inside.to_owned(), "tree".to_owned()));
+        assert_eq!(resolve("main/src/a.rs", true, ask("main")), found("main", "src/a.rs"));
+        assert_eq!(resolve("feature/x/src", true, ask("feature/x")), found("feature/x", "src"));
+        assert_eq!(resolve("feature/x", false, ask("feature/x")), found("feature/x", ""));
+        assert!(resolve("main/src", false, ask("main")).is_err() && resolve("gone/src", true, ask("main")).is_err());
+        let mut asked = 0;
+        assert_eq!(resolve("main/src", true, |_| { asked += 1; Err("rate limit".into()) }), Err("rate limit".into()));
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_file_of_the_previous_repository_is_not_opened() {
+        let ctx = egui::Context::default();
+        let mut view = RemoteView::new();
+        (view.repo, view.round) = (parse_repo("a/new"), 2);
+        view.fetching.insert("README.md".into());
+        view.tx.send(Msg::File(1, "README.md".into(), Ok("old".into()))).unwrap();
+        view.tx.send(Msg::Tree("main".into(), "src/a.rs".into(), vec![], false)).unwrap();
+        let mut cmds = vec![];
+        let mut draw = |view: &mut RemoteView| ctx.run_ui(Default::default(), |ui| view.ui(ui, &Theme::dark(), Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0)), 13.0, &mut cmds)).textures_delta.clear();
+        draw(&mut view);
+        assert!(view.fetching.contains("README.md") && view.open.contains("src"));
+        view.tx.send(Msg::File(2, "README.md".into(), Ok("new".into()))).unwrap();
+        draw(&mut view);
+        assert_eq!(cmds, [Command::OpenText("README.md (a/new@main)".into(), "new".into(), "README.md".into())]);
     }
 
     #[test]

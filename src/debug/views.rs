@@ -13,8 +13,8 @@ const BYTES: u64 = 1024;
 #[derive(Default)]
 pub struct Views {
     disasm: bool,
-    memory: Option<(String, String)>,
-    seen: Option<(i64, Option<String>)>,
+    memory: Option<(u64, String, String)>,
+    seen: Option<(u64, i64, Option<String>)>,
     asking: Option<(String, bool)>,
     pub(super) out: Vec<(&'static str, String, Option<usize>, bool)>,
     pub focused: bool,
@@ -147,17 +147,17 @@ impl Views {
 
     pub fn open_memory(&mut self, live: &mut Live, reference: String, label: String) {
         live.ask("readMemory", read_args(&reference), Want::ReadMemory(reference.clone()));
-        self.memory = Some((reference, label));
+        self.memory = Some((live.id, reference, label));
         self.out.push((MEMORY, "Loading memory...\n".into(), None, true));
     }
 
     pub fn poll(&mut self, live: &mut Live, marks: &mut Marks) {
-        let key = live.frames.get(live.frame).filter(|_| live.state == State::Stopped).map(|f| (f.id, f.ip.clone()));
+        let key = live.frames.get(live.frame).filter(|_| live.state == State::Stopped).map(|f| (live.id, f.id, f.ip.clone()));
         if key == self.seen {
             return;
         }
         self.seen = key.clone();
-        let Some((_, ip)) = key else {
+        let Some((_, _, ip)) = key else {
             marks.band = None;
             return;
         };
@@ -170,7 +170,7 @@ impl Views {
                 }
             }
         }
-        if let Some((reference, _)) = &self.memory {
+        if let Some((_, reference, _)) = self.memory.as_ref().filter(|m| m.0 == live.id) {
             live.ask("readMemory", read_args(reference), Want::ReadMemory(reference.clone()));
         }
     }
@@ -188,8 +188,8 @@ impl Views {
         self.out.push((DISASSEMBLY, text, Some(line), false));
     }
 
-    pub fn memory_read(&mut self, reference: &str, success: bool, message: &str, body: &Value) {
-        let Some((_, label)) = self.memory.as_ref().filter(|m| m.0 == reference) else { return };
+    pub fn memory_read(&mut self, session: u64, reference: &str, success: bool, message: &str, body: &Value) {
+        let Some((_, _, label)) = self.memory.as_ref().filter(|m| m.0 == session && m.1 == reference) else { return };
         let text = match success {
             true => {
                 let data = base64(body["data"].as_str().unwrap_or_default()).unwrap_or_default();

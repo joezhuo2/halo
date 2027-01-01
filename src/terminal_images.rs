@@ -1,4 +1,5 @@
 use eframe::egui::{Color32, ColorImage, TextureHandle};
+use std::time::{Duration, Instant};
 
 const MAX_BODY: usize = 48 << 20;
 const MAX_SIDE: usize = 8192;
@@ -139,6 +140,26 @@ pub fn trim(pictures: &mut Vec<Picture>, limit: usize) {
     pictures.drain(..pictures.len().saturating_sub(kept));
 }
 
+#[derive(Default)]
+pub struct Allowance {
+    spent: Duration,
+    seen: Option<Instant>,
+}
+
+impl Allowance {
+    pub fn left(&mut self, now: Instant) -> bool {
+        let rest = self.seen.map_or(Duration::ZERO, |seen| now.saturating_duration_since(seen));
+        self.spent = self.spent.saturating_sub(rest / 3);
+        self.seen = Some(now);
+        self.spent < Duration::from_secs(1)
+    }
+
+    pub fn spend(&mut self, took: Duration) {
+        self.spent += took;
+        self.seen = self.seen.map(|seen| seen + took);
+    }
+}
+
 fn numbers(data: &[u8], i: &mut usize) -> Vec<usize> {
     let mut out = vec![0usize];
     while let Some(&b) = data.get(*i) {
@@ -147,7 +168,8 @@ fn numbers(data: &[u8], i: &mut usize) -> Vec<usize> {
                 let last = out.last_mut().unwrap();
                 *last = last.saturating_mul(10).saturating_add((b - b'0') as usize);
             }
-            b';' => out.push(0),
+            b';' if out.len() < 8 => out.push(0),
+            b';' => {}
             _ => break,
         }
         *i += 1;
@@ -165,8 +187,8 @@ pub fn sixel(data: &[u8]) -> Option<ColorImage> {
     let mut palette: Vec<Color32> = (0..256).map(|i| if i < 16 { crate::terminal::xterm_color(i as u8) } else { Color32::GRAY }).collect();
     let mut rows: Vec<Vec<Color32>> = vec![];
     let (mut x, mut y, mut color, mut i) = (0usize, 0usize, 0usize, 0usize);
-    let (mut width, mut height) = (0usize, 0usize);
-    while i < data.len() {
+    let (mut width, mut height, mut painted) = (0usize, 0usize, 0usize);
+    while i < data.len() && painted < 2 * MAX_AREA {
         let b = data[i];
         i += 1;
         let mut count = 1;
@@ -209,6 +231,7 @@ pub fn sixel(data: &[u8]) -> Option<ColorImage> {
         let bits = bits - 0x3f;
         let end = (x + count).min(MAX_SIDE);
         if bits != 0 && y + 6 <= MAX_SIDE && (y + 6) * end <= MAX_AREA {
+            painted += bits.count_ones() as usize * (end - x.min(end));
             for k in (0..6).filter(|k| bits & (1 << k) != 0) {
                 if rows.len() <= y + k {
                     rows.resize(y + k + 1, vec![]);
@@ -258,7 +281,7 @@ fn base64(text: &[u8]) -> Vec<u8> {
 fn decode_file(bytes: &[u8]) -> Option<ColorImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
-    (limits.max_image_width, limits.max_image_height) = (Some(MAX_SIDE as u32), Some(MAX_SIDE as u32));
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(MAX_SIDE as u32), Some(MAX_SIDE as u32), Some(8 * MAX_AREA as u64));
     reader.limits(limits);
     let rgba = reader.decode().ok().filter(|i| i.width() as usize * i.height() as usize <= MAX_AREA)?.to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
@@ -346,6 +369,22 @@ mod tests {
         assert_eq!(trimmed(&[9, 3, 4], 25), [3, 4]);
         assert_eq!(trimmed(&[1, 9], 25), [9]);
         assert_eq!(trimmed(&[1; 70], 100).len(), 64);
+    }
+
+    #[test]
+    fn a_picture_painted_over_and_over_ends_soon() {
+        let started = Instant::now();
+        let body = [&b"#1;2;100;0;0"[..], &b"!8192~$".repeat(200_000), b"-#1~"].concat();
+        assert_eq!(sixel(&body).unwrap().size, [MAX_SIDE, 6]);
+        assert_eq!(numbers(&b";".repeat(1000), &mut 0).len(), 8);
+        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+        let (mut allowance, now) = (Allowance::default(), Instant::now());
+        let after = |secs| now + Duration::from_secs(secs);
+        assert!(allowance.left(now));
+        allowance.spend(Duration::from_millis(900));
+        assert!(allowance.left(after(1)));
+        allowance.spend(Duration::from_secs(2));
+        assert!(!allowance.left(after(3)) && !allowance.left(after(4)) && allowance.left(after(10)));
     }
 
     #[test]

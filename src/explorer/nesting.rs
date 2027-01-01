@@ -7,13 +7,16 @@ fn capture<'a>(pattern: &str, name: &'a str) -> Option<&'a str> {
     }
 }
 
-fn wild(pattern: &str, name: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == name,
-        Some((head, rest)) => name
-            .strip_prefix(head)
-            .is_some_and(|name| (0..=name.len()).filter(|i| name.is_char_boundary(*i)).any(|i| wild(rest, &name[i..]))),
-    }
+fn wild(parts: &[String], name: &str) -> bool {
+    let [head, middle @ .., tail] = parts else { return parts.first().is_some_and(|part| part == name) };
+    let Some(mut rest) = name.strip_prefix(head.as_str()).and_then(|rest| rest.strip_suffix(tail.as_str())) else { return false };
+    middle.iter().all(|part| match rest.find(part.as_str()) {
+        Some(at) => {
+            rest = &rest[at + part.len()..];
+            true
+        }
+        None => false,
+    })
 }
 
 pub fn nest(files: &[&str], dirname: &str, patterns: &[(&str, &str)]) -> Vec<Option<usize>> {
@@ -28,10 +31,11 @@ pub fn nest(files: &[&str], dirname: &str, patterns: &[(&str, &str)]) -> Vec<Opt
             let Some(capture) = capture(&parent, &names[p]) else { continue };
             let (base, ext) = names[p].rsplit_once('.').filter(|(b, _)| !b.is_empty()).unwrap_or((&names[p], ""));
             for child in children.split(',').map(str::trim).filter(|c| !c.is_empty()) {
-                let child = child.replace("${capture}", capture).replace("${basename}", base).replace("${extname}", ext).replace("${dirname}", &dirname);
-                let hits: Vec<usize> = match child.contains('*') {
-                    true => (0..names.len()).filter(|c| wild(&child, &names[*c])).collect(),
-                    false => index.get(child.as_str()).cloned().unwrap_or_default(),
+                let fill = |part: &str| part.replace("${capture}", capture).replace("${basename}", base).replace("${extname}", ext).replace("${dirname}", &dirname);
+                let parts: Vec<String> = child.split('*').map(fill).collect();
+                let hits: Vec<usize> = match parts.as_slice() {
+                    [whole] => index.get(whole.as_str()).cloned().unwrap_or_default(),
+                    _ => (0..names.len()).filter(|c| wild(&parts, &names[*c])).collect(),
                 };
                 for c in hits {
                     if c != p && owner[c].is_none() && !std::iter::successors(Some(p), |a| owner[*a]).any(|a| a == c) {
@@ -77,6 +81,18 @@ mod tests {
         assert_eq!(run(&["x.a", "x.b"], &[("*.a", "${capture}.b"), ("*.b", "${capture}.a")]), [None, Some(0)]);
         assert_eq!(run(&["a.ts", "b.ts"], &[("*.ts", "*.ts")]), [None, Some(0)]);
         assert_eq!(run(&["a.ts"], &[("*.ts", "*")]), [None]);
+    }
+
+    #[test]
+    fn many_stars_match_in_linear_time_and_stars_in_names_are_plain_text() {
+        let long = format!("{}c", "a".repeat(250));
+        let stars = format!("{}b", "a*".repeat(40));
+        let started = std::time::Instant::now();
+        assert_eq!(run(&["a.ts", &long], &[("a.ts", &stars)]), [None, None]);
+        assert_eq!(run(&[&format!("{}b.ts", "a*".repeat(40)), &long], &[("*.ts", "${capture}")]), [None, None]);
+        assert!(started.elapsed().as_secs() < 5);
+        assert_eq!(run(&["a*.ts", "a*.js", "abc.js"], &[("*.ts", "${capture}.js")]), [None, Some(0), None]);
+        assert_eq!(run(&["p", "a.x.b.y.c", "a.b", "aXc"], &[("p", "a*.b*c, a*b.b")]), [None, Some(0), None, None]);
     }
 
     #[test]

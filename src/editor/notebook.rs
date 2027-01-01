@@ -1,4 +1,6 @@
 use serde_json::{Map, Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,6 +60,25 @@ pub fn lines(text: &str) -> Value {
     Value::Array(text.split_inclusive('\n').map(|l| Value::String(l.to_owned())).collect())
 }
 
+fn settle(line: &str) -> String {
+    let body = line.trim_end_matches(['\r', '\n']);
+    let end = if line.ends_with('\n') { "\n" } else if body.len() < line.len() { "\r" } else { "" };
+    let mut row = String::new();
+    for part in body.split('\r').filter(|p| !p.is_empty()) {
+        let colored = part.contains('\u{1b}') || row.contains('\u{1b}');
+        let kept: String = if colored { String::new() } else { row.chars().skip(part.chars().count()).collect() };
+        row = part.to_owned() + &kept;
+    }
+    row + end
+}
+
+pub fn on_screen(text: String) -> String {
+    if !text.contains('\r') {
+        return text;
+    }
+    text.split_inclusive('\n').map(settle).collect::<String>().replace('\r', "")
+}
+
 fn append(value: &mut Value, text: &str) {
     if !value.is_array() {
         *value = lines(&joined(value));
@@ -68,10 +89,14 @@ fn append(value: &mut Value, text: &str) {
         && !last.ends_with('\n')
     {
         let cut = rest.find('\n').map_or(rest.len(), |i| i + 1);
+        let moved = last.ends_with('\r') || rest[..cut].contains('\r');
         last.push_str(&rest[..cut]);
+        if moved {
+            *last = settle(last);
+        }
         rest = &rest[cut..];
     }
-    items.extend(rest.split_inclusive('\n').map(|l| Value::String(l.to_owned())));
+    items.extend(rest.split_inclusive('\n').map(|l| Value::String(settle(l))));
 }
 
 fn pad(out: &mut String, depth: usize) {
@@ -126,6 +151,64 @@ fn write(out: &mut String, value: &Value, depth: usize) {
     }
 }
 
+fn children(text: &str, open: usize) -> Vec<(&str, Range<usize>)> {
+    let bytes = text.as_bytes();
+    let (mut out, mut key, mut start, mut depth, mut i) = (vec![], "", None, 0, open + 1);
+    while i < bytes.len() {
+        let begin = i;
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += 1 + usize::from(bytes[i] == b'\\');
+                }
+            }
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' | b',' if depth == 0 => {
+                out.extend(start.take().map(|from| (std::mem::take(&mut key), from..i)));
+                if bytes[i] != b',' {
+                    break;
+                }
+                i += 1;
+                continue;
+            }
+            b']' | b'}' => depth -= 1,
+            b':' if depth == 0 => {
+                key = start.take().and_then(|from| text.get(from..i)).unwrap_or_default().trim().trim_matches('"');
+                i += 1;
+                continue;
+            }
+            c if c.is_ascii_whitespace() => {
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        start.get_or_insert(begin);
+        i += 1;
+    }
+    out
+}
+
+fn decoded_to(text: &str, string: Range<usize>, pos: usize) -> usize {
+    let count = |end: usize| serde_json::from_str::<String>(&format!("{}\"", text.get(string.start..end)?)).ok().map(|s| s.chars().count());
+    let last = pos.clamp(string.start + 1, (string.end - 1).max(string.start + 1));
+    (string.start + 1..=last).rev().take(12).find_map(count).unwrap_or(0)
+}
+
+pub fn locate(text: &str, pos: usize) -> Option<(usize, Option<usize>)> {
+    let root = text.find('{')?;
+    let member = |open: usize, name: &str| children(text, open).into_iter().find(|c| c.0 == name).map(|c| c.1);
+    let cells = member(root, "cells").filter(|c| c.contains(&pos))?;
+    let (at, (_, cell)) = children(text, cells.start).into_iter().enumerate().find(|(_, c)| pos < c.1.end)?;
+    let Some(source) = member(cell.start, "source").filter(|s| s.contains(&pos)) else { return Some((at, None)) };
+    let strings = match text.as_bytes()[source.start] {
+        b'[' => children(text, source.start).into_iter().map(|c| c.1).collect(),
+        _ => vec![source],
+    };
+    Some((at, Some(strings.into_iter().take_while(|s| s.start <= pos).map(|s| decoded_to(text, s, pos)).sum())))
+}
+
 fn kind_of(value: &Value) -> Kind {
     match value["cell_type"].as_str() {
         Some("code") => Kind::Code,
@@ -167,6 +250,9 @@ impl Book {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
+        if text.trim().is_empty() {
+            return Ok(Self::empty());
+        }
         let value: Value = serde_json::from_str(text).map_err(|e| format!("This notebook is not valid JSON ({e}), so it opened as text."))?;
         let Value::Object(mut root) = value else { return Err("This notebook is not a JSON object, so it opened as text.".into()) };
         match root.get("nbformat").and_then(Value::as_u64) {
@@ -179,6 +265,55 @@ impl Book {
             return Err("This notebook has a damaged cell, so it opened as text.".into());
         }
         Ok(Self { cells: cells.into_iter().map(Cell::new).collect(), root })
+    }
+
+    pub fn adopt(&mut self, old: &Self) {
+        let named: HashMap<&str, usize> = old.cells.iter().enumerate().rev().filter_map(|(i, c)| Some((c.json["id"].as_str()?, i))).collect();
+        let (mut pairs, mut used, mut left) = (vec![], vec![false; old.cells.len()], VecDeque::new());
+        for (i, cell) in self.cells.iter().enumerate() {
+            match cell.json["id"].as_str().and_then(|id| named.get(id)).filter(|j| !used[**j]) {
+                Some(&j) => {
+                    used[j] = true;
+                    pairs.push((i, j));
+                }
+                None => left.push_back(i),
+            }
+        }
+        let mut rest: VecDeque<usize> = (0..used.len()).filter(|j| !used[*j]).collect();
+        let same = |i: usize, j: usize| self.cells[i].kind == old.cells[j].kind && self.cells[i].source == old.cells[j].source;
+        while let (Some(&i), Some(&j)) = (left.front(), rest.front())
+            && same(i, j)
+        {
+            pairs.extend(left.pop_front().zip(rest.pop_front()));
+        }
+        while let (Some(&i), Some(&j)) = (left.back(), rest.back())
+            && same(i, j)
+        {
+            pairs.extend(left.pop_back().zip(rest.pop_back()));
+        }
+        if left.len() == rest.len() {
+            pairs.extend(left.into_iter().zip(rest));
+        } else {
+            for i in left {
+                if let Some(at) = rest.iter().position(|j| same(i, *j)) {
+                    pairs.extend(rest.remove(at).map(|j| (i, j)));
+                }
+            }
+        }
+        for (i, j) in pairs {
+            self.cells[i].id = old.cells[j].id;
+        }
+    }
+
+    pub fn carry(&mut self, old: &Self, ids: &std::collections::HashSet<u64>) {
+        for cell in self.cells.iter_mut().filter(|c| c.kind == Kind::Code && ids.contains(&c.id)) {
+            if let Some(from) = old.cells.iter().find(|c| c.id == cell.id && c.kind == Kind::Code) {
+                for key in ["outputs", "execution_count"] {
+                    cell.json[key] = from.json[key].clone();
+                }
+                cell.chunk.clear();
+            }
+        }
     }
 
     pub fn text(&mut self) -> String {
@@ -275,15 +410,42 @@ impl Book {
         let (head, tail, kind) = (head.trim_end_matches('\n').to_owned(), tail.trim_start_matches('\n').to_owned(), cell.kind);
         self.cells[at].source = head;
         self.set_source(at);
-        Some(self.insert(at + 1, kind, &tail))
+        let attached = self.cells[at].json.get("attachments").filter(|_| tail.contains("attachment:")).cloned();
+        let new = self.insert(at + 1, kind, &tail);
+        if let Some(attached) = attached {
+            self.cells[new].json["attachments"] = attached;
+        }
+        Some(new)
     }
 
     pub fn merge(&mut self, at: usize) -> bool {
         if at + 1 >= self.cells.len() {
             return false;
         }
-        let next = self.cells.remove(at + 1);
+        let mut next = self.cells.remove(at + 1);
         let cell = &mut self.cells[at];
+        if cell.kind != Kind::Code
+            && let Some(Value::Object(found)) = next.json.get("attachments").cloned()
+        {
+            if !cell.json["attachments"].is_object() {
+                cell.json["attachments"] = json!({});
+            }
+            let mine = &mut cell.json["attachments"];
+            for (name, data) in found {
+                let (mut to, mut n) = (name.clone(), 1);
+                while mine.get(&to).is_some_and(|d| *d != data) {
+                    n += 1;
+                    to = format!("{n}-{name}");
+                }
+                if to != name {
+                    for space in [" ", "%20"] {
+                        let link = |name: &str| format!("attachment:{}", name.replace(' ', space));
+                        next.source = next.source.replace(&link(&name), &link(&to));
+                    }
+                }
+                mine[to] = data;
+            }
+        }
         if !cell.source.is_empty() && !next.source.is_empty() {
             cell.source.push('\n');
         }
@@ -320,7 +482,11 @@ impl Book {
         match outputs.last_mut().filter(|_| open) {
             _ if kept.is_empty() => {}
             Some(last) => append(&mut last["text"], kept),
-            None => outputs.push(json!({"name": name, "output_type": "stream", "text": lines(kept)})),
+            None => {
+                let mut text = json!([]);
+                append(&mut text, kept);
+                outputs.push(json!({"name": name, "output_type": "stream", "text": text}));
+            }
         }
         if cut < text.len() {
             outputs.push(json!({"name": "stderr", "output_type": "stream", "text": [NOTE]}));
@@ -328,8 +494,12 @@ impl Book {
     }
 
     pub fn add_output(&mut self, at: usize, output: Value) {
-        if let Some(cell) = self.cells.get_mut(at) {
-            cell.outputs_mut().push(output);
+        let Some(cell) = self.cells.get_mut(at) else { return };
+        let outputs = cell.outputs_mut();
+        if output["output_type"] != "display_data" || outputs.len() < OUTPUTS {
+            outputs.push(output);
+        } else if outputs.last().is_none_or(|o| o["text"][0] != NOTE) {
+            outputs.push(json!({"name": "stderr", "output_type": "stream", "text": [NOTE]}));
         }
     }
 
@@ -442,6 +612,82 @@ mod tests {
         assert!((LONGEST - 1..=LONGEST).contains(&long[0]["text"][0].as_str().unwrap().len()));
         let mixed = book(&|b: &mut Book| (0..OUTPUTS + 50).for_each(|i| b.stream(0, if i % 2 == 0 { "stdout" } else { "stderr" }, "z\n")));
         assert_eq!(mixed.len(), OUTPUTS + 1);
+    }
+
+    #[test]
+    fn carriage_returns_overwrite_the_line() {
+        let mut book = Book::parse("").unwrap();
+        assert_eq!(book.language(), "python");
+        book.insert(0, Kind::Code, "x");
+        for text in ["start\n 10%", "\r 50%", "\r100%\r", "\n", "done\r\n", "abc\rX", "\n"] {
+            book.stream(0, "stderr", text);
+        }
+        assert_eq!(book.cells[0].outputs()[0]["text"], json!(["start\n", "100%\n", "done\n", "Xbc\n"]));
+        assert_eq!(on_screen("1%\r2%\r\u{1b}[31m3%\r".into()), "\u{1b}[31m3%");
+        for _ in 0..OUTPUTS + 5 {
+            book.add_output(0, json!({"output_type": "display_data", "data": {}, "metadata": {}}));
+        }
+        assert_eq!(book.cells[0].outputs().len(), OUTPUTS + 1);
+        book.add_output(0, error_output("E", "v", vec![]));
+        assert_eq!(book.cells[0].outputs().last().unwrap()["ename"], "E");
+    }
+
+    #[test]
+    fn a_changed_text_keeps_the_cells_it_still_has() {
+        for bare in [false, true] {
+            let make = |sources: &[&str]| {
+                let mut book = Book::empty();
+                for (n, source) in sources.iter().enumerate() {
+                    book.insert(usize::MAX, Kind::Code, source);
+                    match bare {
+                        true => drop(book.cells[n].json.as_object_mut().unwrap().remove("id")),
+                        false => book.cells[n].json["id"] = json!(source.trim_end_matches('!')),
+                    }
+                }
+                book
+            };
+            let ids = |book: &Book| book.cells.iter().map(|c| c.id).collect::<Vec<_>>();
+            let old = make(&["a", "b", "c"]);
+            let mut typed = make(&["a", "b!", "c"]);
+            typed.adopt(&old);
+            assert_eq!(ids(&typed), ids(&old));
+            let mut fewer = make(&["a", "c"]);
+            fewer.adopt(&old);
+            assert_eq!(ids(&fewer), [old.cells[0].id, old.cells[2].id]);
+            let mut more = make(&["a", "new", "b", "c"]);
+            more.adopt(&old);
+            assert_eq!(ids(&more)[2..], ids(&old)[1..]);
+            assert!(!ids(&old).contains(&more.cells[1].id));
+        }
+    }
+
+    #[test]
+    fn a_place_in_the_file_is_found_in_its_cell() {
+        let at = |needle: &str| locate(JUPYTER, JUPYTER.find(needle).unwrap());
+        assert_eq!(at("Title"), Some((0, Some(2))));
+        assert_eq!(at("text* with"), Some((0, Some(15))));
+        assert_eq!(at("x + 1"), Some((1, Some(22))));
+        assert_eq!(at("print(single)"), Some((2, Some(25))));
+        assert_eq!(at("quoted"), Some((1, None)));
+        assert_eq!(at("ipykernel"), None);
+        assert_eq!(locate("[1, 2", 3), None);
+        assert_eq!(locate("{\"cells\": [{\"source\": [\"a", 24), None);
+    }
+
+    #[test]
+    fn merged_and_split_markdown_keeps_its_images() {
+        let mut book = Book::empty();
+        for (n, text) in ["![a](attachment:image.png)", "![b](attachment:image.png) ![c](attachment:own.png)"].iter().enumerate() {
+            book.insert(usize::MAX, Kind::Markdown, text);
+            book.cells[n].json["attachments"] = json!({"image.png": {"image/png": n.to_string()}});
+        }
+        book.cells[1].json["attachments"]["own.png"] = json!({"image/png": "own"});
+        assert!(book.merge(0));
+        assert_eq!(book.cells[0].source, "![a](attachment:image.png)\n![b](attachment:2-image.png) ![c](attachment:own.png)");
+        let all = &book.cells[0].json["attachments"];
+        assert_eq!((&all["image.png"]["image/png"], &all["2-image.png"]["image/png"], &all["own.png"]["image/png"]), (&json!("0"), &json!("1"), &json!("own")));
+        let new = book.split(0, 27).unwrap();
+        assert_eq!(book.cells[new].json["attachments"]["2-image.png"]["image/png"], "1");
     }
 
     const JUPYTER: &str = r##"{

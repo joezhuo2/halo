@@ -1,3 +1,4 @@
+use crate::explorer::links;
 use std::path::{Path, PathBuf};
 
 #[derive(Default, Debug, PartialEq)]
@@ -82,28 +83,53 @@ fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
+fn is_dir(path: &Path) -> bool {
+    links::is_dir(path, path.parent().unwrap_or(path), &Default::default())
+}
+
+fn folded(path: &Path) -> PathBuf {
+    match cfg!(any(windows, target_os = "macos")) && crate::wsl::parse(path).is_none() {
+        true => PathBuf::from(path.to_string_lossy().to_lowercase()),
+        false => path.to_path_buf(),
+    }
+}
+
+fn inside(path: &Path, dir: &Path) -> bool {
+    folded(path).starts_with(folded(dir))
+}
+
 pub fn plan(sources: &[PathBuf], dir: &Path, cut: bool) -> (Vec<Job>, Vec<String>) {
     let mut jobs: Vec<Job> = vec![];
     let mut errors = vec![];
-    for from in top_level(sources) {
+    let sources = top_level(sources);
+    let moving: Vec<(PathBuf, String)> = sources.iter().map(|source| (folded(source), crate::util::file_name(source))).collect();
+    let mut planned = std::collections::HashSet::new();
+    for from in sources {
         let Some(name) = from.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
         if !exists(&from) {
             errors.push(format!("\"{name}\" no longer exists."));
-        } else if dir.starts_with(&from) && (cut || from.is_dir()) {
+        } else if inside(dir, &from) && (cut || is_dir(&from)) {
             let verb = if cut { "move" } else { "copy" };
             errors.push(format!("Cannot {verb} \"{name}\" into itself."));
         } else if cut {
             let to = dir.join(&name);
-            if to == from {
+            if folded(&to) == folded(&from) {
                 continue;
             }
-            if jobs.iter().any(|j| j.to == to) {
+            if !planned.insert(folded(&to)) {
                 errors.push(format!("Another item named \"{name}\" is already being moved here."));
                 continue;
             }
-            jobs.push(Job { replace: exists(&to), from, to });
+            let replace = exists(&to);
+            let old = folded(&to);
+            if let Some((_, held)) = moving.iter().find(|(source, _)| replace && *source != old && source.starts_with(&old)) {
+                errors.push(format!("Cannot replace \"{name}\", because \"{held}\", which is being moved, is inside it."));
+                continue;
+            }
+            jobs.push(Job { replace, from, to });
         } else {
-            let to = unique_name(dir, &name, from.is_dir(), &|p| exists(p) || jobs.iter().any(|j| j.to == p));
+            let to = unique_name(dir, &name, is_dir(&from), &|p| exists(p) || planned.contains(&folded(p)));
+            planned.insert(folded(&to));
             jobs.push(Job { from, to, replace: false });
         }
     }
@@ -155,9 +181,10 @@ fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
     let target = std::fs::read_link(from)?;
-    match from.is_dir() {
+    let away = links::away(from, from.parent().unwrap_or(from), &Default::default()).is_some();
+    match is_dir(from) {
         true => std::os::windows::fs::symlink_dir(target, to),
-        false => std::os::windows::fs::symlink_file(target, to).or_else(|_| std::fs::copy(from, to).map(drop)),
+        false => std::os::windows::fs::symlink_file(target, to).or_else(|error| if away { Err(error) } else { std::fs::copy(from, to).map(drop) }),
     }
 }
 
@@ -191,6 +218,36 @@ fn move_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     remove(from)
 }
 
+pub fn recyclable(path: &Path) -> bool {
+    !cfg!(windows) || crate::wsl::parse(path).is_none()
+}
+
+fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let (dir, name) = (to.parent().unwrap_or(to), format!(".{}.halo-move", crate::util::file_name(to)));
+    let held = unique_name(dir, &name, true, &exists);
+    let moved = match std::fs::rename(from, &held) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+            if let Err(error) = copy_tree(from, &held) {
+                let _ = remove(&held);
+                return Err(error);
+            }
+            false
+        }
+        Err(error) => return Err(error),
+    };
+    let swapped = match recyclable(to) {
+        true => trash::delete(to).map_err(std::io::Error::other),
+        false => remove(to),
+    };
+    if let Err(error) = swapped.and_then(|_| if exists(to) { Err(std::io::Error::other("the old item is still there")) } else { std::fs::rename(&held, to) }) {
+        let back = if moved { std::fs::rename(&held, from) } else { remove(&held) };
+        let kept = if back.is_err() { format!(". The new item is at {}", held.display()) } else { String::new() };
+        return Err(std::io::Error::other(format!("the old item could not be replaced: {error}{kept}")));
+    }
+    if moved { Ok(()) } else { remove(from).map_err(|error| std::io::Error::other(format!("it was copied, but the original could not be removed: {error}"))) }
+}
+
 #[derive(Default, Debug)]
 pub struct Done {
     pub cut: bool,
@@ -201,15 +258,22 @@ pub struct Done {
 }
 
 pub fn trash(paths: Vec<PathBuf>) -> Done {
-    let (mut unavailable, recyclable): (Vec<_>, Vec<_>) =
-        paths.into_iter().partition(|path| cfg!(windows) && crate::wsl::parse(path).is_some());
+    let (recyclable, mut left): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| recyclable(path));
+    let mut removed = vec![];
     if !recyclable.is_empty() && trash::delete_all(&recyclable).is_ok() {
-        let mut out = trash_failed(unavailable);
-        out.removed.extend(recyclable);
-        return out;
+        removed = recyclable;
+    } else {
+        let alone = recyclable.len() == 1;
+        for path in recyclable {
+            match !alone && exists(&path) && trash::delete(&path).is_ok() {
+                true => removed.push(path),
+                false => left.push(path),
+            }
+        }
     }
-    unavailable.extend(recyclable);
-    trash_failed(unavailable)
+    let mut out = trash_failed(left);
+    out.removed.extend(removed);
+    out
 }
 
 pub fn trash_failed(paths: Vec<PathBuf>) -> Done {
@@ -240,8 +304,11 @@ pub fn run(jobs: Vec<Job>, cut: bool) -> Done {
     for job in jobs {
         let name = job.from.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let result = (|| {
-            if job.replace {
-                trash::delete(&job.to).map_err(std::io::Error::other)?;
+            if job.replace && exists(&job.to) {
+                return replace(&job.from, &job.to);
+            }
+            if exists(&job.to) {
+                return Err(std::io::Error::other("an item with this name is already there"));
             }
             if cut { move_tree(&job.from, &job.to) } else { copy_tree(&job.from, &job.to) }
         })();
@@ -420,6 +487,13 @@ mod tests {
         }
         let dir = crate::wsl::to_windows(&distro, &linux);
         let folder = dir.join("folder");
+        let fresh = temp("wsl-replace").join("folder");
+        std::fs::create_dir(&fresh).unwrap();
+        std::fs::write(fresh.join("new"), "new").unwrap();
+        let done = run(vec![Job { from: fresh.clone(), to: folder.clone(), replace: true }], true);
+        assert!(done.errors.is_empty() && !fresh.exists() && !folder.join("lib").exists(), "{done:?}");
+        assert_eq!(std::fs::read_to_string(folder.join("new")).unwrap(), "new");
+        assert!(!recyclable(&folder) && trash(vec![folder.clone()]).remaining == [folder.clone()]);
         let done = delete_permanently(vec![folder.clone(), dir.join("missing")]);
         assert_eq!(done.removed, std::slice::from_ref(&folder));
         assert_eq!(done.errors.len(), 1);
@@ -499,6 +573,108 @@ mod tests {
         assert!(!dir.join("g.txt").exists() && dir.join("c/g.txt").is_file() && dir.join("c/b").is_dir());
         assert!(copy_tree(&dir.join("c"), &dir.join("c/b")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_item_inside_the_folder_it_would_replace_is_not_moved() {
+        let dir = temp("replace-holder");
+        std::fs::create_dir_all(dir.join("a/a")).unwrap();
+        std::fs::create_dir_all(dir.join("other/a")).unwrap();
+        std::fs::write(dir.join("a/a/keep"), "keep").unwrap();
+        let (jobs, errors) = plan(&[dir.join("a/a")], &dir, true);
+        assert!(jobs.is_empty() && errors.len() == 1 && errors[0].contains("inside it"), "{errors:?}");
+        let (jobs, errors) = plan(&[dir.join("other/a"), dir.join("a/a/keep")], &dir, true);
+        assert_eq!((jobs.len(), errors.len()), (1, 1));
+        assert_eq!(jobs[0].to, dir.join("keep"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_never_overwrite_each_other() {
+        let dir = temp("case-pair");
+        for (folder, name) in [("one", "README.md"), ("two", "readme.md")] {
+            std::fs::create_dir(dir.join(folder)).unwrap();
+            std::fs::write(dir.join(folder).join(name), folder).unwrap();
+        }
+        let out = dir.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let pair = [dir.join("one/README.md"), dir.join("two/readme.md")];
+        let contents = || {
+            let mut all: Vec<String> = out.read_dir().unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+            all.sort();
+            all
+        };
+        let done = run(plan(&pair, &out, false).0, false);
+        assert!(done.errors.is_empty());
+        assert_eq!(contents(), ["one", "two"]);
+        out.read_dir().unwrap().for_each(|e| std::fs::remove_file(e.unwrap().path()).unwrap());
+        let forced = pair.iter().map(|from| Job { from: from.clone(), to: out.join("README.md"), replace: false }).collect();
+        let done = run(forced, true);
+        assert_eq!((done.done.len(), done.errors.len()), (1, 1));
+        assert!(contents() == ["one"] && pair[1].is_file());
+        std::fs::rename(out.join("README.md"), &pair[0]).unwrap();
+        let (jobs, errors) = plan(&pair, &out, true);
+        assert_eq!(jobs.len() + errors.len(), 2);
+        run(jobs, true);
+        assert_eq!(contents().len() + pair.iter().filter(|p| p.is_file()).count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_item_does_not_keep_the_others_out_of_the_recycle_bin() {
+        let dir = temp("trash-missing");
+        let (gone, file, other) = (dir.join("gone"), dir.join("file"), dir.join("other"));
+        std::fs::write(&file, "").unwrap();
+        std::fs::write(&other, "").unwrap();
+        let done = trash(vec![gone.clone(), file.clone(), other.clone()]);
+        assert!(done.remaining.is_empty() && done.errors.is_empty(), "{done:?}");
+        assert_eq!(done.removed.len(), 3);
+        assert!(!file.exists() && !other.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_locked_item_is_the_only_one_left_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp("trash-locked");
+        let (locked, file) = (dir.join("locked"), dir.join("file"));
+        std::fs::write(&locked, "").unwrap();
+        std::fs::write(&file, "").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&locked).unwrap();
+        let done = trash(vec![locked.clone(), file.clone()]);
+        assert_eq!(done.remaining, [locked]);
+        assert!(done.removed == [file.clone()] && !file.exists());
+        drop(held);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replacing_keeps_the_old_item_when_the_new_one_cannot_move() {
+        let dir = temp("replace");
+        let (from, to) = (dir.join("from/f.txt"), dir.join("to/f.txt"));
+        for file in [&from, &to] {
+            std::fs::create_dir(file.parent().unwrap()).unwrap();
+            std::fs::write(file, file.parent().unwrap().file_name().unwrap().to_str().unwrap()).unwrap();
+        }
+        let job = || vec![Job { from: from.clone(), to: to.clone(), replace: true }];
+        #[cfg(windows)]
+        {
+            let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(&from).unwrap();
+            assert_eq!(run(job(), true).errors.len(), 1);
+            assert!(from.is_file() && std::fs::read_to_string(&to).unwrap() == "to");
+            drop(held);
+            let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(&to).unwrap();
+            assert_eq!(run(job(), true).errors.len(), 1);
+            assert!(from.is_file() && std::fs::read_to_string(&to).unwrap() == "to");
+            drop(held);
+            assert_eq!(dir.join("to").read_dir().unwrap().count(), 1);
+        }
+        let done = run(job(), true);
+        assert!(done.errors.is_empty(), "{done:?}");
+        assert!(!from.exists() && std::fs::read_to_string(&to).unwrap() == "from");
+        assert_eq!(dir.join("to").read_dir().unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

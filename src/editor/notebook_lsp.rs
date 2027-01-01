@@ -334,7 +334,7 @@ impl Editors {
     pub(super) fn cells_before(&mut self, ui: &mut Ui, id: u64, view: &mut View, buf: &mut Document, theme: &Theme, settings: &Settings) {
         view.marks.clear();
         let Some(mut shadow) = view.shadow.take() else { return };
-        if view.had_focus && view.editing && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. }))) {
+        if view.spot.in_cell && view.editing && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. }))) {
             let mut events = ui.input_mut(|i| std::mem::take(&mut i.events));
             let (count, since) = (events.len(), shadow.buf.version);
             self.popup_keys(&mut events, id, &mut shadow.buf, &mut shadow.tab);
@@ -387,7 +387,8 @@ impl Editors {
                     ctx.request_repaint();
                 }
             }
-            _ => self.intel.leave(id),
+            _ if g == self.active || self.active_tab().is_none_or(|(g, t)| self.groups[g].tabs[t].doc != id) => self.intel.leave(id),
+            _ => {}
         }
         let problems = shadow.buf.path.as_deref().map_or(&[][..], |p| self.lsp.diagnostics(p));
         let word = view.over.as_ref().and_then(|(cell, at, ..)| shadow.under(shadow.place(*cell, *at)?, problems));
@@ -568,7 +569,7 @@ mod tests {
         assert_eq!(editors.active_path(), Some(beside.clone()), "a real file with a similar name opens itself");
         assert_ne!(lsp::key(&beside), lsp::key(&cells));
 
-        editors.docs.get_mut(&id).unwrap().nb = Slot::Off;
+        editors.docs.get_mut(&id).unwrap().nb = Slot::Off(None);
         frame(&ctx, &mut editors, &settings, vec![], 1.6);
         assert_eq!(editors.lsp.counts(), (0, 0), "closing the notebook closes its document");
         std::fs::remove_dir_all(dir).unwrap();
