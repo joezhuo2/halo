@@ -51,20 +51,24 @@ pub fn away(path: &Path, root: &Path, seen: &Seen) -> Option<PathBuf> {
     follow(path, root, &|at| seen.borrow_mut().entry(at.to_path_buf()).or_insert_with(|| std::fs::read_link(at).ok()).clone())
 }
 
-pub fn is_dir(path: &Path, root: &Path, seen: &Seen) -> bool {
-    #[cfg(windows)]
-    if away(path, root, seen).is_some() {
-        use std::os::windows::fs::FileTypeExt;
-        return path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink_dir());
-    }
+#[cfg(windows)]
+fn folder_link(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| std::os::windows::fs::FileTypeExt::is_symlink_dir(&meta.file_type()))
+}
+
+#[cfg(not(windows))]
+fn folder_link(path: &Path) -> bool {
     path.is_dir()
 }
 
-#[cfg(test)]
+pub fn is_dir(path: &Path, root: &Path, seen: &Seen) -> bool {
+    if away(path, root, seen).is_some() { folder_link(path) } else { path.is_dir() }
+}
+
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
     fn a_link_chain_to_another_computer_is_found_without_going_there() {
         let links = [
