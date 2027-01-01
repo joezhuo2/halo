@@ -111,7 +111,7 @@ pub mod pool {
     const LIMIT: usize = 3;
     const LOOP: &str = r#"t=$(mktemp -d) || exit 1
 trap 'rm -rf "$t"' EXIT
-export GIT_TERMINAL_PROMPT=0
+export GIT_TERMINAL_PROMPT=0 SSH_ASKPASS_REQUIRE=force
 while IFS= read -r line; do
 eval "$line" >"$t/o" 2>"$t/e" </dev/null
 c=$?

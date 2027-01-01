@@ -234,6 +234,7 @@ fn output_within(mut command: std::process::Command, limit: Duration) -> std::io
         }
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
+            let _ = child.wait();
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -272,10 +273,44 @@ fn installed() -> std::io::Result<()> {
     Ok(())
 }
 
+const PLAIN: [&str; 12] = ["-c", "color.ui=false", "-c", "color.diff=false", "-c", "core.quotePath=false", "-c", "log.showSignature=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false"];
+const READS: [&str; 16] = ["blame", "cat-file", "config", "diff", "for-each-ref", "log", "ls-files", "ls-tree", "merge-base", "name-rev", "rev-list", "rev-parse", "show", "status", "symbolic-ref", "ls-remote"];
+
+pub fn plain(args: &[String]) -> Option<Vec<String>> {
+    let mut at = 0;
+    while let Some(option) = args.get(at).filter(|a| a.starts_with('-')) {
+        at += 1 + usize::from(option == "-c" || option == "-C");
+    }
+    let (verb, next) = (args.get(at)?.as_str(), args.get(at + 1).map(String::as_str));
+    let stash = verb == "stash" && matches!(next, Some("show" | "list"));
+    if !stash && !READS.contains(&verb) {
+        return None;
+    }
+    let (head, tail) = args.split_at(at + 1 + usize::from(stash));
+    let patch = matches!(verb, "diff" | "log" | "show") || (stash && next == Some("show"));
+    let quiet = patch.then(|| "--no-ext-diff".to_owned());
+    Some(PLAIN.map(str::to_owned).into_iter().chain(head.iter().cloned()).chain(quiet).chain(tail.iter().cloned()).collect())
+}
+
+fn surroundings(reads: bool, env: &[(&str, &str)], outer: Option<String>) -> Vec<(String, String)> {
+    let mut all = vec![("GIT_TERMINAL_PROMPT", "0"), ("SSH_ASKPASS_REQUIRE", "force")];
+    if reads {
+        all.push(("LANGUAGE", "C"));
+    }
+    all.extend_from_slice(env);
+    let shared = outer.filter(|o| !o.is_empty()).into_iter().chain(all.iter().map(|(name, _)| name.to_string())).collect::<Vec<_>>().join(":");
+    all.push(("WSLENV", &shared));
+    all.into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect()
+}
+
 fn output(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> (String, std::io::Result<Option<std::process::Output>>) {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let (wrapped, wrapped_args) = crate::wsl::wrap(Some(dir), program, &args);
-    let shown = format!("{wrapped} {}", wrapped_args.join(" ").replace('\n', " "));
+    let (wrapped, words) = crate::wsl::wrap(Some(dir), program, &args);
+    let shown = format!("{wrapped} {}", words.join(" ").replace('\n', " "));
+    let plain = (program == "git").then(|| plain(&args)).flatten();
+    let reads = plain.is_some();
+    let args = plain.unwrap_or(args);
+    let wrapped_args = crate::wsl::wrap(Some(dir), program, &args).1;
     let held = if program == "git" && args.first().is_some_and(|a| a == "init") { crate::trust::locked(dir) } else { crate::trust::withheld(dir) };
     if held {
         return (shown, Err(std::io::Error::other("this folder is not trusted")));
@@ -284,13 +319,18 @@ fn output(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env
         return (shown, Err(error));
     }
     #[cfg(windows)]
-    if let Some(output) = env.is_empty().then(|| crate::wsl::pool::run(dir, program, &args, limit)).flatten() {
-        return (shown, output);
+    if env.is_empty() && crate::wsl::parse(dir).is_some() {
+        let (program, args) = match reads {
+            true => ("env", ["LANGUAGE=C", program].map(str::to_owned).into_iter().chain(args).collect()),
+            false => (program, args),
+        };
+        if let Some(output) = crate::wsl::pool::run(dir, program, &args, limit) {
+            return (shown, output);
+        }
     }
     let mut command = std::process::Command::new(&wrapped);
     crate::login_path::apply(&mut command);
-    let shared: String = env.iter().map(|(name, _)| format!(":{name}")).collect();
-    command.args(wrapped_args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").envs(env.iter().copied()).env("WSLENV", format!("GIT_TERMINAL_PROMPT{shared}"));
+    command.args(wrapped_args).current_dir(dir).envs(surroundings(reads, env, std::env::var("WSLENV").ok()));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

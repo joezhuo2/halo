@@ -489,6 +489,70 @@ fn conflicted_files_are_not_committed_staged_or_discarded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn words(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+fn repo(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("halo-git-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    start_repo(&dir);
+    dir
+}
+
+fn start_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    for args in [&["init", "-q", "-b", "trunk"][..], &["config", "user.email", "t@example.com"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"]] {
+        exec(dir, args).unwrap();
+    }
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    exec(dir, &["add", "."]).unwrap();
+    exec(dir, &["commit", "-qm", "init"]).unwrap();
+}
+
+fn opened(roots: Vec<PathBuf>) -> Git {
+    let mut g = Git::new();
+    g.set_roots(roots, &egui::Context::default());
+    g.wait(|g| !g.loading() && g.top().is_some() && g.folder_repo.is_some());
+    g
+}
+
+fn rows(g: &Git, staged: bool) -> Vec<&str> {
+    g.changes(staged).iter().map(|c| c.path.as_str()).collect()
+}
+
+#[test]
+fn reading_commands_ignore_display_settings_and_others_are_left_alone() {
+    let args = |list: &[&str]| plain(&words(list)).map(|all| all[PLAIN.len()..].join(" "));
+    assert_eq!(args(&["-C", "/r", "show", "--format=", "abc"]).as_deref(), Some("-C /r show --no-ext-diff --format= abc"));
+    assert_eq!(args(&["--literal-pathspecs", "-c", "a=b", "log", "-n", "1"]).as_deref(), Some("--literal-pathspecs -c a=b log --no-ext-diff -n 1"));
+    assert_eq!(args(&["stash", "show", "--patch", "abc"]).as_deref(), Some("stash show --no-ext-diff --patch abc"));
+    assert_eq!(args(&["stash", "list"]).as_deref(), Some("stash list"));
+    assert_eq!(args(&["rev-parse", "HEAD"]).as_deref(), Some("rev-parse HEAD"));
+    for other in [&["commit", "-m", "log"][..], &["stash", "push"], &["stash"], &["pull"], &["-c"], &[]] {
+        assert_eq!(args(other), None, "{other:?}");
+    }
+    assert!(PLAIN.contains(&"log.showSignature=false"));
+
+    let value = |all: &[(String, String)], name: &str| all.iter().find(|v| v.0 == name).map(|v| v.1.clone());
+    let all = surroundings(true, &[("GIT_INDEX_FILE", "x")], Some("USER/u".into()));
+    assert_eq!(value(&all, "WSLENV").as_deref(), Some("USER/u:GIT_TERMINAL_PROMPT:SSH_ASKPASS_REQUIRE:LANGUAGE:GIT_INDEX_FILE"));
+    assert_eq!((value(&all, "LANGUAGE").as_deref(), value(&all, "SSH_ASKPASS_REQUIRE").as_deref()), (Some("C"), Some("force")));
+    let all = surroundings(false, &[], None);
+    assert_eq!((value(&all, "LANGUAGE"), value(&all, "WSLENV").as_deref()), (None, Some("GIT_TERMINAL_PROMPT:SSH_ASKPASS_REQUIRE")));
+
+    let dir = repo("display");
+    for (key, text) in [("color.ui", "always"), ("color.diff", "always"), ("diff.external", "echo"), ("diff.noprefix", "true"), ("log.showSignature", "true")] {
+        exec(&dir, &["config", key, text]).unwrap();
+    }
+    std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+    for text in [exec(&dir, &["diff"]).unwrap(), crate::history::diff_text(&dir, &words(&["diff", "HEAD"])).unwrap()] {
+        assert!(text.starts_with("diff --git a/a.txt b/a.txt\n") && text.contains("\n+two"), "{text}");
+    }
+    assert!(!exec(&dir, &["log", "-p"]).unwrap().contains('\u{1b}'));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn finds_the_folder_that_a_program_runs_from() {
     let dir = std::env::temp_dir().join(format!("halo-path-{}", std::process::id()));

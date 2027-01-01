@@ -196,7 +196,7 @@ pub fn diff_text(dir: &Path, args: &[String]) -> Result<String, String> {
 }
 
 pub fn no_index(args: &[String]) -> Result<String, String> {
-    let out = crate::terminal::hidden_command("git").args(args).current_dir(std::env::temp_dir()).output().map_err(|e| format!("Could not run git: {e}"))?;
+    let out = crate::terminal::hidden_command("git").args(crate::git::plain(args).unwrap_or_else(|| args.to_vec())).current_dir(std::env::temp_dir()).output().map_err(|e| format!("Could not run git: {e}"))?;
     if matches!(out.status.code(), Some(0 | 1)) {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
