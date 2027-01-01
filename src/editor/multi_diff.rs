@@ -1,3 +1,4 @@
+use crate::blame::filename;
 use crate::command::Command;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
@@ -25,13 +26,21 @@ pub struct FileDiff {
     pub lines: Vec<Line>,
 }
 
+fn header(rest: &str) -> String {
+    let half = rest.len() / 2;
+    let side = |part: Option<&str>, mark: &str| filename(part?).strip_prefix(mark).map(str::to_owned);
+    match side(rest.get(..half), "a/").filter(|a| side(rest.get(half + 1..), "b/").as_ref() == Some(a)) {
+        Some(path) => path,
+        None => rest.rsplit_once(" b/").map_or(rest, |(_, b)| b).to_owned(),
+    }
+}
+
 pub fn parse(text: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = vec![];
     let (mut old, mut new) = (1, 1);
     for raw in text.lines() {
         if let Some(rest) = raw.strip_prefix("diff --git ") {
-            let path = rest.rsplit_once(" b/").map_or(rest, |(_, b)| b);
-            files.push(FileDiff { path: path.to_owned(), ..FileDiff::default() });
+            files.push(FileDiff { path: header(rest), ..FileDiff::default() });
             continue;
         }
         let Some(file) = files.last_mut() else { continue };
@@ -41,9 +50,9 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
             file.lines.push(Line { kind: '@', old: None, new: None, text: raw.to_owned() });
         } else if file.lines.is_empty() {
             if let Some(from) = raw.strip_prefix("rename from ") {
-                file.from = Some(from.to_owned());
-            } else if let Some(to) = raw.strip_prefix("rename to ") {
-                file.path = to.to_owned();
+                file.from = Some(filename(from));
+            } else if let Some(to) = raw.strip_prefix("rename to ").or_else(|| raw.strip_prefix("copy to ")) {
+                file.path = filename(to);
             } else if raw.starts_with("Binary files") || raw == "GIT binary patch" {
                 file.binary = true;
             }
@@ -271,6 +280,15 @@ diff --git a/c.txt b/d.txt\nsimilarity index 90%\nrename from c.txt\nrename to d
         assert_eq!(lines, [('@', None, None), (' ', Some(3), Some(3)), ('-', Some(4), None), ('+', None, Some(4)), (' ', Some(5), Some(5))]);
         assert!(files[1].binary && files[1].lines.is_empty());
         assert_eq!((files[2].path.as_str(), files[2].from.as_deref(), files[2].lines.len()), ("d.txt", Some("c.txt"), 3));
+    }
+
+    #[test]
+    fn reads_names_with_accents_spaces_and_quotes() {
+        let text = "diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/a b/c d.txt b/a b/c d.txt\n@@ -1 +1 @@\n-x\n+y\n\
+diff --git \"a/q\\\"1.txt\" \"b/q\\\"2.txt\"\nsimilarity index 90%\nrename from \"q\\\"1.txt\"\nrename to \"q\\\"2.txt\"\n";
+        let files = parse(text);
+        assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["caf\u{e9}.txt", "a b/c d.txt", "q\"2.txt"]);
+        assert_eq!(files[2].from.as_deref(), Some("q\"1.txt"));
     }
 
     #[test]
