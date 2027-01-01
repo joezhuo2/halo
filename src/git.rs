@@ -99,6 +99,7 @@ const PR_FIELDS: &str = "number,title,headRefName,mergeable,reviewDecision,isDra
 #[derive(PartialEq, Eq, Debug)]
 struct Entry {
     path: String,
+    from: Option<String>,
     state: FileState,
     staged: Option<FileState>,
     unstaged: Option<FileState>,
@@ -111,6 +112,7 @@ struct Tree {
     unstaged: Vec<Change>,
     files: HashMap<String, FileState>,
     folders: HashMap<String, FileState>,
+    renamed: HashMap<String, String>,
 }
 
 struct Status {
@@ -126,6 +128,7 @@ struct Status {
     unstaged: Vec<Change>,
     files: HashMap<String, FileState>,
     folders: HashMap<String, FileState>,
+    renamed: HashMap<String, String>,
     nested: bool,
 }
 
@@ -670,9 +673,8 @@ fn parse_status(text: &str) -> (Option<String>, Option<(usize, usize)>, Vec<Entr
         }
         let (x, y) = (entry.as_bytes()[0], entry.as_bytes()[1]);
         let path = entry[3..].to_owned();
-        if x == b'R' || x == b'C' || y == b'R' || y == b'C' {
-            entries.next();
-        }
+        let source = [x, y].iter().any(|c| matches!(c, b'R' | b'C')).then(|| entries.next()).flatten();
+        let from = source.filter(|_| x == b'R').map(str::to_owned);
         let state = match (x, y) {
             (b'?', b'?') => FileState::Added,
             (b'!', b'!') => FileState::Ignored,
@@ -693,7 +695,7 @@ fn parse_status(text: &str) -> (Option<String>, Option<(usize, usize)>, Vec<Entr
             _ if x == b'?' => (None, Some(state)),
             _ => (side(x), side(y)),
         };
-        files.push(Entry { path, state, staged, unstaged });
+        files.push(Entry { path, from, state, staged, unstaged });
     }
     (branch, tracking, files)
 }
@@ -840,8 +842,11 @@ fn tree(top: &Path, text: &str) -> Tree {
     let top_key = key(top);
     let mut files = HashMap::new();
     let mut folders: HashMap<String, FileState> = HashMap::new();
-    let (mut staged, mut unstaged) = (vec![], vec![]);
-    for Entry { path, state, staged: x, unstaged: y } in entries {
+    let (mut staged, mut unstaged, mut renamed) = (vec![], vec![], HashMap::new());
+    for Entry { path, from, state, staged: x, unstaged: y } in entries {
+        if let Some(from) = from {
+            renamed.insert(path.clone(), from);
+        }
         if let Some(state) = x {
             staged.push(Change { path: path.clone(), state });
         }
@@ -864,7 +869,7 @@ fn tree(top: &Path, text: &str) -> Tree {
         }
         files.insert(full, state);
     }
-    Tree { branch, tracking, staged, unstaged, files, folders }
+    Tree { branch, tracking, staged, unstaged, files, folders, renamed }
 }
 
 fn load_status(root: &Path, known: Option<&Path>, details: bool, count: usize, early: &dyn Fn(Tree)) -> Result<Status, String> {
@@ -886,14 +891,14 @@ fn load_status(root: &Path, known: Option<&Path>, details: bool, count: usize, e
     let mut lines = top.lines();
     let top = crate::wsl::local(root, lines.next().unwrap_or_default().trim());
     let nested = lines.next().is_some_and(|p| !p.trim().is_empty());
-    let Tree { branch, tracking, staged, unstaged, files, folders } = tree(&top, &text?);
+    let Tree { branch, tracking, staged, unstaged, files, folders, renamed } = tree(&top, &text?);
     let branches = branches.unwrap_or_default().lines().map(str::to_owned).collect();
     let log = parse_log(&tracking.and(upstream_log.ok()).or(head_log.ok()).unwrap_or_default());
     let more = log.len() >= count;
     let unsynced = tracking.and(sides.ok()).map(|s| parse_sides(&s)).unwrap_or_default();
     let branch = branch.or_else(|| short.ok().map(|s| s.trim().to_owned())).unwrap_or_default();
     let details = details.then(|| loaded.unwrap_or_else(|| ops::load(&top)));
-    Ok(Status { details, top, branch, tracking, branches, log, unsynced, more, staged, unstaged, files, folders, nested })
+    Ok(Status { details, top, branch, tracking, branches, log, unsynced, more, staged, unstaged, files, folders, renamed, nested })
 }
 
 impl Git {
@@ -1168,7 +1173,7 @@ impl Git {
                     let keep = self.shifted || epoch != self.epoch;
                     if let Some(status) = self.status.as_mut().filter(|_| self.root.as_ref() == Some(&root)) {
                         if !keep {
-                            (status.staged, status.unstaged) = (tree.staged, tree.unstaged);
+                            (status.staged, status.unstaged, status.renamed) = (tree.staged, tree.unstaged, tree.renamed);
                         }
                         (status.files, status.folders, status.tracking) = (tree.files, tree.folders, tree.tracking);
                         status.branch = tree.branch.unwrap_or(std::mem::take(&mut status.branch));
@@ -1351,8 +1356,17 @@ impl Git {
 
     pub fn unstage(&mut self, paths: &[String]) {
         if !self.blocked() {
-            self.shift(paths, false);
-            self.act_on(&["--literal-pathspecs", "reset", "-q", "--"], paths);
+            let mut paths = paths.to_vec();
+            if paths.is_empty() && self.changes(false).iter().any(|c| c.state == FileState::Conflicted) {
+                paths = self.changes(true).iter().map(|c| c.path.clone()).collect();
+                if paths.is_empty() {
+                    return;
+                }
+            }
+            self.shift(&paths, false);
+            let sources: Vec<String> = self.status.iter().flat_map(|s| paths.iter().filter_map(|p| s.renamed.get(p))).cloned().collect();
+            paths.extend(sources);
+            self.act_on(&["--literal-pathspecs", "reset", "-q", "--"], &paths);
         }
     }
 

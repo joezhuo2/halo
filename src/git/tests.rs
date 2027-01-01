@@ -49,7 +49,7 @@ fn parses_porcelain_entries_and_renames() {
     assert_eq!(parse_branch("## No commits yet on main...origin/main [gone]").as_deref(), Some("main"));
     assert_eq!(parse_branch("## No commits yet on main").as_deref(), Some("main"));
     use FileState::*;
-    let entry = |path: &str, state, staged, unstaged| Entry { path: path.into(), state, staged, unstaged };
+    let entry = |path: &str, state, staged, unstaged| Entry { path: path.into(), from: (path == "b.rs").then(|| "old.rs".into()), state, staged, unstaged };
     assert_eq!(
         files,
         vec![
@@ -591,6 +591,41 @@ fn a_failed_pull_names_the_conflict_or_the_missing_setting() {
     assert_eq!(reason(true, "Updating 1..2", "From /r\n * branch trunk -> FETCH_HEAD\nerror: local changes"), "error: local changes");
     assert!(reason(false, "", "ssh_askpass: exec(x): No such file\nHost key verification failed.").starts_with(ASKED));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn unstaging_keeps_conflicts_and_takes_both_sides_of_a_rename() {
+    let dir = repo("unstage");
+    let git = |args: &[&str]| exec(&dir, args);
+    std::fs::write(dir.join("old.txt"), "some text\nthat is kept\n").unwrap();
+    git(&["add", "."]).unwrap();
+    git(&["commit", "-qm", "more"]).unwrap();
+    git(&["mv", "old.txt", "new.txt"]).unwrap();
+    let mut g = opened(vec![dir.clone()]);
+    assert_eq!(rows(&g, true), ["new.txt"]);
+    g.unstage(&["new.txt".into()]);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert_eq!((rows(&g, true), g.error()), (vec![], None));
+    assert!(git(&["diff", "--cached", "--name-only"]).unwrap().is_empty());
+    git(&["reset", "-q", "--hard"]).unwrap();
+    std::fs::remove_file(dir.join("new.txt")).unwrap();
+
+    for (branch, text) in [("side", "theirs\n"), ("trunk", "ours\n")] {
+        git(&["switch", "-q", if branch == "side" { "-c" } else { "--" }, branch]).unwrap();
+        std::fs::write(dir.join("a.txt"), text).unwrap();
+        std::fs::write(dir.join(format!("{branch}.txt")), text).unwrap();
+        git(&["add", "."]).unwrap();
+        git(&["commit", "-qm", text]).unwrap();
+    }
+    assert!(git(&["merge", "-q", "side"]).is_err());
+    g.refresh(&egui::Context::default());
+    g.wait(|g| !g.loading() && g.changes(false).iter().any(|c| c.state == FileState::Conflicted));
+    assert_eq!(rows(&g, true), ["side.txt"]);
+    g.unstage(&[]);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert!(git(&["status", "--porcelain"]).unwrap().contains("UU a.txt"));
+    assert_eq!(rows(&g, true), Vec::<&str>::new());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
