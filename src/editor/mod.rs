@@ -48,6 +48,7 @@ mod notebook_view;
 mod model_file;
 mod model_view;
 mod process_view;
+pub use process_view::has_children;
 pub mod profile;
 mod remote_view;
 mod open_tabs;

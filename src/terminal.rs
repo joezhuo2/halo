@@ -654,6 +654,17 @@ impl Terminal {
         (!self.is_alive()).then(|| self.shared.code.lock().unwrap().unwrap_or(-1))
     }
 
+    pub fn running(&self) -> Option<bool> {
+        let (seen, running) = { let integration = self.integration.lock().unwrap(); (integration.seen, integration.running()) };
+        match &self.profile {
+            _ if !self.is_alive() => Some(false),
+            None => Some(true),
+            Some(_) if seen || self.host.is_some() => Some(running),
+            Some(profile) if is_shell(&profile.program) => self.pid.and_then(crate::editor::has_children),
+            Some(_) => None,
+        }
+    }
+
     pub fn settle(&mut self) -> bool {
         let Some(code) = self.exit_code().filter(|_| self.task.is_none()) else { return true };
         let (seen, entered) = (self.integration.lock().unwrap().seen, self.shared.entered.load(Ordering::Relaxed));

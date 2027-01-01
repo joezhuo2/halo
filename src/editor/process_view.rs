@@ -122,6 +122,11 @@ fn sample(_root: u32) -> Vec<Raw> {
     parse_ps(&out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
 }
 
+pub fn has_children(pid: u32) -> Option<bool> {
+    let all = sample(pid);
+    all.iter().any(|p| p.pid == pid).then(|| all.iter().any(|p| p.ppid == pid && p.pid != pid))
+}
+
 fn rows(all: &[Raw], root: u32, before: &HashMap<u32, f64>, elapsed: f64, cores: f64) -> Vec<Row> {
     let usage = |p: &Raw| before.get(&p.pid).map_or(0.0, |was| ((p.cpu - was).max(0.0) / elapsed / cores * 100.0) as f32);
     tree(all, root).into_iter().map(|(depth, p)| Row { pid: p.pid, depth, name: p.name.clone(), cpu: usage(p), mem: p.mem }).collect()

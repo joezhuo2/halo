@@ -1043,3 +1043,24 @@ fn a_program_or_a_shell_that_failed_to_start_leaves_its_output_on_screen() {
     assert_eq!([shell(program, "exit 3", ""), shell(program, "exit 0", ""), shell(program, "exit 3", "\r")], [1, 0, 0]);
     assert!(is_shell(r#""C:\Program Files\PowerShell\7\pwsh.exe""#) && !is_shell("ssh.exe") && !is_shell("wsl.exe"));
 }
+
+#[test]
+fn a_running_program_survives_a_folder_change_and_is_not_typed_into_by_run_file() {
+    let (mut panel, settings, ctx) = panel_of(&[1]);
+    let wait = if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "sleep 30" };
+    panel.run(wait, &settings, None, &ctx);
+    assert!(wait_for(|| panel.groups[1].panes[0].running() == Some(true)));
+    panel.run("echo halo-next", &settings, None, &ctx);
+    assert!(panel.groups.len() == 3 && panel.active == 2);
+    let (program, flag) = if cfg!(windows) { ("cmd.exe", "/c") } else { ("sh", "-c") };
+    let task = |panel: &mut BottomPanel, label: &str, line: &str| panel.run_task(label, (program, &[flag.to_owned(), line.to_owned()]), &Default::default(), None, false, &ctx).unwrap();
+    let (done, _) = (task(&mut panel, "done", "echo x"), task(&mut panel, "going", wait));
+    assert!(wait_for(|| panel.task_pane(done).unwrap().exit_code().is_some()));
+    panel.finish_task(done, "done", Some(0));
+    panel.launch("SSH", program, &[flag.to_owned(), wait.to_owned()], None, &[], &ctx).unwrap();
+    assert!(wait_for(|| panel.groups[2].panes[0].running() == Some(false)));
+    assert_eq!(panel.busy_terminals().len(), 2);
+    panel.leave_folder();
+    let left: Vec<_> = panel.groups.iter().flat_map(|g| &g.panes).map(|p| p.name.as_str()).collect();
+    assert_eq!(left, ["test", "going", "SSH"]);
+}

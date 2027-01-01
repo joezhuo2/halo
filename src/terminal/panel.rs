@@ -141,9 +141,7 @@ impl ProblemFilter {
     }
 }
 
-fn busy(p: &Terminal) -> bool {
-    p.is_alive() && p.integration.lock().unwrap().running()
-}
+
 
 impl BottomPanel {
     pub fn new() -> Self {
@@ -286,13 +284,13 @@ impl BottomPanel {
     }
 
     pub fn run_shell(&self, settings: &Settings, cwd: Option<&Path>) -> crate::shell::Shell {
-        let running = self.groups.iter().flat_map(|g| &g.panes).find(|p| Some(p.id) == self.run_id && p.is_alive()).and_then(|p| p.profile.clone());
+        let running = self.groups.iter().flat_map(|g| &g.panes).find(|p| Some(p.id) == self.run_id && p.is_alive() && p.running() != Some(true)).and_then(|p| p.profile.clone());
         running.or_else(|| self.profile(settings, cwd)).map_or(crate::shell::Shell::Posix, |p| crate::shell::Shell::of(&p.program))
     }
 
     pub fn run(&mut self, line: &str, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
         let find = |groups: &[Group], id: Option<u64>| {
-            let pane = |g: &Group| g.panes.iter().position(|p| Some(p.id) == id && p.is_alive());
+            let pane = |g: &Group| g.panes.iter().position(|p| Some(p.id) == id && p.is_alive() && p.running() != Some(true));
             groups.iter().enumerate().find_map(|(index, g)| Some((index, pane(g)?)))
         };
         self.configure(settings);
@@ -358,11 +356,11 @@ impl BottomPanel {
     }
 
     pub fn busy_terminals(&self) -> Vec<String> {
-        self.groups.iter().flat_map(|g| &g.panes).filter(|p| p.task.is_none() && busy(p)).map(Terminal::title).collect()
+        self.groups.iter().flat_map(|g| &g.panes).filter(|p| p.task.is_none() && p.running() != Some(false)).map(Terminal::title).collect()
     }
 
     pub fn leave_folder(&mut self) {
-        self.keep(|p| p.task.is_some() || busy(p));
+        self.keep(|p| if p.task.is_some() { !p.settled } else { p.running() != Some(false) });
         self.prune();
         self.started = false;
     }
@@ -379,7 +377,7 @@ impl BottomPanel {
         let Some((g, p)) = self.task_position(|t| t.id == id) else { return };
         let pane = &mut self.groups[g].panes[p];
         let status = code.map_or("terminated".to_owned(), |c| format!("exit {c}"));
-        pane.name = format!("{label} ({status})");
+        (pane.name, pane.settled) = (format!("{label} ({status})"), true);
         pane.note(&format!("\r\n\x1b[2m[Task {label} finished: {status}]\x1b[0m\r\n"));
     }
 
