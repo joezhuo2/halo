@@ -413,6 +413,24 @@ pub fn is_hash(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn restore(top: &Path, paths: &[String]) -> Result<(), String> {
+    let all = |command: &[&'static str], paths: &[String]| exec(top, &command.iter().copied().chain(paths.iter().map(String::as_str)).collect::<Vec<_>>());
+    for paths in paths.chunks(PATHS) {
+        all(&["--literal-pathspecs", "checkout", "--"], paths)?;
+        let listed = all(&["--literal-pathspecs", "ls-files", "-s", "-z", "--"], paths)?;
+        let modules: Vec<String> = listed.split('\0').filter(|l| l.starts_with("160000 ")).filter_map(|l| l.split_once('\t')).map(|(_, path)| path.to_owned()).collect();
+        if modules.is_empty() {
+            continue;
+        }
+        all(&["--literal-pathspecs", "submodule", "update", "--"], &modules)?;
+        let left = all(&["--literal-pathspecs", "diff", "--name-only", "-z", "--"], &modules)?;
+        if !left.is_empty() {
+            return Err(format!("{} has changes of its own. Open that folder to discard them.", left.trim_end_matches('\0').replace('\0', ", ")));
+        }
+    }
+    Ok(())
+}
+
 fn prune(top: &Path, removed: &[PathBuf]) {
     for path in removed {
         for dir in path.ancestors().skip(1).take_while(|d| *d != top && d.starts_with(top)) {
@@ -1413,10 +1431,7 @@ impl Git {
                     return Err(format!("Could not move to the recycle bin, so nothing else was discarded: {}", left.join(", ")));
                 }
             }
-            for paths in tracked.chunks(PATHS) {
-                exec(&top, &["--literal-pathspecs", "checkout", "--"].into_iter().chain(paths.iter().map(String::as_str)).collect::<Vec<_>>())?;
-            }
-            Ok(None)
+            restore(&top, &tracked).map(|()| None)
         });
     }
 

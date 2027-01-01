@@ -657,6 +657,31 @@ fn new_folders_list_their_files_and_respect_a_hidden_untracked_setting() {
 }
 
 #[test]
+fn discards_a_moved_submodule_and_reports_one_with_its_own_changes() {
+    let (dir, source) = (repo("submodule"), repo("submodule-source"));
+    let git = |args: &[&str]| exec(&dir, args).unwrap();
+    git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "--", source.to_str().unwrap(), "lib"]);
+    git(&["commit", "-qm", "add lib"]);
+    let lib = dir.join("lib");
+    for args in [&["config", "user.email", "t@example.com"][..], &["config", "user.name", "t"], &["commit", "-q", "--allow-empty", "-m", "moved"]] {
+        exec(&lib, args).unwrap();
+    }
+    let mut g = opened(vec![dir.clone()]);
+    g.wait(|g| g.changes(false).len() == 1);
+    g.discard(&[]);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(false).is_empty());
+    assert_eq!(g.error(), None);
+    std::fs::write(lib.join("a.txt"), "edited\n").unwrap();
+    g.refresh(&egui::Context::default());
+    g.wait(|g| !g.loading() && g.changes(false).len() == 1);
+    g.discard(&["lib".into()]);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert!(g.error().is_some_and(|e| e.contains("lib has changes of its own")), "{:?}", g.error());
+    assert_eq!(std::fs::read_to_string(lib.join("a.txt")).unwrap(), "edited\n");
+    [dir, source].iter().for_each(|d| drop(std::fs::remove_dir_all(d)));
+}
+
+#[test]
 fn finds_the_folder_that_a_program_runs_from() {
     let dir = std::env::temp_dir().join(format!("halo-path-{}", std::process::id()));
     let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
