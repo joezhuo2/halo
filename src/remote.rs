@@ -554,18 +554,19 @@ impl Remote {
         let wire = Wire { host: host.to_owned(), seq: self.next, tx: self.tx.clone(), ctx: ctx.clone() };
         let base = dir.to_owned();
         std::thread::spawn(move || {
-            let (mut reader, mut batch, mut line, mut any) = (BufReader::new(out), vec![], vec![], false);
+            let (mut reader, mut batch, mut line, mut ended) = (BufReader::new(out), vec![], vec![], false);
             while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-                batch.extend(proto::parse_hit(&base, String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r'])));
+                let text = String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']).to_owned();
+                ended |= text == proto::SEARCHED;
+                batch.extend(proto::parse_hit(&base, &text));
                 line.clear();
                 if batch.len() >= 64 || (reader.buffer().is_empty() && !batch.is_empty()) {
-                    any = true;
                     wire.send(Event::Hits(std::mem::take(&mut batch)));
                 }
             }
             let mut text = String::new();
             let _ = BufReader::new(err).read_to_string(&mut text);
-            wire.send(Event::Searched((!any && !text.trim().is_empty()).then(|| last_line(&text, ""))));
+            wire.send(Event::Searched((!ended).then(|| last_line(&text, "The connection ended."))));
         });
         (self.hits, self.hits_note, self.hits_at) = (vec![], None, (host.to_owned(), dir.to_owned()));
         self.search = Some((self.next, Kill(child)));
@@ -1399,6 +1400,23 @@ mod tests {
         app.remote.disconnect("local");
         app.editors.held.clear();
         app.remote.files.clear();
+    }
+
+    #[test]
+    fn a_warning_from_ssh_is_not_a_failed_search() {
+        let Some(sh) = local_sh() else { return };
+        let dir = temp("warn");
+        std::fs::write(dir.join("a.txt"), "hay").unwrap();
+        for (script, error) in [("echo careful >&2; exec sh -s", None), ("echo denied >&2; exit 255", Some("denied"))] {
+            let ctx = egui::Context::default();
+            let mut remote = Remote { config: Some(vec![]), query: "needle".into(), ..Default::default() };
+            remote.connect("warn", Arc::new(Local(sh.clone(), Some(script))), false, &ctx);
+            remote.links[0].state = State::Ready(Info::default());
+            remote.start_search("warn", &posix(&dir), &ctx).unwrap();
+            let Some(Event::Searched(found)) = pump(&mut remote, |e| matches!(e, Event::Searched(_))) else { panic!("the search did not end") };
+            assert_eq!(found.as_deref(), error);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

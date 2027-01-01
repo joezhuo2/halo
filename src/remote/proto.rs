@@ -7,6 +7,8 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 pub const LIMIT: u64 = 256 << 20;
 pub const HITS: usize = 2000;
+pub const ENTRIES: usize = 10_000;
+pub const SEARCHED: &str = "searched";
 const CHUNK: usize = 16 << 10;
 const REQUIRED: [&str; 9] = ["cat", "cp", "mv", "rm", "mkdir", "rmdir", "ls", "head", "stat"];
 
@@ -327,7 +329,7 @@ pub fn parse_hit(dir: &str, line: &str) -> Option<Hit> {
 
 pub fn search_script(dir: &str, needle: &str, exclude_git: bool) -> Result<String, String> {
     let exclude = if exclude_git { " --exclude-dir=.git" } else { "" };
-    Ok(format!("cd -- {} || exit 1\ngrep -rnIiF{exclude} -e {} . 2>/dev/null | head -n {HITS}\n", arg(dir)?, shell_quote(needle)))
+    Ok(format!("cd -- {} || exit 1\ngrep -rnIiF{exclude} -e {} . 2>/dev/null | head -n {HITS}\necho {SEARCHED}\n", arg(dir)?, shell_quote(needle)))
 }
 
 pub fn spawn(mut command: Command) -> Result<Child, String> {
