@@ -164,16 +164,16 @@ struct Doc {
     guess: (u64, bool),
     syntax: syntax::Syntax,
     nb: notebook_view::Slot,
-    cells: (u64, Vec<usize>),
+    cells: (u64, Vec<usize>, bool),
     share: Option<share::Mark>,
     asm: Option<Box<asm::View>>,
 }
 
 impl Doc {
     fn refresh_cells(&mut self) {
-        if self.cells.0 != self.buf.version {
-            let lines = if crate::python::is_python(self.buf.path.as_deref()) && !self.buf.large { notebook::marker_lines(&self.buf.rope) } else { vec![] };
-            self.cells = (self.buf.version, lines);
+        let python = crate::python::is_python(self.buf.path.as_deref()) && !self.buf.large;
+        if self.cells.0 != self.buf.version || self.cells.2 != python {
+            self.cells = (self.buf.version, if python { notebook::marker_lines(&self.buf.rope) } else { vec![] }, python);
         }
     }
 
@@ -536,7 +536,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None , transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default(), asm: None });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![], false), share: None , transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default(), asm: None });
         id
     }
 
