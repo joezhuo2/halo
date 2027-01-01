@@ -5,6 +5,17 @@ pub enum Fix {
     FreePort(u16),
 }
 
+fn name(text: &str) -> bool {
+    !text.is_empty() && !text.starts_with('-') && text.chars().all(|c| c.is_alphanumeric() || "._-".contains(c))
+}
+
+fn push(line: &str) -> bool {
+    match line.split(' ').collect::<Vec<_>>()[..] {
+        ["git", "push", "--set-upstream" | "-u", remote, branch] => name(remote) && branch.split(['/', '+', '#', '@', '=']).all(|part| part.is_empty() || name(part)) && !branch.starts_with(['/', '#', '@', '=', '+']),
+        _ => false,
+    }
+}
+
 fn port_in(line: &str) -> Option<u16> {
     let after = |key: &str| line.find(key).map(|i| &line[i + key.len()..]);
     let digits = |text: &str| text.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok().filter(|p| *p > 0);
@@ -14,14 +25,15 @@ fn port_in(line: &str) -> Option<u16> {
 pub fn find(line: &str, output: &str) -> Vec<(String, Fix)> {
     let mut fixes = vec![];
     let lines: Vec<&str> = output.lines().map(str::trim).collect();
-    if let Some(push) = lines.iter().find(|l| l.starts_with("git push --set-upstream ") || l.starts_with("git push -u ")) {
+    if let Some(push) = lines.iter().find(|l| push(l)) {
         fixes.push((format!("Run: {push}"), Fix::Run(push.to_string())));
     }
     if output.contains("is not a git command")
+        && !line.contains('\n')
         && let Some(at) = lines.iter().position(|l| l.starts_with("The most similar command"))
     {
         let words: Vec<&str> = line.split_whitespace().collect();
-        for similar in lines[at + 1..].iter().take_while(|l| !l.is_empty() && !l.contains(' ')).take(3) {
+        for similar in lines[at + 1..].iter().take_while(|l| name(l)).take(3) {
             let fixed: Vec<&str> = words.iter().enumerate().map(|(i, w)| if i == 1 { *similar } else { *w }).collect();
             let fixed = fixed.join(" ");
             fixes.push((format!("Run: {fixed}"), Fix::Run(fixed)));
@@ -57,5 +69,16 @@ mod tests {
         assert_eq!(find("npm start", busy), vec![("Free port 3000".into(), Fix::FreePort(3000))]);
         assert_eq!(port_in("OSError: [Errno 98] Address already in use on port 8000"), Some(8000));
         assert!(find("ls", "a\nb\n").is_empty());
+    }
+
+    #[test]
+    fn text_in_output_cannot_add_to_the_command_of_a_fix() {
+        let pushed = |args: &str| !find("git push", &format!("git push {args}\n")).is_empty();
+        assert!(pushed("--set-upstream origin feat/a-b_1.2") && pushed("-u my-fork fix/#12") && pushed("-u origin größe"));
+        for args in ["-u origin a; calc", "-u origin a;calc", "-u origin $(calc)", "-u origin a b", "-u origin --force", "-u origin +main", "-u --exec=calc a", "-u https://evil.example/x main", "-u ../x main", "--force origin main"] {
+            assert!(!pushed(args), "{args}");
+        }
+        let typo = |word: &str| find("git stauts", &format!("git: 'stauts' is not a git command.\n\nThe most similar command is\n\t{word}\n")).len();
+        assert_eq!([typo("status"), typo("cherry-pick"), typo("status;calc"), typo("$(calc)"), typo("-c")], [1, 1, 0, 0, 0]);
     }
 }
