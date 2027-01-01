@@ -9,8 +9,8 @@ pub(super) type Cache = (Option<u64>, Vec<FoldRange>);
 
 pub(super) fn cached<'a>(buf: &Document, lang: &Lang, cache: &'a mut Cache) -> &'a [FoldRange] {
     if cache.0 != Some(buf.version) {
-        let (open, close) = comment_tokens(buf.path.as_deref());
-        let (line_comment, block) = (close.is_none().then_some(open), block_tokens(buf.path.as_deref()));
+        let (open, close) = comment_tokens(buf.kind_path());
+        let (line_comment, block) = (close.is_none().then_some(open), block_tokens(buf.kind_path()));
         if !cache.0.is_some_and(|since| buf.unchanged(since, |line| shape(line, line_comment, block))) {
             let lines: Vec<Cow<str>> = buf.rope.lines().map(Cow::from).collect();
             cache.1 = ranges(&lines, lang.folding.as_deref(), line_comment, block);

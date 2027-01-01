@@ -186,6 +186,7 @@ type EditList = Vec<(usize, usize, String)>;
 pub struct Document {
     pub rope: Rope,
     pub path: Option<PathBuf>,
+    pub guest_path: Option<PathBuf>,
     pub title: String,
     pub crlf: bool,
     pub encoding: Encoding,
@@ -508,6 +509,7 @@ impl Document {
         Self {
             rope: Rope::from_str(text),
             path: None,
+            guest_path: None,
             title,
             crlf: cfg!(windows),
             encoding: Encoding::Utf8,
@@ -592,8 +594,11 @@ impl Document {
         true
     }
 
-    pub fn save(&mut self) -> Result<Vec<u8>, String> {
-        let Some(path) = self.path.clone() else { return Err("No file name.".into()) };
+    pub fn kind_path(&self) -> Option<&Path> {
+        self.path.as_deref().or(self.guest_path.as_deref())
+    }
+
+    pub(super) fn bytes(&self, name: &str) -> Result<Vec<u8>, String> {
         let mut text = self.rope.to_string();
         if self.crlf {
             text = text.replace('\n', "\r\n");
@@ -601,9 +606,14 @@ impl Document {
         if self.encoding == Encoding::Latin1
             && let Some(c) = text.chars().find(|c| *c as u32 > 0xFF)
         {
-            return Err(format!("Cannot save {}: {} cannot hold \"{c}\". Pick UTF-8 in the status bar and save again.", file_name(&path), self.encoding.label()));
+            return Err(format!("Cannot save {name}: {} cannot hold \"{c}\". Pick UTF-8 in the status bar and save again.", self.encoding.label()));
         }
-        let bytes = self.encoding.encode(&text);
+        Ok(self.encoding.encode(&text))
+    }
+
+    pub fn save(&mut self) -> Result<Vec<u8>, String> {
+        let Some(path) = self.path.clone() else { return Err("No file name.".into()) };
+        let bytes = self.bytes(&file_name(&path))?;
         crate::wsl::write_file(&path, &bytes).map_err(|e| format!("Cannot save {}: {e}", file_name(&path)))?;
         self.saved = self.version;
         self.disk = disk_time(&path);
@@ -953,6 +963,12 @@ impl Document {
         (self.nodes[len].next, self.cur) = (None, len);
     }
 
+    pub(super) fn forget_undo(&mut self) {
+        if !self.has_results() {
+            (self.nodes, self.cur) = (vec![root_node()], 0);
+        }
+    }
+
     pub fn fix_after(&mut self, sels: &[Sel]) {
         if self.cur != 0 {
             self.nodes[self.cur].t.after = sels.to_vec();
@@ -960,7 +976,7 @@ impl Document {
     }
 
     pub fn undo(&mut self, sels: &mut Vec<Sel>) -> bool {
-        if self.cur == 0 {
+        if self.cur == 0 || self.read_only {
             return false;
         }
         let (i, node) = (self.cur, &self.nodes[self.cur]);
@@ -974,7 +990,7 @@ impl Document {
     }
 
     pub fn redo(&mut self, sels: &mut Vec<Sel>) -> bool {
-        let Some(i) = self.nodes[self.cur].next else { return false };
+        let Some(i) = self.nodes[self.cur].next.filter(|_| !self.read_only) else { return false };
         let node = &self.nodes[i];
         let line = replay(&mut self.rope, &node.t.changes, true);
         *sels = node.t.after.clone();
@@ -985,7 +1001,7 @@ impl Document {
     }
 
     pub fn undo_goto(&mut self, target: usize, sels: &mut Vec<Sel>) -> bool {
-        if target >= self.nodes.len() || target == self.cur {
+        if target >= self.nodes.len() || target == self.cur || self.read_only {
             return false;
         }
         let mut path = vec![target];

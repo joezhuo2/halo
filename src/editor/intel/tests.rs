@@ -66,6 +66,33 @@ fn finds_the_problem_under_a_position() {
     assert!(![(0, 1), (1, 3), (2, 2), (3, 2)].into_iter().any(|at| problem_at(&problems, at)));
 }
 
+#[test]
+fn a_guest_save_formats_like_the_hosts_save_and_reports_when_it_is_done() {
+    let dir = std::env::temp_dir().join(format!("halo-share-format-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.py");
+    std::fs::write(&path, "x=1\n").unwrap();
+    let ctx = egui::Context::default();
+    let settings = Settings { servers: [("py".to_owned(), "fake".to_owned())].into(), format_on_save: true, ..Settings::default() };
+    let mut editors = Editors::new();
+    editors.lsp.configure(&settings, None);
+    let (out, back) = editors.lsp.fake(&path, json!({"documentFormattingProvider": true}));
+    editors.open(&path);
+    editors.finish_loads();
+    run(&ctx, &mut editors, &settings, vec![], 1.0);
+    editors.share_load(4, &path, 100).unwrap().unwrap();
+    assert_eq!(editors.share_save_host(4, &ctx), None);
+    assert!(editors.take_share_saved().is_empty());
+    let asked = out.try_iter().filter_map(|frame| serde_json::from_str::<Value>(frame.split("\r\n\r\n").nth(1)?).ok()).find(|m| m["method"] == "textDocument/formatting").unwrap();
+    back.send(json!({"id": asked["id"], "result": [{"range": lsp::range_json((0, 0), (0, 3)), "newText": "x = 1"}]})).unwrap();
+    run(&ctx, &mut editors, &settings, vec![], 1.1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap().trim_end(), "x = 1");
+    assert_eq!(editors.take_share_saved(), [(4, Ok(()))]);
+    assert_eq!(editors.take_saved_files(), [(path, false)]);
+    assert!(!out.try_iter().any(|frame| frame.contains("didSave")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn run(ctx: &egui::Context, editors: &mut Editors, settings: &Settings, events: Vec<Event>, t: f64) {
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), events, focused: true, time: Some(t), ..Default::default() };
     ctx.run_ui(input, |ui| editors.ui(ui, &Theme::dark(), settings, &crate::git::Git::new(), &mut vec![])).textures_delta.clear();

@@ -22,6 +22,10 @@ const NAME: &str = "halo-live-share";
 const FLOOD: (u32, usize) = (2000, 32 << 20);
 const PENDING: usize = 16;
 const HELLO: usize = 4096;
+const PING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+const SILENT: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 25 });
+const QUEUE: usize = 128 << 20;
+const BUSY: usize = 16 << 20;
 
 pub enum Event<M> {
     Joined(u32, String, Link),
@@ -33,15 +37,29 @@ pub enum Event<M> {
 pub struct Link {
     tx: Sender<Vec<u8>>,
     stop: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
+    queued: Arc<AtomicUsize>,
     cap: usize,
 }
 
 impl Link {
+    pub fn expect_pings(&self) {
+        self.alive.store(true, Relaxed);
+    }
+
+    pub fn busy(&self) -> bool {
+        self.queued.load(Relaxed) > BUSY
+    }
+
     pub fn send(&self, msg: &impl serde::Serialize) -> bool {
         wire::frame(msg, self.cap).is_some_and(|bytes| self.raw(bytes))
     }
 
     pub fn raw(&self, bytes: Vec<u8>) -> bool {
+        if self.queued.fetch_add(bytes.len(), Relaxed) + bytes.len() > QUEUE {
+            self.stop.store(true, Relaxed);
+            return false;
+        }
         self.tx.send(bytes).is_ok()
     }
 }
@@ -131,13 +149,25 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
-fn handshake(conn: &mut Connection, sock: &mut TcpStream, stop: &AtomicBool) -> io::Result<()> {
-    let until = Instant::now() + HANDSHAKE;
+fn handshake(conn: &mut Connection, sock: &mut TcpStream, stop: &AtomicBool, wait: Duration) -> io::Result<()> {
+    let until = Instant::now() + wait;
     while conn.is_handshaking() {
-        match conn.complete_io(sock) {
+        if Instant::now() > until || stop.load(Relaxed) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        flush(conn, sock)?;
+        if !conn.is_handshaking() {
+            break;
+        }
+        match conn.read_tls(sock) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(_) => {}
-            Err(e) if timed_out(&e) && Instant::now() < until && !stop.load(Relaxed) => {}
+            Err(e) if timed_out(&e) => continue,
             Err(e) => return Err(e),
+        }
+        if let Err(e) = conn.process_new_packets() {
+            let _ = flush(conn, sock);
+            return Err(io::Error::new(io::ErrorKind::InvalidData, e));
         }
     }
     flush(conn, sock)
@@ -151,18 +181,34 @@ fn flush(conn: &mut Connection, sock: &mut TcpStream) -> io::Result<()> {
     sock.write_all(&out)
 }
 
-fn pump(conn: &Mutex<Connection>, sock: &mut TcpStream, frames: &mut Frames) -> io::Result<(bool, bool)> {
+fn deliver(sock: &mut TcpStream, mut out: &[u8], ending: impl Fn() -> bool) -> io::Result<()> {
+    let mut until = None;
+    while !out.is_empty() {
+        if ending() && Instant::now() > *until.get_or_insert_with(|| Instant::now() + HANDSHAKE) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match sock.write(&out[..out.len().min(64 * 1024)]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => out = &out[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn pump(conn: &Mutex<Connection>, sock: &mut TcpStream, frames: &mut Frames) -> io::Result<Option<(bool, bool)>> {
     let mut early = vec![];
     let _ = lock(conn).reader().read_to_end(&mut early);
     if !early.is_empty() {
         frames.push(&early);
-        return Ok((false, false));
+        return Ok(Some((false, false)));
     }
     let mut buf = [0u8; 16 * 1024];
     let n = match sock.read(&mut buf) {
         Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
         Ok(n) => n,
-        Err(e) if timed_out(&e) => return Ok((false, false)),
+        Err(e) if timed_out(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
     let mut conn = lock(conn);
@@ -174,7 +220,7 @@ fn pump(conn: &Mutex<Connection>, sock: &mut TcpStream, frames: &mut Frames) -> 
         closed = state.peer_has_closed();
     }
     frames.push(&plain);
-    Ok((conn.wants_write(), closed))
+    Ok(Some((conn.wants_write(), closed)))
 }
 
 fn describe(e: &io::Error) -> String {
@@ -190,18 +236,20 @@ struct Reader<M> {
     flood: bool,
     events: Sender<Event<M>>,
     stop: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
+    queued: Arc<AtomicUsize>,
     wake: Sender<Vec<u8>>,
 }
 
 impl<M: DeserializeOwned> Reader<M> {
     fn new(id: u32, cap: usize, flood: bool, events: Sender<Event<M>>, link: &Link) -> Self {
-        Self { id, cap, flood, events, stop: link.stop.clone(), wake: link.tx.clone() }
+        Self { id, cap, flood, events, stop: link.stop.clone(), alive: link.alive.clone(), queued: link.queued.clone(), wake: link.tx.clone() }
     }
 
     fn run(self, conn: Conn, mut sock: TcpStream, mut frames: Frames, shared: Shared) {
         let mut window = (Instant::now(), 0u32, 0usize);
-        let mut closed = false;
-        let reason = 'run: loop {
+        let (mut closed, mut heard) = (false, Instant::now());
+        let mut reason = 'run: loop {
             let mut delivered = false;
             loop {
                 let body = match frames.next(self.cap) {
@@ -217,6 +265,9 @@ impl<M: DeserializeOwned> Reader<M> {
                     if window.1 > FLOOD.0 || window.2 > FLOOD.1 {
                         break 'run "sent too many messages".into();
                     }
+                }
+                if body == wire::PING {
+                    continue;
                 }
                 let msg = match serde_json::from_slice::<M>(&body) {
                     Ok(msg) => msg,
@@ -237,8 +288,10 @@ impl<M: DeserializeOwned> Reader<M> {
                 break "closed".into();
             }
             match pump(&conn, &mut sock, &mut frames) {
-                Ok((wants, done)) => {
-                    closed = done;
+                Ok(None) if self.alive.load(Relaxed) && heard.elapsed() > SILENT => break "the other side stopped responding".into(),
+                Ok(None) => {}
+                Ok(Some((wants, done))) => {
+                    (closed, heard) = (done, Instant::now());
                     if wants {
                         let _ = self.wake.send(vec![]);
                     }
@@ -246,16 +299,29 @@ impl<M: DeserializeOwned> Reader<M> {
                 Err(e) => break describe(&e),
             }
         };
+        if self.queued.load(Relaxed) > QUEUE {
+            reason = "could not keep up with the session".into();
+            let _ = sock.shutdown(Shutdown::Both);
+        }
         let _ = self.events.send(Event::Gone(self.id, reason));
         shared.repaint();
     }
 }
 
-fn write_loop(conn: Conn, mut sock: TcpStream, rx: Receiver<Vec<u8>>, stop: Arc<AtomicBool>, shared: Shared) {
-    loop {
+fn write_loop(conn: Conn, mut sock: TcpStream, rx: Receiver<Vec<u8>>, stop: Arc<AtomicBool>, alive: Arc<AtomicBool>, queued: Arc<AtomicUsize>, shared: Shared) {
+    let ending = || stop.load(Relaxed) || shared.stop.load(Relaxed);
+    let mut last = Instant::now();
+    while queued.load(Relaxed) <= QUEUE {
         let msg = match rx.recv_timeout(TICK) {
             Ok(msg) => msg,
-            Err(RecvTimeoutError::Timeout) if !stop.load(Relaxed) && !shared.stop.load(Relaxed) => continue,
+            Err(RecvTimeoutError::Timeout) if !ending() => {
+                if !alive.load(Relaxed) || last.elapsed() < PING {
+                    continue;
+                }
+                let ping = [&(wire::PING.len() as u32).to_be_bytes(), wire::PING].concat();
+                queued.fetch_add(ping.len(), Relaxed);
+                ping
+            }
             Err(_) => break,
         };
         let mut out = vec![];
@@ -266,9 +332,11 @@ fn write_loop(conn: Conn, mut sock: TcpStream, rx: Receiver<Vec<u8>>, stop: Arc<
             }
             while conn.wants_write() && conn.write_tls(&mut out).is_ok() {}
         }
-        if sock.write_all(&out).is_err() {
+        if deliver(&mut sock, &out, ending).is_err() {
             break;
         }
+        queued.fetch_sub(msg.len(), Relaxed);
+        last = Instant::now();
     }
     let mut out = vec![];
     {
@@ -276,7 +344,7 @@ fn write_loop(conn: Conn, mut sock: TcpStream, rx: Receiver<Vec<u8>>, stop: Arc<
         conn.send_close_notify();
         while conn.wants_write() && conn.write_tls(&mut out).is_ok() {}
     }
-    let _ = sock.write_all(&out);
+    let _ = deliver(&mut sock, &out, ending);
     let _ = sock.shutdown(Shutdown::Both);
 }
 
@@ -286,11 +354,11 @@ fn split(mut conn: Connection, sock: &TcpStream, cap: usize, shared: &Shared) ->
     conn.set_buffer_limit(None);
     let conn = Arc::new(Mutex::new(conn));
     let (tx, rx) = channel();
-    let stop = Arc::new(AtomicBool::new(false));
+    let link = Link { tx, stop: Default::default(), alive: Default::default(), queued: Default::default(), cap };
     let out = sock.try_clone()?;
-    let (writer, flag, inner) = (conn.clone(), stop.clone(), shared.clone());
-    shared.spawn(move || write_loop(writer, out, rx, flag, inner));
-    Ok((Link { tx, stop, cap }, conn))
+    let (writer, stop, alive, queued, inner) = (conn.clone(), link.stop.clone(), link.alive.clone(), link.queued.clone(), shared.clone());
+    shared.spawn(move || write_loop(writer, out, rx, stop, alive, queued, inner));
+    Ok((link, conn))
 }
 
 pub struct Host {
@@ -356,8 +424,11 @@ fn accept_loop(listener: TcpListener, config: Arc<ServerConfig>, secret: [u8; 16
 }
 
 fn serve(sock: TcpStream, peer: SocketAddr, config: Arc<ServerConfig>, secret: [u8; 16], id: u32, events: Sender<Event<ToHost>>, shared: Shared) {
-    let joined = greet(sock, config, secret, &shared).and_then(|(name, conn, sock, frames)| {
+    let joined = greet(sock, config, secret, &shared).and_then(|(name, version, conn, sock, frames)| {
         let (link, conn) = split(conn, &sock, wire::HOST_CAP, &shared).map_err(|e| e.to_string())?;
+        if version > 0 {
+            link.expect_pings();
+        }
         let read = Reader::new(id, wire::GUEST_CAP, true, events.clone(), &link);
         Ok((name, link, read, conn, sock, frames))
     });
@@ -375,7 +446,7 @@ fn serve(sock: TcpStream, peer: SocketAddr, config: Arc<ServerConfig>, secret: [
     }
 }
 
-type Greeted = (String, Connection, TcpStream, Frames);
+type Greeted = (String, u32, Connection, TcpStream, Frames);
 
 fn greet(mut sock: TcpStream, config: Arc<ServerConfig>, secret: [u8; 16], shared: &Shared) -> Result<Greeted, String> {
     sock.set_nonblocking(false).map_err(|e| e.to_string())?;
@@ -383,7 +454,7 @@ fn greet(mut sock: TcpStream, config: Arc<ServerConfig>, secret: [u8; 16], share
     sock.set_write_timeout(Some(HANDSHAKE)).map_err(|e| e.to_string())?;
     let _ = sock.set_nodelay(true);
     let mut conn = Connection::Server(ServerConnection::new(config).map_err(|e| e.to_string())?);
-    handshake(&mut conn, &mut sock, &shared.stop).map_err(|e| format!("the TLS handshake failed ({e})"))?;
+    handshake(&mut conn, &mut sock, &shared.stop, HANDSHAKE).map_err(|e| format!("the TLS handshake failed ({e})"))?;
     let conn = Mutex::new(conn);
     let (mut frames, until) = (Frames::default(), Instant::now() + HANDSHAKE);
     let hello = loop {
@@ -396,7 +467,7 @@ fn greet(mut sock: TcpStream, config: Arc<ServerConfig>, secret: [u8; 16], share
         pump(&conn, &mut sock, &mut frames).map_err(|e| describe(&e))?;
     };
     let mut conn = conn.into_inner().unwrap_or_else(|e| e.into_inner());
-    let Ok(ToHost::Hello { secret: given, name }) = serde_json::from_slice(&hello) else { return Err("it did not say hello".into()) };
+    let Ok(ToHost::Hello { secret: given, name, version }) = serde_json::from_slice(&hello) else { return Err("it did not say hello".into()) };
     if !unhex::<16>(&given).is_some_and(|given| same_secret(&given, &secret)) {
         if let Some(bytes) = wire::frame(&ToGuest::Denied { reason: "The join code's secret is wrong. Ask the host for a new code.".into() }, HELLO) {
             let _ = conn.writer().write_all(&bytes);
@@ -406,7 +477,7 @@ fn greet(mut sock: TcpStream, config: Arc<ServerConfig>, secret: [u8; 16], share
         let _ = sock.shutdown(Shutdown::Both);
         return Err("the secret was wrong".into());
     }
-    Ok((wire::clean_name(&name), conn, sock, frames))
+    Ok((wire::clean_name(&name), version, conn, sock, frames))
 }
 
 fn client(code: &Code) -> Result<Connection, String> {
@@ -422,6 +493,17 @@ fn client(code: &Code) -> Result<Connection, String> {
     Ok(Connection::Client(ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?))
 }
 
+fn reach(addrs: impl Iterator<Item = SocketAddr>) -> io::Result<TcpStream> {
+    let mut failed = io::ErrorKind::NotFound.into();
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, HANDSHAKE) {
+            Ok(sock) => return Ok(sock),
+            Err(e) => failed = e,
+        }
+    }
+    Err(failed)
+}
+
 pub struct Guest {
     pub link: Option<Link>,
     pub events: Receiver<Event<ToGuest>>,
@@ -431,21 +513,20 @@ pub struct Guest {
 impl Guest {
     pub fn connect(code: &Code, name: &str, ctx: Option<egui::Context>) -> Result<Guest, String> {
         let unreachable = |e: io::Error| format!("Could not reach {}:{}: {e}", code.host, code.port);
-        let addr = (code.host.as_str(), code.port).to_socket_addrs().map_err(unreachable)?.next().ok_or_else(|| unreachable(io::ErrorKind::NotFound.into()))?;
-        let mut sock = TcpStream::connect_timeout(&addr, HANDSHAKE).map_err(unreachable)?;
+        let mut sock = reach((code.host.as_str(), code.port).to_socket_addrs().map_err(unreachable)?).map_err(unreachable)?;
         sock.set_read_timeout(Some(TICK)).map_err(unreachable)?;
         sock.set_write_timeout(Some(HANDSHAKE)).map_err(unreachable)?;
         let _ = sock.set_nodelay(true);
         let mut conn = client(code)?;
         let shared = Shared::new(ctx);
-        if let Err(e) = handshake(&mut conn, &mut sock, &shared.stop) {
+        if let Err(e) = handshake(&mut conn, &mut sock, &shared.stop, HANDSHAKE) {
             let pinned = e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()).is_some_and(|inner| matches!(inner, rustls::Error::InvalidCertificate(_)));
             return Err(match pinned {
                 true => "The host's certificate does not match the join code, so Halo did not connect. Check the code with the host.".into(),
                 false => format!("The secure connection to the host failed: {e}"),
             });
         }
-        let hello = wire::frame(&ToHost::Hello { secret: hex(&code.secret), name: name.to_owned() }, HELLO).ok_or("Your name is too long.")?;
+        let hello = wire::frame(&ToHost::Hello { secret: hex(&code.secret), name: name.to_owned(), version: wire::VERSION }, HELLO).ok_or("Your name is too long.")?;
         conn.writer().write_all(&hello).map_err(unreachable)?;
         flush(&mut conn, &mut sock).map_err(unreachable)?;
         let (tx, events) = channel();
@@ -485,10 +566,80 @@ mod tests {
                 conn.process_new_packets().unwrap();
             }
         }
-        let hello = wire::frame(&ToHost::Hello { secret: hex(&host.code.secret), name: "Ann".into() }, HELLO).unwrap();
+        let hello = wire::frame(&ToHost::Hello { secret: hex(&host.code.secret), name: "Ann".into(), version: 0 }, HELLO).unwrap();
         conn.writer().write_all(&hello).unwrap();
         flush(&mut conn, &mut sock).unwrap();
         let joined = host.events.recv_timeout(Duration::from_secs(5));
         assert!(matches!(joined, Ok(Event::Joined(_, name, _)) if name == "Ann"));
+    }
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let far = listener.accept().unwrap().0;
+        near.set_read_timeout(Some(TICK)).unwrap();
+        near.set_write_timeout(Some(HANDSHAKE)).unwrap();
+        (near, far)
+    }
+
+    fn trickle(mut far: TcpStream) {
+        std::thread::spawn(move || {
+            for byte in [0x16, 3, 1, 0x3f, 0xff].into_iter().chain(std::iter::repeat_n(0, 200)) {
+                if far.write_all(&[byte]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+    }
+
+    #[test]
+    fn a_trickling_peer_cannot_outlast_the_handshake_deadline_or_a_stop() {
+        let code = Code { host: String::new(), port: 1, fingerprint: [0; 32], secret: [0; 16] };
+        for stopped in [false, true] {
+            let (mut near, far) = pair();
+            trickle(far);
+            let (start, stop) = (Instant::now(), AtomicBool::new(false));
+            let wait = if stopped { HANDSHAKE } else { Duration::from_millis(600) };
+            let result = std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(600));
+                    stop.store(stopped, Relaxed);
+                });
+                handshake(&mut client(&code).unwrap(), &mut near, &stop, wait)
+            });
+            assert!(result.is_err());
+            assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_queue_nobody_reads_is_bounded() {
+        let (tx, _rx) = channel();
+        let link = Link { tx, stop: Default::default(), alive: Default::default(), queued: Default::default(), cap: wire::HOST_CAP };
+        assert!(link.raw(vec![0; BUSY + 1]) && link.busy());
+        assert!(link.raw(vec![0; QUEUE - BUSY - 1]));
+        assert!(!link.raw(vec![0]));
+        assert!(link.stop.load(Relaxed));
+    }
+
+    #[test]
+    fn a_silent_connection_ends_once_pings_are_expected() {
+        let (near, _far) = pair();
+        let (shared, (tx, events)) = (Shared::new(None), channel::<Event<ToGuest>>());
+        let (link, conn) = split(client(&Code { host: String::new(), port: 1, fingerprint: [0; 32], secret: [0; 16] }).unwrap(), &near, wire::HOST_CAP, &shared).unwrap();
+        link.expect_pings();
+        let read = Reader::new(0, wire::HOST_CAP, false, tx, &link);
+        std::thread::spawn(move || read.run(conn, near, Frames::default(), shared));
+        let gone = events.recv_timeout(SILENT + Duration::from_secs(10));
+        assert!(matches!(gone, Ok(Event::Gone(0, why)) if why.contains("stopped responding")));
+    }
+
+    #[test]
+    fn the_next_address_is_tried_when_one_is_unreachable() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap();
+        assert!(reach([closed, listener.local_addr().unwrap()].into_iter()).is_ok());
+        assert!(reach([closed].into_iter()).is_err());
     }
 }

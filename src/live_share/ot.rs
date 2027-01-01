@@ -16,6 +16,8 @@ pub type Edit = (usize, usize, String);
 
 const HISTORY: usize = 4096;
 const PARTS: usize = 20_000;
+const HELD: usize = 64 << 20;
+const PIECE: usize = 256 << 10;
 
 fn chars(s: &str) -> usize {
     s.chars().count()
@@ -75,6 +77,40 @@ impl Op {
             Part::I(s) => len.checked_add(chars(s)),
             Part::D(_) => Some(len),
         })
+    }
+
+    fn weight(&self) -> usize {
+        self.0.iter().map(|p| size_of::<Part>() + if let Part::I(s) = p { s.len() } else { 0 }).sum()
+    }
+
+    fn cut(self) -> (Op, Option<Op>) {
+        if self.0.len() <= PARTS / 2 && self.weight() <= PIECE {
+            return (self, None);
+        }
+        let (mut first, mut rest, mut room) = (Op::default(), Op::default(), PIECE);
+        for (i, p) in self.0.into_iter().enumerate() {
+            let fits = i < PARTS / 2 && room > 0;
+            match p {
+                Part::R(n) => {
+                    first.retain(n);
+                    rest.retain(n);
+                }
+                Part::D(n) if fits => first.delete(n),
+                Part::D(n) => {
+                    first.retain(n);
+                    rest.delete(n);
+                }
+                Part::I(s) => {
+                    let at = if fits { s.floor_char_boundary(room) } else { 0 };
+                    first.insert(&s[..at]);
+                    rest.retain(chars(&s[..at]));
+                    rest.insert(&s[at..]);
+                    room = if at < s.len() { 0 } else { room - at };
+                }
+            }
+        }
+        let rest = (!rest.is_noop()).then_some(rest);
+        (first, rest)
     }
 
     pub fn is_noop(&self) -> bool {
@@ -278,6 +314,13 @@ pub struct Client {
     buffer: Option<Op>,
 }
 
+fn split_first(op: Option<Op>) -> (Option<Op>, Option<Op>) {
+    op.map_or((None, None), |op| {
+        let (first, rest) = op.cut();
+        (Some(first), rest)
+    })
+}
+
 impl Client {
     pub fn new(rev: u64) -> Self {
         Self { rev, ..Default::default() }
@@ -285,8 +328,8 @@ impl Client {
 
     pub fn local(&mut self, op: Op) -> Result<Option<Op>, &'static str> {
         if self.sent.is_none() {
-            self.sent = Some(op.clone());
-            return Ok(Some(op));
+            (self.sent, self.buffer) = split_first(Some(op));
+            return Ok(self.sent.clone());
         }
         self.buffer = Some(match self.buffer.take() {
             Some(buffer) => compose(&buffer, &op).ok_or("the local edit does not match the document")?,
@@ -297,8 +340,16 @@ impl Client {
 
     pub fn ack(&mut self) -> Option<Op> {
         self.rev += 1;
-        self.sent = self.buffer.take();
+        (self.sent, self.buffer) = split_first(self.buffer.take());
         self.sent.clone()
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.buffer.is_some()
+    }
+
+    pub fn unsent(&self) -> bool {
+        self.sent.is_some()
     }
 
     pub fn remote(&mut self, op: &Op) -> Option<Op> {
@@ -316,18 +367,20 @@ pub struct Server {
     pub rev: u64,
     pub text: Rope,
     history: VecDeque<Op>,
+    held: usize,
 }
 
 impl Server {
     pub fn new(text: &str) -> Self {
-        Self { rev: 0, text: Rope::from_str(text), history: VecDeque::new() }
+        Self { rev: 0, text: Rope::from_str(text), history: VecDeque::new(), held: 0 }
     }
 
     fn push(&mut self, op: Op) {
-        if self.history.len() == HISTORY {
-            self.history.pop_front();
-        }
+        self.held += op.weight();
         self.history.push_back(op);
+        while self.history.len() > HISTORY || (self.held > HELD && self.history.len() > 1) {
+            self.held -= self.history.pop_front().map_or(0, |op| op.weight());
+        }
         self.rev += 1;
     }
 
@@ -353,9 +406,14 @@ impl Server {
         for seen in self.history.iter().skip(skip) {
             op = transform(&op, seen).ok_or("the edit could not be merged")?.0;
         }
-        if !op.apply(&mut self.text) {
+        let mut text = self.text.clone();
+        if !op.apply(&mut text) {
             return Err("the edit could not be applied");
         }
+        if text.len_bytes() > super::wire::DOC_CAP.max(self.text.len_bytes()) {
+            return Err("the edit would make the file too large to share");
+        }
+        self.text = text;
         self.push(op.clone());
         Ok(op)
     }
@@ -490,6 +548,64 @@ mod tests {
         parts.push(Part::R(3));
         assert!(server.receive(2, &Op(parts)).is_err());
         assert!(server.receive(2, &Op(vec![Part::R(0), Part::R(3)])).is_ok());
+    }
+
+    #[test]
+    fn a_big_edit_is_sent_in_pieces_that_add_up_to_it() {
+        let start = "fn main() {}\n".repeat(3);
+        let len = start.chars().count();
+        let mut many = Op::default();
+        for _ in 0..PARTS {
+            many.insert("é");
+            many.retain(1);
+        }
+        many.insert(&"ab🙂".repeat(200_000));
+        many.delete(3);
+        let mut one = Op::default();
+        one.retain(2);
+        one.insert(&"x🙂".repeat(300_000));
+        one.delete(len - 2);
+        for (start, op) in [("z".repeat(PARTS + 3), many), (start, one)] {
+            let want = apply_str(&start, &op);
+            let (mut client, mut server) = (Client::new(0), Server::new(&start));
+            let (mut next, mut sent) = (client.local(op).unwrap(), 0);
+            while let Some(piece) = next {
+                let frame = crate::live_share::wire::frame(&piece, crate::live_share::wire::GUEST_CAP);
+                assert!(frame.is_some());
+                server.receive(client.rev, &piece).unwrap();
+                sent += 1;
+                next = client.ack();
+            }
+            assert!(sent > 1 && !client.unsent());
+            assert!(server.text == want.as_str());
+        }
+    }
+
+    #[test]
+    fn guest_edits_cannot_grow_a_document_or_its_history_without_end() {
+        let mut server = Server::new("a");
+        let big = "x".repeat(9 << 20);
+        for i in 0..3 {
+            let mut op = Op::default();
+            op.insert(&big);
+            op.retain(server.text.len_chars());
+            server.receive(i, &op).unwrap();
+        }
+        let len = server.text.len_chars();
+        let mut op = Op::default();
+        op.insert(&big);
+        op.retain(len);
+        assert!(server.receive(3, &op).unwrap_err().contains("too large"));
+        assert_eq!((server.rev, server.text.len_chars()), (3, len));
+        for i in 0..12 {
+            let mut op = Op::default();
+            op.insert(&big);
+            op.delete(server.text.len_chars());
+            server.receive(3 + i, &op).unwrap();
+        }
+        assert!(server.held <= HELD && server.held == server.history.iter().map(Op::weight).sum::<usize>());
+        assert!(server.local(Op(vec![Part::I("y".repeat(40 << 20)), Part::D(big.len())])));
+        assert!(server.receive(server.rev, &Op(vec![Part::D(1), Part::R((40 << 20) - 1)])).is_ok());
     }
 
     enum Msg {

@@ -133,7 +133,7 @@ pub struct EditorStatus {
 }
 
 fn indent_unit(buf: &Document, settings: &Settings) -> (bool, usize, String) {
-    let settings = settings.of(buf.path.as_deref());
+    let settings = settings.of(buf.kind_path());
     let (spaces, size) = match buf.indent {
         Some((spaces, size)) => (spaces, if size == 0 { settings.tab_size } else { size }),
         None => (settings.insert_spaces, settings.tab_size),
@@ -166,6 +166,7 @@ struct Doc {
     nb: notebook_view::Slot,
     cells: (u64, Vec<usize>),
     share: Option<share::Mark>,
+    guest_edits: bool,
     asm: Option<Box<asm::View>>,
 }
 
@@ -285,6 +286,9 @@ pub struct Editors {
     pub python_label: Option<String>,
     pub peers: Vec<Peer>,
     share_saves: Vec<u64>,
+    share_waits: Vec<(u64, u64)>,
+    share_saved: Vec<(u64, Result<(), String>)>,
+    quiet: bool,
 }
 
 pub fn clip_history() -> Vec<String> {
@@ -336,7 +340,7 @@ fn block_tokens(path: Option<&Path>) -> Option<(&'static str, &'static str)> {
 
 fn emmet_expand(buf: &mut Document, tab: &mut Tab, unit: &str, strict: bool) -> bool {
     let [s] = tab.sels[..] else { return false };
-    let ext = buf.path.as_deref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = buf.kind_path().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     // shortcut: Tab expands only in markup files and only known tags, so code is not hijacked, the command expands anywhere
     if !s.is_empty() || (strict && !matches!(ext.as_str(), "html" | "htm" | "vue" | "svelte" | "php")) {
         return false;
@@ -420,6 +424,9 @@ impl Editors {
             python_label: None,
             peers: vec![],
             share_saves: vec![],
+            share_waits: vec![],
+            share_saved: vec![],
+            quiet: false,
             tests: Default::default(),
             root: None,
             intel: Intel::default(),
@@ -536,7 +543,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None , transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default(), asm: None });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None, guest_edits: false, transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default(), asm: None });
         id
     }
 
@@ -823,6 +830,7 @@ impl Editors {
                 for id in self.dirty_saved() {
                     self.save_doc(id, false);
                 }
+                self.share_save_all();
                 return true;
             }
             ShowColorPicker => {
@@ -1043,7 +1051,7 @@ impl Editors {
                             buf.redo(sels);
                         }
                         ToggleComment => {
-                            let (open, close) = comment_tokens(buf.path.as_deref());
+                            let (open, close) = comment_tokens(buf.kind_path());
                             buf.toggle_comment(sels, open, close);
                         }
                         SelectAll => *sels = vec![Sel::new(0, buf.len())],
@@ -1088,8 +1096,8 @@ impl Editors {
                             }
                         }
                         ToggleBlockComment => {
-                            let line = comment_tokens(buf.path.as_deref());
-                            match block_tokens(buf.path.as_deref()) {
+                            let line = comment_tokens(buf.kind_path());
+                            match block_tokens(buf.kind_path()) {
                                 Some((open, close)) => buf.toggle_block_comment(sels, open, close),
                                 None => buf.toggle_comment(sels, line.0, line.1),
                             };
