@@ -627,9 +627,9 @@ impl Settings {
         self.terminal(&self.default_terminal).or_else(|| self.terminals.first())
     }
 
-    pub fn run_command(&self, file: &Path, shell_path: &str) -> Option<String> {
+    pub fn run_command(&self, file: &Path, shell_path: &str, shell: crate::shell::Shell) -> Option<Result<String, String>> {
         let ext = file.extension()?.to_string_lossy().to_lowercase();
-        Some(self.run.get(&ext)?.replace("{file}", shell_path))
+        Some(shell.fill(self.run.get(&ext)?, "{file}", shell_path))
     }
 }
 
@@ -860,8 +860,8 @@ mod tests {
         assert_eq!(settings.tasks[0].command, "cargo build");
         assert!(settings.lsp && settings.code_lens && !settings.format_on_save);
         assert_eq!(settings.servers.get("rs").map(String::as_str), Some("rust-analyzer"));
-        assert_eq!(settings.run_command(Path::new("a/b.PY"), "x y.py").as_deref(), Some("python \"x y.py\""));
-        assert_eq!(settings.run_command(Path::new("notes.txt"), "notes.txt"), None);
+        assert_eq!(settings.run_command(Path::new("a/b.PY"), "x y.py", crate::shell::Shell::Cmd), Some(Ok("python \"x y.py\"".into())));
+        assert_eq!(settings.run_command(Path::new("notes.txt"), "notes.txt", crate::shell::Shell::Cmd), None);
     }
 
     #[test]

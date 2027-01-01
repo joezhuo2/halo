@@ -94,6 +94,7 @@ impl Halo {
                 }
                 self.editors.open(&command::path());
             }
+            RunFile | RunTask(_) if self.asks_trust(cwd.clone()) => {}
             RunFile | RunTask(_) => {
                 let line = match &cmd {
                     RunTask(name) => {
@@ -106,8 +107,8 @@ impl Halo {
                             Some(path) => {
                                 let in_wsl = cwd.as_deref().and_then(wsl::parse).is_some();
                                 let shown = if in_wsl { wsl::shell_path(&path) } else { path.to_string_lossy().into_owned() };
-                                self.settings.run_command(&path, &shown).ok_or_else(|| {
-                                    format!("No run command is set for {}. Add one under \"run\" in settings.json.", path.display())
+                                self.settings.run_command(&path, &shown, self.bottom.run_shell(&self.settings, cwd.as_deref())).unwrap_or_else(|| {
+                                    Err(format!("No run command is set for {}. Add one under \"run\" in settings.json.", path.display()))
                                 })
                             }
                             None => Err("Open a saved file to run it.".to_owned()),

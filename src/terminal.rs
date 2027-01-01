@@ -497,7 +497,6 @@ impl Terminal {
         ctx: egui::Context,
     ) -> std::io::Result<Self> {
         let mut options = tty::Options {
-            shell: Some(tty::Shell::new(program.to_owned(), args.to_vec())),
             working_directory: cwd.map(Path::to_path_buf).or_else(dirs::home_dir),
             env: env.clone(),
             ..Default::default()
@@ -505,6 +504,9 @@ impl Terminal {
         if crate::login_path::found() {
             options.env.entry("PATH".to_owned()).or_insert_with(crate::login_path::text);
         }
+        let paths = options.env.iter().find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value.into()).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+        let program = &crate::shell::runnable(program, &paths)?;
+        options.shell = Some(tty::Shell::new(program.clone(), args.to_vec()));
         options.env.insert("TERM".to_owned(), "xterm-256color".to_owned());
         options.env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
         let shared = Arc::new(Shared {
@@ -541,6 +543,7 @@ impl Terminal {
         let (sender, pid, host) = match link {
             Backend::Attach(remote, hosted) => (run(remote, &term, proxy, integration.clone(), false)?, None, Some(hosted)),
             _ => {
+                crate::shell::leave_folder();
                 let pty = tty::new(&options, START, id)?;
                 #[cfg(windows)]
                 let pid = pty.child_watcher().pid().map(|p| p.get());

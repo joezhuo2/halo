@@ -271,6 +271,11 @@ impl BottomPanel {
         }
     }
 
+    pub fn run_shell(&self, settings: &Settings, cwd: Option<&Path>) -> crate::shell::Shell {
+        let running = self.groups.iter().flat_map(|g| &g.panes).find(|p| Some(p.id) == self.run_id && p.is_alive()).and_then(|p| p.profile.clone());
+        running.or_else(|| self.profile(settings, cwd)).map_or(crate::shell::Shell::Posix, |p| crate::shell::Shell::of(&p.program))
+    }
+
     pub fn run(&mut self, line: &str, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
         let find = |groups: &[Group], id: Option<u64>| {
             let pane = |g: &Group| g.panes.iter().position(|p| Some(p.id) == id && p.is_alive());

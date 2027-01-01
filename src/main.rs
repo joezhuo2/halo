@@ -59,6 +59,7 @@ mod secrets;
 mod settings;
 mod settings_page;
 mod shortcuts;
+mod shell;
 mod sound;
 mod shell_integration;
 mod statusbar;
@@ -125,6 +126,7 @@ fn main() -> eframe::Result {
     if let Some(text) = &mut args.stdin {
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), text);
     }
+    shell::leave_folder();
     let test = std::env::var_os("HALO_COMMANDS").is_some();
     let dir = settings::dir();
     if !test && child.is_none() {

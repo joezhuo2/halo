@@ -339,6 +339,7 @@ fn serve(spec: Spec) -> io::Result<()> {
     let window = WindowSize { num_cols: spec.size.0.clamp(2, 1000), num_lines: spec.size.1.clamp(1, 1000), cell_width: 8, cell_height: 16 };
     let shell = tty::Shell::new(spec.program.clone(), spec.args.clone());
     let options = tty::Options { shell: Some(shell), working_directory: spec.cwd.clone(), env: spec.env.clone(), ..Default::default() };
+    crate::shell::leave_folder();
     let pty = tty::new(&options, window, 0)?;
     let host = Arc::new(Host {
         client: Mutex::new(None),

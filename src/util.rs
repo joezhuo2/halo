@@ -35,7 +35,8 @@ pub fn strings(items: &[&str]) -> Vec<String> {
 }
 
 pub fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+    let inner: String = text.chars().map(|c| match c { '\\' | '\'' => format!("'\\{c}'"), _ => c.to_string() }).collect();
+    format!("'{inner}'")
 }
 
 pub fn percent_decode(text: &str) -> String {
