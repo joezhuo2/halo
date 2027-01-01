@@ -336,6 +336,12 @@ pub fn consume(i: &mut egui::InputState, shortcut: &KeyboardShortcut) -> bool {
     true
 }
 
+pub fn outranked(i: &egui::InputState, binding: &Binding, list: &[Binding], keys: &Map<String, Value>) -> bool {
+    let (key, held) = (binding.shortcut.logical_key, i.modifiers);
+    let exact = |b: &Binding| b.shortcut.logical_key == key && held.matches_exact(b.shortcut.modifiers);
+    !held.matches_exact(binding.shortcut.modifiers) && i.key_pressed(key) && list.iter().any(|b| b.scope == Scope::Editor && b.chord.is_none() && exact(b) && b.active(keys))
+}
+
 pub fn all() -> Vec<Command> {
     use Command::*;
     use crate::editor::mark_style::Style as Mark;
