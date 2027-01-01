@@ -30,24 +30,32 @@ fn reads_launch_json_with_comments_and_trailing_commas() {
 
 #[test]
 fn substitutes_launch_variables() {
+    let expand = |text: &str, vars: &Vars| {
+        let mut value = json!(text);
+        substitute(&mut value, vars).map(|_| value.as_str().unwrap().to_owned())
+    };
     let folder = PathBuf::from("/work/app");
     let mut all = Workspace::single(folder.clone());
     all.add(PathBuf::from("/work/api"));
-    let vars = Vars { folder: folder.clone(), file: Some(folder.join("src").join("main.test.py")), all };
-    assert_eq!(PathBuf::from(expand("${workspaceFolder:api}/x", &vars)), PathBuf::from("/work/api/x"));
+    let vars = Vars { workspace: folder.clone(), file: Some(folder.join("src").join("main.test.py")), all };
+    assert_eq!(PathBuf::from(expand("${workspaceFolder:api}/x", &vars).unwrap()), PathBuf::from("/work/api/x"));
     let shown = |p: PathBuf| p.to_string_lossy().into_owned();
-    assert_eq!(expand("${workspaceFolder}/bin", &vars), format!("{}/bin", shown(folder.clone())));
-    assert_eq!(expand("${file}", &vars), shown(folder.join("src").join("main.test.py")));
-    assert_eq!(expand("${fileBasename}|${fileBasenameNoExtension}", &vars), "main.test.py|main.test");
-    assert_eq!(expand("${fileDirname}", &vars), shown(folder.join("src")));
-    assert_eq!(expand("${relativeFile}", &vars), shown(PathBuf::from("src").join("main.test.py")));
+    assert_eq!(expand("${workspaceFolder}/bin", &vars).unwrap(), format!("{}/bin", shown(folder.clone())));
+    assert_eq!(expand("${file}", &vars).unwrap(), shown(folder.join("src").join("main.test.py")));
+    assert_eq!(expand("${fileBasename}|${fileBasenameNoExtension}", &vars).unwrap(), "main.test.py|main.test");
+    assert_eq!(expand("${fileDirname}", &vars).unwrap(), shown(folder.join("src")));
+    assert_eq!(expand("${relativeFile}", &vars).unwrap(), shown(PathBuf::from("src").join("main.test.py")));
     let key = if cfg!(windows) { "USERNAME" } else { "HOME" };
-    assert_eq!(expand(&format!("${{env:{key}}}"), &vars), std::env::var(key).unwrap_or_default());
-    assert_eq!(expand("${unknown} ${env:HALO_NO_SUCH_VAR}x ${unclosed", &vars), "${unknown} x ${unclosed");
-    let none = Vars { folder, file: None, all: Workspace::default() };
-    assert_eq!(expand("${file}", &none), "${file}");
+    assert_eq!(expand(&format!("${{env:{key}}}"), &vars).unwrap(), std::env::var(key).unwrap_or_default());
+    assert_eq!(expand("${unknown} ${env:HALO_NO_SUCH_VAR}x ${unclosed", &vars).unwrap(), "${unknown} x ${unclosed");
+    assert_eq!(expand("${workspaceFolderBasename}|${fileExtname}", &vars).unwrap(), "app|.py");
+    assert_eq!(expand("${command:pickProcess}", &vars).unwrap(), "${command:pickProcess}");
+    assert_eq!(expand("a ${input:port} b", &vars), Err("Halo cannot fill in ${input:port}".into()));
+    assert!(expand("${config:python.path}", &vars).is_err() && expand("${command:other}", &vars).is_err());
+    let none = Vars { workspace: folder, file: None, all: Workspace::default() };
+    assert_eq!(expand("${file}", &none), Err("${file} needs an open file.".into()));
     let config = parse_launch(r#"{"configurations": [{"name": "a", "type": "x", "program": "${fileBasename}", "args": ["${fileDirname}", 3], "env": {"K": "${fileBasenameNoExtension}"}}]}"#).unwrap();
-    let resolved = config[0].resolve(&vars);
+    let resolved = config[0].resolve(&vars).unwrap();
     assert_eq!(resolved.raw["program"], json!("main.test.py"));
     assert_eq!(resolved.raw["args"], json!([shown(PathBuf::from("/work/app").join("src")), 3]));
     assert_eq!(resolved.raw["env"]["K"], json!("main.test"));
@@ -68,6 +76,11 @@ fn adds_configurations_to_new_and_existing_files() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("// mine"));
     assert_eq!(parse_launch(&text).unwrap()[0].kind, "lldb");
+    std::fs::write(&path, "{\n  // \"configurations\": []\n  \"compounds\": [{\"name\": \"All\", \"configurations\": [\"a\"]}],\n  \"configurations\": [{\"name\": \"a\"}]\n}\n").unwrap();
+    add_configuration(&dir, Some(&dir.join("x.rs"))).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(parse_launch(&text).unwrap().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Rust: Debug", "a"]);
+    assert_eq!(parse_compounds(&text)[0].configurations, ["a"]);
     std::fs::write(&path, "{}").unwrap();
     assert!(add_configuration(&dir, None).is_err());
     let _ = std::fs::remove_dir_all(&dir);
@@ -399,12 +412,13 @@ fn reads_compounds_and_resolves_their_names_across_folders() {
     let text = r#"{"configurations": [{"name": "Run", "type": "x"}, {"name": "Api", "type": "x"}],
             "compounds": [{"name": "All", "configurations": ["Run", {"name": "Api"}, "Gone"], "stopAll": true, "preLaunchTask": "build"}, {"name": "Plain", "configurations": []}]}"#;
     let compounds = parse_compounds(text);
-    let all = Compound { name: "All".into(), configurations: vec!["Run".into(), "Api".into(), "Gone".into()], stop_all: true, pre_launch_task: Some("build".into()) };
+    let all = Compound { name: "All".into(), configurations: vec!["Run".into(), "Api".into(), "Gone".into()], stop_all: true, pre_launch_task: Some("build".into()), source: PathBuf::new() };
     assert_eq!(compounds[0], all);
     assert!(!compounds[1].stop_all && compounds[1].pre_launch_task.is_none() && compounds[1].configurations.is_empty());
     assert!(parse_compounds("{ bad").is_empty());
     let other = r#"{"configurations": [{"name": "Run", "type": "y"}], "compounds": [{"name": "Two", "configurations": ["Run"]}]}"#;
-    let (configs, compounds, error) = launch_configs(&[(PathBuf::from("/a"), "a".into(), text.into()), (PathBuf::from("/b"), "b".into(), other.into())]);
+    let (configs, compounds, error) = launch_configs(&[(PathBuf::from("/a"), "a".into(), text.into(), "a.json".into()), (PathBuf::from("/b"), "b".into(), other.into(), "b.json".into())]);
+    assert_eq!((configs[0].source.as_path(), compounds[2].source.as_path()), (Path::new("a.json"), Path::new("b.json")));
     assert!(error.is_none());
     assert_eq!(configs.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Run (a)", "Api", "Run (b)"]);
     assert_eq!(compounds[0].configurations, ["Run (a)", "Api", "Gone"]);
@@ -503,7 +517,7 @@ fn runs_several_sessions_and_compounds_against_fake_adapters() {
     debug.focus_on(1, &mut marks, &mut cmds);
     pump!(|d: &Debug| d.live[1].children.contains_key(&100));
     assert_eq!(marks.inline_label("x"), "x = 2");
-    debug.reply(0, Want::Variables(100), true, String::new(), json!({"variables": [{"name": "x", "value": "10"}]}), &mut env!());
+    debug.reply(0, Want::Variables(100, 0), true, String::new(), json!({"variables": [{"name": "x", "value": "10"}]}), &mut env!());
     assert_eq!(marks.inline_label("x"), "x = 2");
     debug.event(0, "continued", &Value::Null, &mut env!());
     assert_eq!(marks.inline_label("x"), "x = 2");
@@ -555,10 +569,9 @@ fn runs_several_sessions_and_compounds_against_fake_adapters() {
     let points = |i: usize| sent[i].iter().filter(|r| r["command"] == "setBreakpoints").map(|r| &r["arguments"]["breakpoints"]).collect::<Vec<_>>();
     let (c, d) = (points(2), points(3));
     assert_eq!(c.len(), 4);
-    assert_eq!(d.len(), 2);
+    assert_eq!(d.len(), 0);
     assert_eq!(c[2], &json!([{"line": 1}, {"line": 3}, {"line": 4}, {"line": 2}]));
-    assert_eq!(d[1], &json!([{"line": 1}, {"line": 3}, {"line": 4}]));
-    assert_eq!(c[3], d[1]);
+    assert_eq!(c[3], &json!([{"line": 1}, {"line": 3}, {"line": 4}]));
     assert!(sent[3].iter().any(|r| r["command"] == "launch" && r["arguments"]["noDebug"] == true));
     let _ = std::fs::remove_dir_all(&dir);
 }

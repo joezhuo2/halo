@@ -76,6 +76,7 @@ enum TreeAction {
     Memory(String, String),
     Array(String),
     BreakOnChange(i64, String),
+    More(i64, usize),
 }
 
 struct Tree<'a> {
@@ -162,7 +163,17 @@ impl Tree<'_> {
                 });
             }
             match self.live.children.get(&var.reference).filter(|_| open) {
-                Some(found) => self.show(ui, theme, found, var.reference, depth + 1, &path),
+                Some(found) => {
+                    let shown = self.live.shown.get(&var.reference).copied().unwrap_or(ROWS).min(found.len());
+                    self.show(ui, theme, &found[..shown], var.reference, depth + 1, &path);
+                    let indexed = if var.indexed > ROWS { var.indexed } else { 0 };
+                    if shown < found.len().max(indexed) {
+                        let label = format!("Show More ({shown} of {})", found.len().max(indexed));
+                        if more_row(ui, theme, x + 26.0, &label).clicked() {
+                            *self.action = Some(TreeAction::More(var.reference, indexed));
+                        }
+                    }
+                }
                 None if open => ui::skeleton(ui, theme, 1),
                 None => {}
             }
@@ -283,6 +294,13 @@ impl Debug {
         }
         egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            if self.untrusted {
+                ui.label(RichText::new("This folder is not trusted, so its launch.json is not used. F5 runs the active file.").size(ui::NOTE).color(theme.text_dim));
+                if ui.button(RichText::new("Manage Workspace Trust").color(theme.accent)).clicked() {
+                    env.cmds.push(Command::ManageWorkspaceTrust);
+                }
+                return;
+            }
             if !self.present {
                 ui.label(RichText::new("No launch.json in this folder. F5 runs the active file.").size(ui::NOTE).color(theme.text_dim));
                 if ui.button(RichText::new("Create a launch.json File").color(theme.accent)).clicked() {
@@ -295,8 +313,7 @@ impl Debug {
             }
             ui.horizontal(|ui| {
                 if ui::icon_button(ui, theme, icons::PLAY, 24.0, false, "Start Debugging (F5)").clicked() {
-                    env.cmds.push(Command::SaveAll);
-                    self.start(false, env);
+                    env.cmds.push(Command::StartDebuggingWith(self.selected.clone()));
                 }
                 let width = (ui.available_width() - 30.0).max(60.0);
                 egui::ComboBox::from_id_salt("debug_config").selected_text(&self.selected).width(width).show_ui(ui, |ui| {
@@ -320,7 +337,7 @@ impl Debug {
                 if ui::icon_button(ui, theme, icons::GEAR, 24.0, false, "Open launch.json").clicked()
                     && let Some(folder) = env.folder
                 {
-                    env.cmds.push(Command::OpenPath(launch_path(folder)));
+                    env.cmds.push(Command::OpenPath(self.source().unwrap_or_else(|| launch_path(folder))));
                 }
             });
         });
@@ -353,6 +370,12 @@ impl Debug {
                 self.breakpoints_ui(ui, theme, env);
             }
         });
+    }
+
+    pub(super) fn source(&self) -> Option<PathBuf> {
+        let config = self.configs.iter().find(|c| c.name == self.selected).map(|c| &c.source);
+        let compound = || self.compounds.iter().find(|c| c.name == self.selected).map(|c| &c.source);
+        config.or_else(compound).or(self.fallback.as_ref()).cloned()
     }
 
     fn variables(&mut self, ui: &mut Ui, theme: &Theme) {
@@ -389,6 +412,7 @@ impl Debug {
                     self.views.open_memory(live, reference, name);
                 }
             }
+            Some(TreeAction::More(reference, indexed)) => self.live[self.focus].show_more(reference, indexed),
             Some(TreeAction::Array(expression)) => self.views.arrays.push(expression),
             Some(TreeAction::Commit(reference, name, value)) => {
                 self.editing = None;
@@ -473,6 +497,7 @@ impl Debug {
         let multi = self.live.len() > 1;
         let (depth, indent) = (multi as usize, if multi { 14.0 } else { 0.0 });
         let (mut pick, mut disassemble) = (None, false);
+        let (mut switch, mut more) = (None, None);
         for (session, live) in self.live.iter().enumerate() {
             let can_disassemble = live.can("supportsDisassembleRequest");
             if multi {
@@ -494,6 +519,12 @@ impl Debug {
                 ui::tree_item(ui, &thread, name, current, depth, Some(current));
                 let state = if current { format!("Paused on {}", live.reason) } else { String::from(if live.state == State::Stopped { "Paused" } else { "Running" }) };
                 pair(ui, r, r.left() + 12.0 + indent, theme, &format!("{} {name}", icons::STACK), &state, theme.text_dim);
+                if thread.clicked() {
+                    match current || live.state != State::Stopped {
+                        true => pick = Some((session, None)),
+                        false => switch = Some((session, *id)),
+                    }
+                }
                 if !current {
                     continue;
                 }
@@ -516,7 +547,18 @@ impl Debug {
                         });
                     }
                 }
+                if live.more_frames && more_row(ui, theme, r.left() + 26.0 + indent, "Load More Stack Frames").clicked() {
+                    more = Some((session, *id));
+                }
             }
+        }
+        if let Some((session, thread)) = switch {
+            self.focus = session;
+            self.live[session].pick_thread(thread);
+            self.live[session].focus_marks(env.marks);
+        }
+        if let Some((session, thread)) = more {
+            self.live[session].stack(thread);
         }
         match pick {
             Some((session, Some(index))) => {
@@ -537,6 +579,7 @@ impl Debug {
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 if ui::checkbox(ui, theme, &mut filter.2, &filter.1).changed() {
+                    self.chosen.insert(filter.0.clone(), filter.2);
                     send_filters = true;
                 }
             });

@@ -77,7 +77,7 @@ impl DataBreakpoint {
 
 impl Live {
     pub(super) fn send_functions(&mut self, points: &[FunctionBreakpoint]) {
-        if !self.can("supportsFunctionBreakpoints") { return; }
+        if !self.can("supportsFunctionBreakpoints") || self.no_debug { return; }
         self.wants.retain(|_, w| !matches!(w, Want::Functions(_)));
         self.function_status.clear();
         let enabled = points.iter().filter(|b| b.enabled);

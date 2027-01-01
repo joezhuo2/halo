@@ -83,7 +83,7 @@ impl Live {
     pub(super) fn start_cursor_command(&mut self, cmd: &Command, path: &Path, line: usize, marks: &Marks) {
         let Some(thread) = self.thread.filter(|_| self.cursor_commands().allows(cmd)) else { return };
         if *cmd == Command::RunToCursor {
-            let (args, index) = with_cursor(source_breakpoints(path, marks.of(path)), line);
+            let (args, index) = with_cursor(source_breakpoints(path, if self.no_debug { &[] } else { marks.of(path) }), line);
             self.temporary = Some((path.to_owned(), line));
             self.ask("setBreakpoints", args, Want::RunTo(thread, index));
         } else {
