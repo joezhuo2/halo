@@ -354,6 +354,7 @@ fn command_within(program: &str, dir: &Path, args: &[&str], limit: Option<Durati
 
 fn bytes_within(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> Result<Vec<u8>, String> {
     let started = std::time::Instant::now();
+    let pull = program == "git" && args.first() == Some(&"pull");
     let (shown, output) = output(program, dir, args, limit, env);
     let program = shown.split(' ').next().unwrap_or_default();
     let output = output.map_err(|e| {
@@ -370,9 +371,35 @@ fn bytes_within(program: &str, dir: &Path, args: &[&str], limit: Option<Duration
     if output.status.success() {
         return Ok(output.stdout);
     }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    crate::output::log("Git", &stderr);
-    Err(if stderr.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_owned() } else { stderr })
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    crate::output::log("Git", stderr.trim());
+    Err(reason(pull, &String::from_utf8_lossy(&output.stdout), &stderr))
+}
+
+const DIVERGED: &str = "Your branch and its upstream have both changed, and Git is not set up to combine them. Run \"git config pull.rebase false\" to merge or \"git config pull.rebase true\" to rebase, then pull again.";
+const ASKED: &str = "SSH needs a passphrase, a password or a host confirmation, and Halo cannot ask for it. Connect once in a terminal, or add the key with ssh-add, then try again.";
+
+fn reason(pull: bool, stdout: &str, stderr: &str) -> String {
+    if pull && (stderr.contains("reconcile divergent branches") || (stderr.contains("pull.rebase") && stderr.contains("pull.ff"))) {
+        return DIVERGED.into();
+    }
+    let lines: Vec<&str> = stderr.lines().collect();
+    let moved = |line: &&str| line.starts_with(' ') && line.contains(" -> ") && !line.starts_with(" !");
+    let progress = |i: usize| moved(&lines[i]) || (!lines[i].starts_with(' ') && lines.get(i + 1).is_some_and(moved));
+    let kept: Vec<&str> = (0..lines.len()).filter(|i| !pull || !progress(*i)).map(|i| lines[i]).collect();
+    let kept = kept.join("\n").trim().to_owned();
+    let mut parts = vec![];
+    if stderr.contains("ssh_askpass") {
+        parts.push(ASKED);
+    }
+    if kept.is_empty() || stdout.lines().any(|l| l.starts_with("CONFLICT")) {
+        parts.push(stdout.trim());
+    }
+    parts.push(&kept);
+    parts.retain(|p| !p.is_empty());
+    if parts.is_empty() { stderr.trim().to_owned() } else { parts.join("\n") }
+}
+
 pub fn is_hash(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
 }

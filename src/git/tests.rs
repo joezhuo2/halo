@@ -564,6 +564,36 @@ fn control_characters_in_an_author_name_stay_in_the_name() {
 }
 
 #[test]
+fn a_failed_pull_names_the_conflict_or_the_missing_setting() {
+    let base = std::env::temp_dir().join(format!("halo-git-pull-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (ours, theirs) = (base.join("ours"), base.join("theirs"));
+    start_repo(&theirs);
+    exec(&base, &["clone", "-q", "--", theirs.to_str().unwrap(), "ours"]).unwrap();
+    for (dir, text) in [(&theirs, "theirs\n"), (&ours, "ours\n")] {
+        for args in [["config", "user.email", "t@example.com"], ["config", "user.name", "t"], ["config", "core.autocrlf", "false"]] {
+            exec(dir, &args).unwrap();
+        }
+        std::fs::write(dir.join("a.txt"), text).unwrap();
+        exec(dir, &["commit", "-qam", text]).unwrap();
+    }
+    exec(&ours, &["config", "pull.rebase", "false"]).unwrap();
+    let error = exec(&ours, &["pull"]).unwrap_err();
+    assert!(error.contains("CONFLICT") && error.contains("a.txt") && !error.contains("->"), "{error}");
+    exec(&ours, &["merge", "--abort"]).unwrap();
+    let hints = "hint:   git config pull.rebase false\nhint:   git config pull.ff only\nfatal: x";
+    for (pull, same) in [(true, false), (false, true)] {
+        assert_eq!(reason(pull, "", hints) == hints, same);
+    }
+    assert!(DIVERGED.contains("pull.rebase false") && DIVERGED.contains("pull.rebase true"));
+    let progress = "From /r\n   1..2  trunk -> origin/trunk\n ! [rejected] v1 -> v1  (would clobber existing tag)\n";
+    assert_eq!(reason(true, "", progress), "! [rejected] v1 -> v1  (would clobber existing tag)");
+    assert_eq!(reason(true, "Updating 1..2", "From /r\n * branch trunk -> FETCH_HEAD\nerror: local changes"), "error: local changes");
+    assert!(reason(false, "", "ssh_askpass: exec(x): No such file\nHost key verification failed.").starts_with(ASKED));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn finds_the_folder_that_a_program_runs_from() {
     let dir = std::env::temp_dir().join(format!("halo-path-{}", std::process::id()));
     let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
