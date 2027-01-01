@@ -664,7 +664,8 @@ impl Debug {
         }
     }
 
-    pub fn dialogs(&mut self, ctx: &egui::Context, env: &mut Env) {
+    pub fn dialogs(&mut self, ctx: &egui::Context, theme: &Theme, env: &mut Env) {
+        self.ask_inputs(theme, env);
         if let Some((path, line, ask)) = env.marks.ask.take() {
             let found = env.marks.of(&path).iter().find(|b| b.line == line).cloned().unwrap_or_default();
             self.dialog = Some(Dialog { path, line, ask, texts: [found.condition, found.hit, found.log], focus: true });

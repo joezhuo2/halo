@@ -64,6 +64,31 @@ pub fn runnable(program: &str, paths: &std::ffi::OsStr) -> std::io::Result<Strin
     Ok(quoted(&found.to_string_lossy()) + rest)
 }
 
+pub fn batch(program: &str) -> bool {
+    let program = program.trim_matches('"').trim_end_matches([' ', '.']).to_ascii_lowercase();
+    program.ends_with(".bat") || program.ends_with(".cmd")
+}
+
+pub fn batch_argument(arg: &str) -> Result<String, String> {
+    if arg.contains(|c: char| c.is_control()) {
+        return Err("An argument has characters that cannot be given to a batch file safely.".into());
+    }
+    if !arg.is_empty() && !arg.ends_with('\\') && arg.chars().all(|c| c.is_alphanumeric() || "._-/:\\+@#".contains(c)) {
+        return Ok(arg.to_owned());
+    }
+    let (mut out, mut slashes) = (String::from('"'), 0);
+    for c in arg.chars() {
+        match c {
+            '"' => out.push_str(&("\\".repeat(slashes) + "\"")),
+            '%' => out.push_str("%%cd:~,"),
+            _ => {}
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+        out.push(c);
+    }
+    Ok(out + &"\\".repeat(slashes) + "\"")
+}
+
 pub fn leave_folder() {
     if let (true, Some(home)) = (cfg!(all(windows, not(test))), std::env::current_exe().ok().as_deref().and_then(Path::parent)) {
         let _ = std::env::set_current_dir(home);
@@ -99,6 +124,27 @@ mod tests {
             std::io::Write::write_all(&mut child.stdin.take().unwrap(), script.as_bytes()).unwrap();
             assert_eq!(String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout), name);
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_batch_file_gets_each_argument_whole_and_runs_nothing_in_it() {
+        use std::os::windows::process::CommandExt;
+        let dir = std::env::temp_dir().join(format!("halo batch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("show.cmd");
+        std::fs::write(&file, "@echo off\r\nsetlocal DisableDelayedExpansion\r\n:next\r\nif [%1]==[] exit /b\r\necho [%1]\r\nshift\r\ngoto next\r\n").unwrap();
+        assert!(batch("C:\\x\\RUN.CMD") && batch("\"a b.bat\"") && batch("a.bat. ") && !batch("node.exe"));
+        for arg in ["a b & echo no", "x&echo no", "%OS%", "a|b", "50% >out", "c:\\end\\", "^caret"] {
+            let quoted = batch_argument(arg).unwrap();
+            let run = std::process::Command::new("cmd.exe").raw_arg(format!("/e:ON /v:OFF /d /c \"\"{}\" {quoted} last\"", file.display())).current_dir(&dir).output().unwrap();
+            let shown = String::from_utf8_lossy(&run.stdout).into_owned();
+            let whole = if arg.ends_with('\\') { format!("{arg}\\") } else { arg.to_owned() };
+            assert_eq!(shown.lines().collect::<Vec<_>>(), [format!("[\"{whole}\"]"), "[last]".into()], "{arg}");
+        }
+        assert_eq!(batch_argument("say \"hi\" & x").unwrap(), "\"say \"\"hi\"\" & x\"");
+        assert!(batch_argument("a\r\nb").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

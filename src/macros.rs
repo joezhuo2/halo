@@ -38,12 +38,12 @@ impl Macro {
         }
     }
 
-    pub fn frame(&mut self, ctx: &egui::Context, cmds: &mut Vec<Command>) {
+    pub fn frame(&mut self, ctx: &egui::Context, cmds: &mut Vec<Command>, secret: bool) {
         if let Some((events, commands)) = self.playing.pop_front() {
             ctx.input_mut(|i| i.events.extend(events));
             cmds.extend(commands);
             ctx.request_repaint();
-        } else if let Some(steps) = &mut self.recording {
+        } else if let Some(steps) = self.recording.as_mut().filter(|_| !secret) {
             let keys = |e: &&Event| matches!(e, Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut);
             steps.push((ctx.input(|i| i.events.iter().filter(keys).cloned().collect()), vec![]));
         }
@@ -72,13 +72,13 @@ mod tests {
     #[test]
     fn macro_records_keys_and_commands_then_replays_one_step_per_frame() {
         let ctx = egui::Context::default();
-        let mut m = Macro::default();
+        let (mut m, secret) = (Macro::default(), std::cell::Cell::new(false));
         let run = |m: &mut Macro, events: Vec<Event>, cmds: Vec<Command>| {
             let mut seen = (vec![], vec![]);
             let input = egui::RawInput { events, ..Default::default() };
             ctx.run_ui(input, |ui| {
                 let mut queued = cmds.clone();
-                m.frame(ui.ctx(), &mut queued);
+                m.frame(ui.ctx(), &mut queued, secret.get());
                 m.commands(&queued);
                 seen = (ui.input(|i| i.events.clone()), queued);
             })
@@ -89,7 +89,9 @@ mod tests {
         m.toggle();
         assert!(m.recording());
         run(&mut m, vec![Event::Text("a".into())], vec![]);
-        run(&mut m, vec![], vec![]);
+        secret.set(true);
+        run(&mut m, vec![Event::Text("password".into())], vec![]);
+        secret.set(false);
         run(&mut m, vec![], vec![Command::DeleteLine, Command::ToggleMacroRecording]);
         m.toggle();
         assert!(!m.recording());

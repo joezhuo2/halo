@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn a_debugged_program_in_the_terminal_gets_its_arguments_whole() {
-    let list = terminal_command(&json!({"args": ["C:\\My Tools\\python.exe", "a b", "q\"r", "", "plain"]}));
+    let list = terminal_command(&json!({"args": ["C:\\My Tools\\python.exe", "a b", "q\"r", "", "plain"]})).unwrap();
     let quoted = ["\"C:\\My Tools\\python.exe\"", "\"a b\"", "\"q\\\"r\"", "\"\"", "plain"];
     let plain = ["C:\\My Tools\\python.exe", "a b", "q\"r", "", "plain"];
     assert_eq!(list, if cfg!(windows) { quoted } else { plain });
@@ -32,7 +32,7 @@ fn reads_launch_json_with_comments_and_trailing_commas() {
 fn substitutes_launch_variables() {
     let expand = |text: &str, vars: &Vars| {
         let mut value = json!(text);
-        substitute(&mut value, vars).map(|_| value.as_str().unwrap().to_owned())
+        substitute(&mut value, vars, &Default::default()).map(|_| value.as_str().unwrap().to_owned())
     };
     let folder = PathBuf::from("/work/app");
     let mut all = Workspace::single(folder.clone());
@@ -55,7 +55,7 @@ fn substitutes_launch_variables() {
     let none = Vars { workspace: folder, file: None, all: Workspace::default() };
     assert_eq!(expand("${file}", &none), Err("${file} needs an open file.".into()));
     let config = parse_launch(r#"{"configurations": [{"name": "a", "type": "x", "program": "${fileBasename}", "args": ["${fileDirname}", 3], "env": {"K": "${fileBasenameNoExtension}"}}]}"#).unwrap();
-    let resolved = config[0].resolve(&vars).unwrap();
+    let resolved = config[0].resolve(&vars, &Default::default()).unwrap();
     assert_eq!(resolved.raw["program"], json!("main.test.py"));
     assert_eq!(resolved.raw["args"], json!([shown(PathBuf::from("/work/app").join("src")), 3]));
     assert_eq!(resolved.raw["env"]["K"], json!("main.test"));

@@ -950,7 +950,7 @@ impl Halo {
         if !self.page.keys.recording() {
             self.global_shortcuts(&ctx);
         }
-        self.macros.frame(&ctx, &mut self.cmds);
+        self.macros.frame(&ctx, &mut self.cmds, self.debug.masked());
         self.python_frame(&ctx);
         let delay = self.settings.auto_save_delay as f64 / 1000.0;
         let focus = (self.editors.has_focus() && self.focused, self.focused);

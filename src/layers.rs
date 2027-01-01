@@ -586,6 +586,29 @@ pub fn sets(layer: Layer, lang: Option<&str>, key: &str) -> bool {
     })
 }
 
+fn dig(map: &Map<String, Value>, name: &str) -> Option<Value> {
+    let nested = |(at, _): (usize, &str)| dig(map.get(&name[..at])?.as_object()?, &name[at + 1..]);
+    map.get(name).cloned().or_else(|| name.match_indices('.').find_map(nested))
+}
+
+pub fn lookup(folder: Option<&Path>, name: &str) -> Option<Value> {
+    let read = |path: &Path| read_file(path, &mut vec![]);
+    let shared = match with(|l| (l.multi, l.file.clone(), l.untitled.clone())) {
+        (true, Some(file), _) => read(&file).filter(|_| crate::trust::trusted(&file)).and_then(|m| m.get("settings")?.as_object().cloned()),
+        (true, None, untitled) => Some(untitled),
+        _ => None,
+    };
+    let halo = halo_key(name);
+    let other = halo.map(str::to_owned).or_else(|| vscode_key(name));
+    let shown = |value: Value| match halo {
+        Some(key) => to_vscode(key, value),
+        None => to_halo(name, value),
+    };
+    let maps = [folder.filter(|f| crate::trust::trusted(f)).and_then(|f| read(&settings_file(f))), shared, read(&Settings::path())];
+    let found = maps.iter().flatten().find_map(|map| dig(map, name).or_else(|| other.as_deref().and_then(|other| dig(map, other)).map(shown)));
+    found.or_else(|| defaults().remove(halo.unwrap_or(name)).map(|value| if halo.is_some() { shown(value) } else { value }))
+}
+
 pub fn languages() -> Vec<String> {
     with(|l| l.langs.iter().flat_map(|m| m.keys().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect())
 }
@@ -649,6 +672,17 @@ mod tests {
         let (e, ..) = resolve(&[(&user, "settings.json"), (&workspace, "workspace"), (&Map::new(), "empty")], &mut errors);
         assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::to_value(&s).unwrap());
         assert_eq!((e.langs.keys().collect::<Vec<_>>(), e.lang("rust").rulers.clone()), (s.langs.keys().collect(), vec![120]));
+    }
+
+    #[test]
+    fn a_setting_is_found_by_its_dotted_or_nested_name() {
+        let map = obj(json!({"a.b": 1, "python": {"linting": {"enabled": true}}, "x": {"y.z": "q"}}));
+        assert_eq!(["a.b", "python.linting.enabled", "x.y.z", "a", "python.other"].map(|name| dig(&map, name)), [Some(json!(1)), Some(json!(true)), Some(json!("q")), None, None]);
+        let dir = std::env::temp_dir().join(format!("halo-lookup-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".vscode")).unwrap();
+        std::fs::write(settings_file(&dir), r#"{"my.tool": {"port": 90}, "tab_size": 7}"#).unwrap();
+        assert_eq!(["my.tool.port", "editor.tabSize", "halo.noSuch"].map(|name| lookup(Some(&dir), name)), [Some(json!(90)), Some(json!(7)), None]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
