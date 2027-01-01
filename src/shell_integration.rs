@@ -28,6 +28,8 @@ pub enum Mark {
     Cwd(String),
 }
 
+pub const NONCE: &str = "HALO_NONCE";
+
 fn unescape(text: &str) -> String {
     let (mut out, mut bytes) = (vec![], text.bytes());
     while let Some(b) = bytes.next() {
