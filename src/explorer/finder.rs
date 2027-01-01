@@ -74,7 +74,8 @@ impl Finder {
     pub fn clear(&mut self) -> bool {
         let had = !self.hits.folders.is_empty();
         if self.walk.is_some() || self.index.is_some() {
-            *self = Self::default();
+            let old = std::mem::take(self);
+            std::thread::spawn(move || drop(old));
         }
         had
     }
