@@ -13,7 +13,6 @@ pub enum PanelTab {
 pub(super) struct Group {
     pub(super) panes: Vec<Terminal>,
     pub(super) active: usize,
-    pub(super) profile: ShellProfile,
 }
 
 pub(super) struct PortRow {
@@ -224,9 +223,7 @@ impl BottomPanel {
         self.next_id += 1;
         let terminal = Terminal::spawn_with(id, name, program, args, cwd, env, ctx.clone()).map_err(|e| format!("Could not start {program}: {e}"))?;
         let pid = terminal.pid;
-        let profile = ShellProfile { name: name.to_owned(), program: program.to_owned(), args: args.to_vec() };
-        self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-        (self.active, self.started, self.tab) = (self.groups.len() - 1, true, PanelTab::Terminal);
+        (self.active, self.started, self.tab) = (self.place(terminal, None), true, PanelTab::Terminal);
         Ok(pid)
     }
 
@@ -253,21 +250,37 @@ impl BottomPanel {
             return;
         };
         if let Some(terminal) = self.spawn(&profile, cwd, ctx) {
-            self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-            self.active = self.groups.len() - 1;
+            self.active = self.place(terminal, None);
         }
     }
 
     fn split(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) {
-        let Some(profile) = self.groups.get(self.active).filter(|g| g.panes.iter().all(|p| p.task.is_none())).map(|g| g.profile.clone()) else {
+        let Some(pane) = self.groups.get(self.active).filter(|g| g.panes.iter().all(|p| p.task.is_none())).and_then(|g| g.panes.get(g.active)) else {
             self.new_group(self.profile(settings, cwd).as_ref(), cwd, ctx);
             return;
         };
-        let here = self.active_pane().and_then(|p| p.cwd());
-        if let Some(terminal) = self.spawn(&profile, here.as_deref().filter(|d| d.is_dir()).or(cwd), ctx) {
+        let here = pane.cwd().filter(|d| d.is_dir()).or_else(|| cwd.map(Path::to_path_buf));
+        let Some(profile) = self.split_profile(pane, settings, here.as_deref()) else { return };
+        if let Some(terminal) = self.spawn(&profile, here.as_deref(), ctx) {
             let group = &mut self.groups[self.active];
             group.panes.push(terminal);
             group.active = group.panes.len() - 1;
+        }
+    }
+
+    pub(super) fn split_profile(&self, pane: &Terminal, settings: &Settings, here: Option<&Path>) -> Option<ShellProfile> {
+        let start = pane.start_dir.as_deref();
+        let made = self.profile(settings, start).filter(|_| self.inside.is_some() || start.is_some_and(|d| crate::wsl::parse(d).is_some()));
+        let alike = |a: &ShellProfile, b: &ShellProfile| {
+            (&a.name, &a.program, a.args.len()) == (&b.name, &b.program, b.args.len()) && a.args.iter().zip(&b.args).filter(|(a, b)| a != b).count() <= 1
+        };
+        if let Some(own) = pane.profile.as_ref().filter(|own| !made.is_some_and(|made| alike(own, &made))) {
+            return Some(own.clone());
+        }
+        let reported = pane.integration.lock().unwrap().cwd.clone().filter(|dir| dir.starts_with('/'));
+        match (&self.inside, reported) {
+            (Some(inside), Some(dir)) => Some(inside.profile_at(&dir)),
+            _ => self.profile(settings, here),
         }
     }
 
@@ -315,26 +328,25 @@ impl BottomPanel {
         let terminal = Terminal::start(id, label, program, args, &env, cwd, Some(label), "", Backend::Local, ctx.clone())
             .map_err(|e| format!("Could not start task {label} ({program}): {e}"))?;
         self.started = true;
-        match self.task_position(|p| p.task.as_deref() == Some(label)) {
-            Some((g, p)) => {
-                self.groups[g].panes[p] = terminal;
-                self.groups[g].active = p;
-                if reveal {
-                    self.active = g;
-                }
-            }
-            None => {
-                let profile = ShellProfile { name: label.to_owned(), program: program.to_owned(), args: args.to_vec() };
-                self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-                if reveal {
-                    self.active = self.groups.len() - 1;
-                }
-            }
-        }
+        let old = self.task_position(|p| p.task.as_deref() == Some(label));
+        let group = self.place(terminal, old);
         if reveal {
-            self.tab = PanelTab::Terminal;
+            (self.active, self.tab) = (group, PanelTab::Terminal);
         }
         Ok(id)
+    }
+
+    fn place(&mut self, mut terminal: Terminal, old: Option<(usize, usize)>) -> usize {
+        let Some((g, p)) = old else {
+            self.groups.push(Group { panes: vec![terminal], active: 0 });
+            return self.groups.len() - 1;
+        };
+        let group = &mut self.groups[g];
+        let was = &group.panes[p];
+        (terminal.label, terminal.color) = (was.label.clone(), was.color);
+        terminal.want_focus |= self.focused && was.focused;
+        (group.panes[p], group.active) = (terminal, p);
+        g
     }
 
     pub fn reveal_task(&mut self, id: u64) {
@@ -464,10 +476,8 @@ impl BottomPanel {
     }
 
     pub fn adopt(&mut self, mut terminal: Terminal) {
-        let profile = terminal.profile.clone().unwrap_or_else(|| ShellProfile { name: terminal.name.clone(), program: String::new(), args: vec![] });
         terminal.focus();
-        self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-        (self.active, self.started, self.tab) = (self.groups.len() - 1, true, PanelTab::Terminal);
+        (self.active, self.started, self.tab) = (self.place(terminal, None), true, PanelTab::Terminal);
     }
 
     fn revive_one(&mut self, saved: &Saved, settings: &Settings, root: Option<&Path>, ctx: &egui::Context) -> Option<Terminal> {
@@ -509,10 +519,7 @@ impl BottomPanel {
             };
             match self.groups.last_mut().filter(|_| last == Some(group)) {
                 Some(open) => open.panes.push(terminal),
-                None => {
-                    let profile = terminal.profile.clone().unwrap_or_else(|| ShellProfile { name: terminal.name.clone(), program: String::new(), args: vec![] });
-                    self.groups.push(Group { panes: vec![terminal], active: 0, profile });
-                }
+                None => _ = self.place(terminal, None),
             }
             (last, self.started) = (Some(group), true);
             let (g, p) = (self.groups.len() - 1, self.groups.last().map_or(0, |g| g.panes.len() - 1));

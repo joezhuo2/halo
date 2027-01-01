@@ -410,8 +410,12 @@ impl Inside {
     }
 
     pub fn profile(&self, cwd: Option<&Path>) -> ShellProfile {
+        self.profile_at(&self.dir(cwd))
+    }
+
+    pub fn profile_at(&self, dir: &str) -> ShellProfile {
         let mut args = self.head.clone();
-        args.extend(docker::shell_args(&self.container, Some(&self.dir(cwd)), self.user.as_deref()));
+        args.extend(docker::shell_args(&self.container, Some(dir), self.user.as_deref()));
         ShellProfile { name: format!("{} (container)", self.title), program: self.program.clone(), args: docker::native(args) }
     }
 }

@@ -598,7 +598,7 @@ impl Terminal {
             id,
             size: (80, 24),
             focused: false,
-            want_focus: true,
+            want_focus: task.is_none(),
             wheel: 0.0,
             presses: 1,
             wheeled: false,

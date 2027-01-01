@@ -943,3 +943,53 @@ fn the_active_terminal_stays_active_when_an_earlier_one_ends() {
     panel.exec(&Command::KillTerminal, &settings, None, &ctx);
     assert_eq!((panel.active, panel.groups.len()), (0, 1));
 }
+
+#[test]
+fn a_task_leaves_the_focus_alone_and_keeps_its_name_and_color_when_run_again() {
+    let (mut panel, settings, ctx) = panel_of(&[1]);
+    (0..2).for_each(|_| draw(&mut panel, &settings, &ctx, vec![]));
+    let task = |panel: &mut BottomPanel| {
+        let (program, args) = if cfg!(windows) { ("cmd.exe", ["/d", "/c", "echo x"]) } else { ("sh", ["-e", "-c", "echo x"]) };
+        panel.run_task("build", (program, &args.map(str::to_owned)), &Default::default(), None, true, &ctx).unwrap();
+        (0..2).for_each(|_| draw(panel, &settings, &ctx, vec![]));
+    };
+    task(&mut panel);
+    assert_eq!(panel.active, 1);
+    assert!(!panel.has_focus());
+    let pane = panel.active_pane().unwrap();
+    (pane.label, pane.color) = (Some("mine".into()), Some(3));
+    pane.focus();
+    (0..2).for_each(|_| draw(&mut panel, &settings, &ctx, vec![]));
+    assert!(panel.has_focus());
+    let before = panel.active_pane().unwrap().id;
+    task(&mut panel);
+    let pane = panel.active_pane().unwrap();
+    assert!(pane.id != before && (pane.label.as_deref(), pane.color) == (Some("mine"), Some(3)));
+    assert!(panel.has_focus(), "a terminal that had the focus keeps it");
+}
+
+#[test]
+fn a_split_opens_the_shell_of_its_pane_in_the_current_folder() {
+    let (mut panel, settings, ctx) = panel_of(&[]);
+    let (program, args) = if cfg!(windows) { ("cmd.exe", ["/d", "/k", "echo x"]) } else { ("sh", ["-i", "-e", "-s"]) };
+    panel.launch("debug", program, &args.map(str::to_owned), None, &[], &ctx).unwrap();
+    panel.exec(&Command::SplitTerminal, &settings, None, &ctx);
+    assert_eq!(panel.groups[0].panes[1].profile.as_ref(), settings.default_profile(), "a split does not run the program again");
+
+    let wsl = |dir: &str| default_profile(&settings, Some(Path::new(dir)));
+    let pane = &mut panel.groups[0].panes[1];
+    let (home, here) = (r"\\wsl.localhost\Ubuntu\home\joe", r"\\wsl.localhost\Ubuntu\home\joe\app");
+    (pane.start_dir, pane.profile) = (Some(home.into()), wsl(home));
+    assert_eq!(panel.split_profile(&panel.groups[0].panes[1], &settings, Some(Path::new(here))), wsl(here));
+    let own = ShellProfile { name: "mine".into(), program: "wsl.exe".into(), args: vec![] };
+    panel.groups[0].panes[1].profile = Some(own.clone());
+    assert_eq!(panel.split_profile(&panel.groups[0].panes[1], &settings, Some(Path::new(here))), Some(own));
+
+    let local = std::env::temp_dir();
+    let inside = crate::devcontainer::Inside { container: "c".into(), title: "App".into(), program: "docker".into(), head: vec![], user: None, local: local.clone(), workspace: "/w/app".into() };
+    panel.inside = Some(inside.clone());
+    let pane = &mut panel.groups[0].panes[1];
+    (pane.start_dir, pane.profile) = (Some(local.clone()), Some(inside.profile(Some(&local))));
+    pane.integration.lock().unwrap().cwd = Some("/tmp/x y".into());
+    assert_eq!(panel.split_profile(&panel.groups[0].panes[1], &settings, Some(&local)), Some(inside.profile_at("/tmp/x y")));
+}
