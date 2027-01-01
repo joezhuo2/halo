@@ -680,7 +680,10 @@ impl Terminal {
                 None => ui::notify("No finished command output was found. It needs shell integration in the active terminal."),
             },
             Command::RunCommandLine(line) => {
-                self.write(format!("{line}\r"));
+                match crate::terminal_suggest::typing(line, self.bracketed()) {
+                    Some(text) => self.write(format!("{text}\r")),
+                    None => ui::notify("This command has more than one line, and this shell would run each line on its own. Paste it into the terminal instead."),
+                }
                 self.focus();
             }
             Command::SetTerminalColor(color) => self.color = *color,
@@ -977,7 +980,11 @@ impl Terminal {
         }
         let force = std::mem::take(&mut self.force_suggest);
         let items = match typed.as_deref() {
-            Some(text) => crate::terminal_suggest::complete(text, &self.recent(), self.cwd().as_deref(), self.path_sep(), force),
+            Some(text) => {
+                let (mut recent, bracketed) = (self.recent(), self.bracketed());
+                recent.retain(|line| crate::terminal_suggest::typing(line, bracketed).is_some());
+                crate::terminal_suggest::complete(text, &recent, self.cwd().as_deref(), self.path_sep(), force)
+            }
             None => vec![],
         };
         let rows: Vec<_> = items
@@ -999,7 +1006,11 @@ impl Terminal {
     fn accept(&mut self, index: usize) {
         let Some(pick) = self.pick.take() else { return };
         match pick.rows.into_iter().nth(index).map(|row| row.3) {
-            Some(Choice::Complete(item)) => self.write(format!("{}{}", "\x7f".repeat(item.replace), item.insert)),
+            Some(Choice::Complete(item)) => {
+                if let Some(text) = crate::terminal_suggest::typing(&item.insert, self.bracketed()) {
+                    self.write(format!("{}{text}", "\x7f".repeat(item.replace)));
+                }
+            }
             Some(Choice::Fix(Fix::Run(line))) => self.write(format!("{line}\r")),
             Some(Choice::Fix(Fix::Open(url))) => ui::open_url(&url),
             Some(Choice::Fix(Fix::FreePort(port))) => free_port(port),

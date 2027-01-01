@@ -119,6 +119,17 @@ fn starts(text: &str, prefix: &str) -> bool {
     text.len() >= prefix.len() && text.is_char_boundary(prefix.len()) && text[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
+pub fn typing(text: &str, bracketed: bool) -> Option<String> {
+    if !text.contains(|c: char| c.is_control()) {
+        return Some(text.to_owned());
+    }
+    (bracketed && !text.contains(|c: char| c.is_control() && c != '\n' && c != '\t')).then(|| format!("\x1b[200~{text}\x1b[201~"))
+}
+
+pub fn one_line(text: &str) -> String {
+    text.replace('\n', " ↵ ").replace('\t', " ")
+}
+
 fn quote(text: String, sep: char) -> String {
     match (text.contains(' '), sep) {
         (false, _) => text,
@@ -167,7 +178,7 @@ pub fn complete(typed: &str, history: &[String], cwd: Option<&Path>, sep: char, 
         .iter()
         .filter(|line| !typed.trim().is_empty() && starts(line, typed) && line.len() > typed.len())
         .take(3)
-        .map(|line| Item { label: line.clone(), kind: Kind::History, replace: typed.chars().count(), insert: line.clone() })
+        .map(|line| Item { label: one_line(line), kind: Kind::History, replace: typed.chars().count(), insert: line.clone() })
         .collect();
     match words.first() {
         None => {
@@ -237,5 +248,17 @@ mod tests {
         let found = complete("git st", &history, None, '/', false);
         assert_eq!((found[0].kind, found[0].replace, found[0].insert.as_str()), (Kind::History, 6, "git status -s"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_with_line_breaks_is_never_typed_as_if_enter_was_pressed() {
+        assert_eq!(typing("git status", false).as_deref(), Some("git status"));
+        assert_eq!(typing("a\n\tb", false), None);
+        assert_eq!(typing("a\n\tb", true).as_deref(), Some("\x1b[200~a\n\tb\x1b[201~"));
+        for text in ["a\rb", "a\x1b[201~\rb", "a\x03b", "a\u{9b}b"] {
+            assert_eq!((typing(text, true), typing(text, false)), (None, None), "{text:?}");
+        }
+        let history = ["for x in 1; do\n\techo $x; done".to_owned()];
+        assert_eq!(complete("for", &history, None, '/', false)[0].label, "for x in 1; do ↵  echo $x; done");
     }
 }

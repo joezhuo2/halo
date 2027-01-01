@@ -378,6 +378,49 @@ fn real_shells_report_commands_exit_codes_and_folders() {
     }
 }
 
+#[test]
+fn a_shell_hides_its_secret_and_keeps_the_status_for_custom_prompts() {
+    let output = |t: &Terminal, word: &str| wait_for(|| t.text().lines().any(|l| l.contains(word) && !l.contains("echo") && !l.contains('{')));
+    if cfg!(windows) {
+        let lines = ["cmd /c echo %HALO_NONCE%halo-env", "$__HaloState.Prompt = { if ($?) { 'good> ' } else { 'halo-bad> ' } }", "Get-Item halo-missing"];
+        let (terminal, _, dir) = integrated("powershell.exe", &["-NoLogo", "-NoProfile"], &lines);
+        assert!(output(&terminal, "%HALO_NONCE%halo-env") && output(&terminal, "halo-bad>"), "{}", terminal.text());
+        drop(terminal);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let bash = if cfg!(windows) { r"C:\Program Files\Git\bin\bash.exe" } else { "bash" };
+    if cfg!(windows) && !Path::new(bash).is_file() {
+        return;
+    }
+    let forged = "printf '\\e]633;E;halo-forged\\a\\e]633;P;Cwd=/halo-forged\\a'";
+    let lines = [
+        "sh -c 'echo \"[$HALO_NONCE]halo-env\"'", "PROMPT_COMMAND='__halo_save_status; LAST=$?; __halo_precmd'", "false", "echo \"halo-last-$LAST\"", forged,
+        "HISTCONTROL=ignoreboth", "echo one; true", " echo hidden", "echo one; true", "echo one; true", "echo 'a;b'",
+    ];
+    let (terminal, done, dir) = integrated(bash, &["--login", "-i"], &lines);
+    assert!(output(&terminal, "[]halo-env") && output(&terminal, "halo-last-1"), "{}", terminal.text());
+    let seen: Vec<&str> = done.iter().skip(4).map(|r| r.line.as_str()).collect();
+    assert_eq!(seen, [forged, "HISTCONTROL=ignoreboth", "echo one; true", "", "echo one; true", "echo one; true", "echo 'a;b'"]);
+    assert!(!terminal.recent().iter().any(|l| l == "halo-forged") && !terminal.cwd().unwrap().ends_with("halo-forged"));
+
+    let line = "printf '%s-' halo\nprintf '%s-' multi".to_owned();
+    assert!(wait_for(|| terminal.bracketed()), "the shell takes a pasted block as a whole");
+    let mut terminal = terminal;
+    terminal.integration.lock().unwrap().restored = vec![line.clone()];
+    terminal.write("printf '%s-' halo");
+    assert!(wait_for(|| terminal.typed().as_deref() == Some("printf '%s-' halo")), "{}", terminal.text());
+    terminal.refresh_suggest();
+    let count = terminal.integration.lock().unwrap().commands.len();
+    terminal.accept(0);
+    assert!(wait_for(|| terminal.text().ends_with("multi")), "{}", terminal.text());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(terminal.integration.lock().unwrap().commands.len() == count && terminal.input().is_some(), "accepting a line does not run it\n{}", terminal.text());
+    terminal.write("\r");
+    assert!(wait_for(|| terminal.text().contains("halo-multi-")), "{}", terminal.text());
+    drop(terminal);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn edit_keys(program: &str, base: &[&str]) {
     let (mut terminal, _, dir) = integrated(program, base, &["echo first"]);
     terminal.profile = Some(ShellProfile { name: "test".into(), program: program.into(), args: vec![] });

@@ -191,7 +191,8 @@ impl Integration {
 
     pub fn recent(&self) -> Vec<String> {
         let mut seen: Vec<String> = vec![];
-        for line in self.commands.iter().rev().map(|r| &r.line).chain(&self.restored).filter(|l| !l.trim().is_empty()) {
+        let usable = |l: &&String| !l.trim().is_empty() && !l.contains(|c: char| c.is_control() && c != '\n' && c != '\t');
+        for line in self.commands.iter().rev().map(|r| &r.line).chain(&self.restored).filter(usable) {
             if !seen.contains(line) {
                 seen.push(line.clone());
             }
