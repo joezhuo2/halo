@@ -808,8 +808,10 @@ impl Terminal {
     }
 
     pub fn cwd(&self) -> Option<PathBuf> {
-        let reported = self.integration.lock().unwrap().cwd.clone();
-        reported.map(|dir| crate::shell_integration::native_dir(&dir, self.start_dir.as_deref())).or_else(|| self.start_dir.clone())
+        let integration = self.integration.lock().unwrap();
+        let (reported, distro) = (integration.cwd.clone(), integration.distro.clone());
+        drop(integration);
+        reported.map(|dir| crate::shell_integration::native_dir(&dir, self.start_dir.as_deref(), distro.as_deref())).or_else(|| self.start_dir.clone())
     }
 
     pub fn failed(&self) -> bool {

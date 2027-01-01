@@ -499,18 +499,14 @@ pub fn prepare(program: &str, args: &[String], extra: &[(String, String)]) -> (V
     }
 }
 
-pub fn prepare(program: &str, args: &[String]) -> Launch {
-    static WRITTEN: OnceLock<bool> = OnceLock::new();
-    let dir = crate::settings::dir().join("shell-integration");
-    match inject(program, args, &dir) {
-        Some(injected) if *WRITTEN.get_or_init(|| write_scripts(&dir)) => injected,
-        _ => (args.to_vec(), vec![]),
-    }
-}
-
-pub fn native_dir(dir: &str, start: Option<&Path>) -> PathBuf {
-    if let Some(start) = start.filter(|s| crate::wsl::parse(s).is_some()) {
+pub fn native_dir(dir: &str, start: Option<&Path>, distro: Option<&str>) -> PathBuf {
+    let own = |s: &&Path| crate::wsl::parse(s).is_some_and(|(name, _)| distro.is_none_or(|d| d.eq_ignore_ascii_case(&name)));
+    if let Some(start) = start.filter(own) {
         return crate::wsl::local(start, dir);
+    }
+    if let Some(distro) = distro.filter(|_| cfg!(windows) && dir.starts_with('/')) {
+        let path = crate::wsl::to_windows(distro, dir);
+        return crate::wsl::unmount(&path).unwrap_or(path);
     }
     let bytes = dir.as_bytes();
     if cfg!(windows) && bytes.len() >= 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && (bytes.len() == 2 || bytes[2] == b'/') {
@@ -776,10 +772,15 @@ pub mod tests {
             assert_eq!((env[0].0.as_str(), env[0].1.as_str(), env[1].0.as_str()), ("WSLENV", "HALO_NONCE/u", NONCE));
             assert_eq!(wsl, args(&["-d", "Ubuntu", "-e", "sh", "/mnt/c/cfg/shell-integration/halo-wsl.sh"]));
             assert!(inject("wsl.exe", &args(&["-e", "top"]), dir).is_none());
-            assert_eq!(native_dir("/c/Users/joe", None), PathBuf::from(r"C:\Users\joe"));
-            assert_eq!(native_dir(r"D:\x", None), PathBuf::from(r"D:\x"));
+            assert_eq!(native_dir("/c/Users/joe", None, None), PathBuf::from(r"C:\Users\joe"));
+            assert_eq!(native_dir(r"D:\x", None, Some("Ubuntu")), PathBuf::from(r"D:\x"));
             let start = Path::new(r"\\wsl.localhost\Ubuntu\home");
-            assert_eq!(native_dir("/home/joe", Some(start)), PathBuf::from(r"\\wsl.localhost\Ubuntu\home\joe"));
+            assert_eq!(native_dir("/home/joe", Some(start), None), PathBuf::from(r"\\wsl.localhost\Ubuntu\home\joe"));
+            let wsl = |dir: &str, start: &str| native_dir(dir, Some(Path::new(start)), Some("Ubuntu"));
+            assert_eq!(wsl("/home/joe", r"C:\work"), PathBuf::from(r"\\wsl.localhost\Ubuntu\home\joe"));
+            assert_eq!(wsl("/mnt/c/work/a", r"C:\work"), PathBuf::from(r"C:\work\a"));
+            assert_eq!(wsl("/mnt/c/a", r"\\wsl$\Ubuntu\mnt\c"), PathBuf::from(r"\\wsl$\Ubuntu\mnt\c\a"));
+            assert_eq!(wsl("/srv", r"\\wsl.localhost\Debian\home"), PathBuf::from(r"\\wsl.localhost\Ubuntu\srv"));
         }
         for (name, text) in [SCRIPTS[0], SCRIPTS[1], SCRIPTS[5]] {
             assert!(text.contains("633;") && text.contains("Cwd="), "{name}");
