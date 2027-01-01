@@ -65,6 +65,14 @@ impl Workspace {
         self.folders.iter().map(|f| f.path.clone()).collect()
     }
 
+    pub fn sources(&self) -> Vec<PathBuf> {
+        self.roots().into_iter().chain(self.file.clone()).collect()
+    }
+
+    pub fn untrusted(&self) -> Option<PathBuf> {
+        self.sources().into_iter().find(|path| !crate::trust::trusted(path))
+    }
+
     pub fn first(&self) -> Option<PathBuf> {
         self.folders.first().map(|f| f.path.clone())
     }
@@ -134,7 +142,7 @@ impl Workspace {
     }
 
     pub fn section(&self, key: &str) -> Option<&Value> {
-        self.raw.get(key)
+        self.raw.get(key).filter(|_| self.file.as_deref().is_none_or(crate::trust::trusted))
     }
 
     pub fn settings(&self) -> Map<String, Value> {

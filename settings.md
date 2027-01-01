@@ -95,7 +95,11 @@ tasks (detected build tasks included), does not start its `launch.json`
 configurations or language servers, does not compile its files for the assembly
 view, does not use its Python environment and
 sends no AI requests about it, since all of them can run code from the
-folder. A prompt asks once when the folder opens; Workspaces: Manage Workspace Trust changes it later. Trusting
+folder. Run File, tests and debugging ask for trust first. A
+`.code-workspace` file needs trust of its own before its settings, tasks and
+launch configurations are used, and a Git repository in a parent folder is
+used only after you open it. For a file opened on its own, Git and language
+servers stay off while the repository or project around it is not trusted. A prompt asks once when the folder opens; Workspaces: Manage Workspace Trust changes it later. Trusting
 a folder trusts its subfolders, and folders already in your recent list
 when you upgrade to 0.1.18 start out trusted.
 

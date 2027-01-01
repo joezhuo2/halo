@@ -439,8 +439,14 @@ impl Halo {
                 };
                 if let Some(file) = dialog.save_file() {
                     let mut workspace = self.session.workspace.clone();
-                    match workspace.save_as(&strip_unc(file)) {
-                        Ok(()) => self.set_workspace(workspace, ctx),
+                    let file = strip_unc(file);
+                    match workspace.save_as(&file) {
+                        Ok(()) => {
+                            if self.untrusted().is_none() {
+                                crate::trust::set(&file, true);
+                            }
+                            self.set_workspace(workspace, ctx)
+                        }
                         Err(error) => ui::notify(error),
                     }
                 }
@@ -456,6 +462,13 @@ impl Halo {
             },
             _ => self.set_folder(None, ctx),
         }
+    }
+
+    pub(crate) fn asks_trust(&mut self, folder: Option<PathBuf>) -> bool {
+        let folder = folder.filter(|f| !crate::trust::trusted(f));
+        let asks = folder.is_some();
+        self.trust.folder = folder.or(self.trust.folder.take());
+        asks
     }
 
     pub fn active_root(&self) -> Option<PathBuf> {
@@ -657,7 +670,7 @@ impl Halo {
             self.profile_changed(ctx);
             self.editors.open_markdown_text("VS Code Import", &report);
         }
-        self.session.workspace.roots().iter().for_each(|root| self.trust.check(Some(root)));
+        self.session.workspace.sources().iter().for_each(|path| self.trust.check(Some(path)));
         if let Some(cmd) = self.trust.ui(ctx, &self.theme) {
             self.cmds.push(cmd);
         }

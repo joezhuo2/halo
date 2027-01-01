@@ -791,7 +791,7 @@ pub struct Debug {
     configs: Vec<Config>,
     error: Option<String>,
     present: bool,
-    stamp: (Option<PathBuf>, Option<SystemTime>, f64),
+    stamp: (Option<PathBuf>, (u64, Vec<(Option<SystemTime>, PathBuf)>), f64),
     selected: String,
     live: Vec<Live>,
     focus: usize,
@@ -816,7 +816,7 @@ impl Default for Debug {
             configs: vec![],
             error: None,
             present: false,
-            stamp: (None, None, f64::NEG_INFINITY),
+            stamp: (None, Default::default(), f64::NEG_INFINITY),
             selected: String::new(),
             live: vec![],
             focus: 0,
@@ -886,9 +886,9 @@ impl Debug {
         };
         let file = workspace.file.clone().filter(|_| multi);
         let files = roots.iter().map(|(r, _)| launch_path(r)).chain(file.clone());
-        let modified = files.filter_map(|p| std::fs::metadata(p).ok()?.modified().ok()).max().map(|t| t + std::time::Duration::from_nanos(crate::trust::generation()));
-        let unchanged = self.stamp.0.as_deref() == folder && self.stamp.1 == modified && self.stamp.2 > f64::NEG_INFINITY;
-        self.stamp = (folder.map(Path::to_path_buf), modified, now);
+        let read = (crate::trust::generation(), files.map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).ok(), p)).collect());
+        let unchanged = self.stamp.0.as_deref() == folder && self.stamp.1 == read && self.stamp.2 > f64::NEG_INFINITY;
+        self.stamp = (folder.map(Path::to_path_buf), read, now);
         if unchanged {
             return;
         }
@@ -963,6 +963,9 @@ impl Debug {
     }
 
     pub(crate) fn begin(&mut self, config: Config, no_debug: bool, env: &mut Env) {
+        if let Some(folder) = config.folder.as_deref().or(env.folder).filter(|f| !crate::trust::trusted(f)) {
+            return ui::notify(format!("{} is not trusted, so nothing was started in it.", folder.display()));
+        }
         let client = match config.raw.get("debugServer").and_then(Value::as_u64) {
             Some(port) => dap::Client::connect(port as u16, env.ctx),
             None => {

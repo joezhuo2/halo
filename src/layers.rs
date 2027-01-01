@@ -446,7 +446,7 @@ pub fn load() -> Settings {
     let mut errors = vec![];
     let (multi, file, untitled, roots, target) = with(|l| (l.multi, l.file.clone(), l.untitled.clone(), l.roots.clone(), l.target));
     let user = read_file(&path, &mut errors);
-    let trusted = with(|l| l.folder.clone()).is_none_or(|f| crate::trust::trusted(&f)) && roots.iter().all(|r| crate::trust::trusted(r));
+    let trusted = with(|l| l.folder.clone()).iter().chain(&file).chain(&roots).all(|path| crate::trust::trusted(path));
     let workspace = match (multi, &file) {
         (false, _) => workspace_path().and_then(|p| read_file(&p, &mut errors)),
         (true, Some(file)) => read_file(file, &mut errors).map(|m| m.get("settings").and_then(Value::as_object).cloned().unwrap_or_default()),

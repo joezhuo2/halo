@@ -328,7 +328,7 @@ fn unknown(_: &str, _: &Path, _: &[u8]) -> bool {
 }
 
 fn test(command: &str, top: &Path, tree: &Path, control: &Control) -> Result<Option<i32>, String> {
-    if trust::locked(top) {
+    if trust::withheld(top) {
         return Err("The folder is no longer trusted.".into());
     }
     let tag = format!("HALO_BISECT={}", tree.file_name().unwrap_or_default().to_string_lossy());
@@ -606,7 +606,7 @@ impl Run<'_> {
 
     fn begin(&self, state: &mut State, records: &Path) -> Result<Tree, String> {
         let Plan { top, good, bad, .. } = self.plan;
-        if trust::locked(top) {
+        if trust::withheld(top) {
             return Err("Trust this folder first: a bisect runs commands in it.".into());
         }
         let (good, bad) = (commit_of(top, good)?, commit_of(top, bad)?);

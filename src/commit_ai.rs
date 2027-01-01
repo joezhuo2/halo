@@ -87,7 +87,7 @@ pub(crate) fn invocation(top: &Path) -> Result<(String, Vec<String>), String> {
 }
 
 pub(crate) fn run(top: &Path, (program, args): (String, Vec<String>), input: &str, cancel: &AtomicBool) -> Result<String, String> {
-    if crate::trust::locked(top) {
+    if crate::trust::withheld(top) {
         return Err(UNTRUSTED.into());
     }
     let mut child = crate::terminal::hidden_command(&program)

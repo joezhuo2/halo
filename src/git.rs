@@ -131,6 +131,7 @@ struct Status {
 
 #[allow(clippy::large_enum_variant)]
 enum Msg {
+    Parent(PathBuf, PathBuf),
     Status(PathBuf, u64, Result<Status, String>),
     Tree(PathBuf, u64, Tree),
     Outside(PathBuf),
@@ -191,6 +192,7 @@ pub fn exec(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 const PATHS: usize = 100;
+const NO_REPOSITORY: &str = "not a git repository";
 const READ_LIMIT: Duration = Duration::from_secs(30);
 
 pub fn read(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -274,7 +276,8 @@ fn output(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let (wrapped, wrapped_args) = crate::wsl::wrap(Some(dir), program, &args);
     let shown = format!("{wrapped} {}", wrapped_args.join(" ").replace('\n', " "));
-    if crate::trust::locked(dir) {
+    let held = if program == "git" && args.first().is_some_and(|a| a == "init") { crate::trust::locked(dir) } else { crate::trust::withheld(dir) };
+    if held {
         return (shown, Err(std::io::Error::other("this folder is not trusted")));
     }
     if let (Err(error), "git") = (installed(), program) {
@@ -717,7 +720,7 @@ pub fn parse_name_status(text: &str) -> Vec<Change> {
 }
 
 fn find_repos(folder: &Path) -> (Vec<PathBuf>, bool) {
-    let own = run(folder, &["rev-parse", "--show-toplevel"]).is_some();
+    let own = crate::trust::repository(folder).is_some_and(|top| key(&top) == key(folder)) && run(folder, &["rev-parse", "--show-toplevel"]).is_some();
     let mut repos = if own { vec![folder.to_path_buf()] } else { vec![] };
     let children = |dir: &Path| {
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -897,6 +900,7 @@ impl Git {
 
     pub fn open_parent_repo(&mut self) {
         self.allow_parent = true;
+        self.parent_repo.iter().for_each(|top| crate::trust::accept(top));
         if let Some(ctx) = self.ctx.clone() {
             self.parent_repo = None;
             self.refresh(&ctx);
@@ -1036,9 +1040,14 @@ impl Git {
         }
         self.running = true;
         let details = self.details_requested;
+        let ask = !self.allow_parent && self.folder.as_ref() == Some(&root);
         let count = self.log().len().max(LOG_FIRST);
         let (tx, ctx, epoch, known) = (self.tx.clone(), ctx.clone(), self.epoch, self.top().map(Path::to_path_buf));
         std::thread::spawn(move || {
+            if let Some(top) = crate::trust::repository(&root).filter(|top| ask && key(top) != key(&root)) {
+                let _ = tx.send(Msg::Parent(root, top));
+                return ctx.request_repaint();
+            }
             let early = |tree| {
                 let _ = tx.send(Msg::Tree(root.clone(), epoch, tree));
                 ctx.request_repaint();
@@ -1084,18 +1093,24 @@ impl Git {
                         self.refresh(&ctx);
                     }
                 }
+                Msg::Parent(root, top) => {
+                    if self.folder.as_ref() == Some(&root) {
+                        self.parent_repo = Some(top);
+                    }
+                    let _ = self.tx.send(Msg::Status(root, self.epoch, Err(NO_REPOSITORY.into())));
+                }
                 Msg::Status(root, epoch, status) => {
                     self.running = false;
                     let current = self.root.as_ref() == Some(&root);
                     let status = match status {
                         Ok(s) if s.nested && current && !self.allow_parent && self.folder.as_ref() == Some(&root) => {
                             self.parent_repo = Some(s.top);
-                            Err("not a git repository".into())
+                            Err(NO_REPOSITORY.into())
                         }
                         status => status,
                     };
                     if current {
-                        self.status_error = status.as_ref().err().filter(|e| !e.contains("not a git repository")).cloned();
+                        self.status_error = status.as_ref().err().filter(|e| !e.contains(NO_REPOSITORY)).cloned();
                     }
                     if current && self.status_error.is_none() {
                         let mut status = status.ok();
