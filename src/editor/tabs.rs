@@ -345,17 +345,14 @@ impl Editors {
                         p.rect_filled(line, CornerRadius::ZERO, ui::with_alpha(color, a));
                     }
                     match self.renaming.as_mut().filter(|rename| rename.0 == tab.doc) {
-                        Some((_, text, focus)) => {
+                        Some((_, text, focus, before)) => {
                             let field = ui.put(r.shrink2(vec2(6.0, 5.0)), TextEdit::singleline(text).margin(ui::FIELD));
                             if std::mem::take(focus) {
                                 field.request_focus();
                             }
                             if field.lost_focus() {
-                                if let Some(terminal) = self.terminals.get_mut(&tab.doc).filter(|_| !ui.input(|i| i.key_pressed(Key::Escape))) {
-                                    terminal.label = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
-                                }
+                                self.want_focus |= self.terminals.get_mut(&tab.doc).is_some_and(|terminal| terminal.renamed(ui, text, before));
                                 self.renaming = None;
-                                self.want_focus = true;
                             }
                         }
                         None => face.paint(p, r, theme, a, h, over_close.then_some(ch)),
@@ -445,7 +442,7 @@ impl Editors {
                         if let Some(terminal) = self.terminals.get_mut(&tab.doc) {
                             ui.separator();
                             if ui::menu_item(ui, "Rename...").clicked() {
-                                self.renaming = Some((tab.doc, terminal.title(), true));
+                                self.renaming = Some(terminal.rename(tab.doc));
                             }
                             ui.menu_button("Change Color", |ui| {
                                 for (color, name) in crate::terminal::color_names() {

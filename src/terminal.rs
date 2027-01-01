@@ -116,7 +116,7 @@ impl EventListener for Proxy {
         match event {
             TermEvent::Title(title) => *self.shared.title.lock().unwrap() = Some(title),
             TermEvent::ResetTitle => *self.shared.title.lock().unwrap() = None,
-            TermEvent::ChildExit(status) => *self.shared.code.lock().unwrap() = status.code(),
+            TermEvent::ChildExit(status) => *self.shared.code.lock().unwrap() = Some(code_of(status)),
             TermEvent::Exit => self.shared.exited.store(true, Ordering::Relaxed),
             TermEvent::Bell => drop(self.shared.bells.fetch_add(1, Ordering::Relaxed)),
             TermEvent::PtyWrite(text) => return self.reply(text),
@@ -125,6 +125,14 @@ impl EventListener for Proxy {
         }
         self.ctx.request_repaint();
     }
+}
+
+fn code_of(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap_or(-1)
 }
 
 enum Choice {
@@ -255,13 +263,22 @@ fn windows_word_erase(program: &str) -> bool {
     cfg!(windows) && Shell::of(program) != Shell::Posix
 }
 
-fn encode_wheel(up: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
-    let button = if up { 64 } else { 65 };
+fn is_shell(program: &str) -> bool {
+    let name = program.trim_matches('"').rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    ["cmd", "powershell", "pwsh", "pwsh-preview", "bash", "sh", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "nu", "elvish", "xonsh"].contains(&name)
+}
+
+fn encode_mouse(button: u8, pressed: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
     if sgr {
-        return format!("\x1b[<{button};{};{}M", column + 1, row + 1).into_bytes();
+        return format!("\x1b[<{button};{};{}{}", column + 1, row + 1, if pressed { 'M' } else { 'm' }).into_bytes();
     }
     let byte = |n: usize| (n + 33).min(255) as u8;
-    vec![0x1b, b'[', b'M', 32 + button, byte(column), byte(row)]
+    vec![0x1b, b'[', b'M', 32 + if pressed { button } else { button | 3 }, byte(column), byte(row)]
+}
+
+fn encode_wheel(up: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
+    encode_mouse(if up { 64 } else { 65 }, true, column, row, sgr)
 }
 
 fn one_for_alt(events: &mut Vec<Event>, mac: bool) {
@@ -372,6 +389,9 @@ pub struct Look {
 
 static LOOK: Mutex<Option<Look>> = Mutex::new(None);
 
+#[cfg(test)]
+thread_local!(static HERE: std::cell::RefCell<Option<Look>> = const { std::cell::RefCell::new(None) });
+
 pub fn configure(s: &Settings) {
     *LOOK.lock().unwrap() = Some(Look {
         font: !s.terminal_font_family.is_empty(),
@@ -389,6 +409,10 @@ pub fn configure(s: &Settings) {
 }
 
 fn look() -> Look {
+    #[cfg(test)]
+    if let Some(look) = HERE.with_borrow(Clone::clone) {
+        return look;
+    }
     let fallback = Look { line_height: 1.15, blink: true, scrollback: 5000, suggest: true, sticky: true, images: true, ..Default::default() };
     LOOK.lock().unwrap().clone().unwrap_or(fallback)
 }
@@ -407,18 +431,36 @@ fn grid_rows(term: &Term<Proxy>, from: i32, to: i32) -> Vec<(Vec<char>, bool)> {
         .collect()
 }
 
+fn find_text(term: &Term<Proxy>) -> (String, Vec<(usize, usize)>) {
+    let top = term.topmost_line().0;
+    let (text, cells) = crate::terminal_links::join(&grid_rows(term, top, term.bottommost_line().0));
+    let (mut out, mut at) = (String::with_capacity(text.len()), Vec::with_capacity(cells.len()));
+    for (c, cell) in text.chars().zip(cells) {
+        let marks = if c == '\n' { None } else { term.grid()[Line(top + cell.0 as i32)][Column(cell.1)].zerowidth() };
+        for c in std::iter::once(c).chain(marks.into_iter().flatten().copied()) {
+            out.push(c);
+            at.push(cell);
+        }
+    }
+    (out, at)
+}
+
 pub struct Terminal {
     term: Arc<FairMutex<Term<Proxy>>>,
     sender: EventLoopSender,
     shared: Arc<Shared>,
     pub name: String,
-    id: u64,
+    pub id: u64,
+    pub home: Option<PathBuf>,
     size: (usize, usize),
     focused: bool,
     want_focus: bool,
     wheel: f32,
     presses: u8,
     wheeled: bool,
+    reporting: bool,
+    held: Option<u8>,
+    mouse_at: Point,
     last_input: f64,
     task: Option<String>,
     pub pid: Option<u32>,
@@ -443,6 +485,9 @@ pub struct Terminal {
     recalled: usize,
     all: Option<Input>,
     interrupt: Option<(f64, usize)>,
+    settled: bool,
+    #[cfg(test)]
+    sent: Mutex<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -574,7 +619,7 @@ impl Terminal {
                 let pid = pty.child_watcher().pid().map(|p| p.get());
                 #[cfg(not(windows))]
                 let pid = Some(pty.child().id());
-                (run(pty, &term, proxy, integration.clone(), task.is_some())?, pid, None)
+                (run(pty, &term, proxy, integration.clone(), true)?, pid, None)
             }
         };
         *shared.sender.lock().unwrap() = Some(sender.clone());
@@ -584,12 +629,16 @@ impl Terminal {
             shared,
             name: name.to_owned(),
             id,
+            home: None,
             size: (80, 24),
             focused: false,
-            want_focus: true,
+            want_focus: task.is_none(),
             wheel: 0.0,
             presses: 1,
             wheeled: false,
+            reporting: false,
+            held: None,
+            mouse_at: Point::default(),
             last_input: 0.0,
             task: task.map(str::to_owned),
             pid,
@@ -614,6 +663,9 @@ impl Terminal {
             recalled: 0,
             all: None,
             interrupt: None,
+            settled: false,
+            #[cfg(test)]
+            sent: Mutex::default(),
         })
     }
 
@@ -628,7 +680,31 @@ impl Terminal {
     }
 
     pub fn exit_code(&self) -> Option<i32> {
-        (!self.is_alive()).then(|| self.shared.code.lock().unwrap().unwrap_or(0))
+        (!self.is_alive()).then(|| self.shared.code.lock().unwrap().unwrap_or(-1))
+    }
+
+    pub fn running(&self) -> Option<bool> {
+        let (seen, running) = { let integration = self.integration.lock().unwrap(); (integration.seen, integration.running()) };
+        match &self.profile {
+            _ if !self.is_alive() => Some(false),
+            None => Some(true),
+            Some(_) if seen || self.host.is_some() => Some(running),
+            Some(profile) if is_shell(&profile.program) => self.pid.and_then(crate::editor::process_view::has_children),
+            Some(_) => None,
+        }
+    }
+
+    pub fn settle(&mut self) -> bool {
+        let Some(code) = self.exit_code().filter(|_| self.task.is_none()) else { return true };
+        let (seen, entered) = (self.integration.lock().unwrap().seen, self.shared.entered.load(Ordering::Relaxed));
+        let stays = match &self.profile {
+            None => true,
+            Some(profile) => code != 0 && !(entered && (seen || is_shell(&profile.program))),
+        };
+        if stays && !std::mem::replace(&mut self.settled, true) {
+            self.note(&format!("\r\n\x1b[2m[{} finished: exit {code}]\x1b[0m\r\n", self.name));
+        }
+        stays
     }
 
     pub fn written(&self) -> u64 {
@@ -680,6 +756,18 @@ impl Terminal {
             return self.name.clone();
         }
         self.shared.title.lock().unwrap().clone().filter(|t| !t.is_empty()).unwrap_or_else(|| self.name.clone())
+    }
+
+    pub fn rename(&self, id: u64) -> (u64, String, bool, String) {
+        (id, self.title(), true, self.title())
+    }
+
+    pub fn renamed(&mut self, ui: &Ui, text: &str, before: &str) -> bool {
+        let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        if !escape && text.trim() != before.trim() {
+            self.label = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
+        }
+        enter || escape
     }
 
     pub fn has_focus(&self) -> bool {
@@ -741,6 +829,8 @@ impl Terminal {
 
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
         let bytes: Vec<u8> = bytes.into();
+        #[cfg(test)]
+        self.sent.lock().unwrap().extend(&bytes);
         *self.shared.typed.lock().unwrap() = Some(Instant::now());
         if bytes.last() == Some(&b'\r') {
             self.shared.entered.store(true, Ordering::Relaxed);
@@ -769,6 +859,12 @@ impl Terminal {
             let program = p.program.to_lowercase();
             program.contains("pwsh") || program.contains("powershell")
         })
+    }
+
+    fn to_prompt(&self) {
+        let mut term = self.term.lock();
+        term.selection = None;
+        term.scroll_display(Scroll::Bottom);
     }
 
     fn clear_key_selection(&mut self) {
@@ -830,7 +926,7 @@ impl Terminal {
         let x = ((pos.x - rect.left()) / cell.x).max(0.0);
         let column = (x as usize).min(self.size.0.saturating_sub(1));
         let row = (((pos.y - rect.top()) / cell.y).max(0.0) as usize).min(self.size.1.saturating_sub(1));
-        let side = if x.fract() < 0.5 { Side::Left } else { Side::Right };
+        let side = if x.fract() < 0.5 && (x as usize) < self.size.0 { Side::Left } else { Side::Right };
         (Point::new(Line(row as i32 - offset as i32), Column(column)), side)
     }
 
@@ -869,7 +965,8 @@ impl Terminal {
         let text = crate::terminal_restore::serialize(&mut self.term.lock(), limit);
         let title = self.shared.title.lock().unwrap().clone().unwrap_or_default();
         let host = self.host.as_ref().map(|h| h.id.clone());
-        Some(Saved { profile: self.profile.clone(), cwd: self.cwd(), label: self.label.clone(), title, color: self.color, recent: self.recent(), text, host, ..Default::default() })
+        let launched = self.profile.is_none().then(|| self.name.clone());
+        Some(Saved { id: self.id, launched, profile: self.profile.clone(), cwd: self.cwd(), label: self.label.clone(), title, color: self.color, recent: self.recent(), text, host, ..Default::default() })
     }
 
     pub fn scroll_to_command(&self, forward: bool) {
@@ -968,6 +1065,7 @@ impl Terminal {
 
     fn erase_all(&mut self) -> bool {
         let Some(input) = self.all.take() else { return false };
+        self.to_prompt();
         self.write(format!("{}{}", "\x1b[C".repeat(input.after), "\x7f".repeat(input.before + input.after)));
         true
     }
@@ -1099,6 +1197,44 @@ impl Terminal {
         Some((from, self.links.2[link.start..link.end].to_vec(), link))
     }
 
+    fn report_mouse(&mut self, ui: &Ui, resp: &egui::Response, cell: egui::Vec2, mode: TermMode, on_link: bool) {
+        let over = resp.hovered() || resp.is_pointer_button_down_on();
+        let (events, held_keys) = ui.input(|i| (i.events.clone(), i.modifiers));
+        let asks = mode.intersects(TermMode::MOUSE_MODE);
+        let code = |button| match button {
+            egui::PointerButton::Primary => Some(0),
+            egui::PointerButton::Middle => Some(1),
+            egui::PointerButton::Secondary => Some(2),
+            _ => None,
+        };
+        for event in events {
+            let (pos, button, pressed, keys) = match event {
+                Event::PointerButton { pos, button, pressed: true, modifiers } if over => {
+                    self.reporting = asks && !modifiers.shift && !on_link;
+                    let Some(button) = code(button).filter(|_| self.reporting) else { continue };
+                    self.held = Some(button);
+                    self.clear_key_selection();
+                    self.term.lock().selection = None;
+                    (pos, button, true, modifiers)
+                }
+                Event::PointerButton { pos, button, pressed: false, modifiers } if self.held.is_some() && self.held == code(button) => (pos, self.held.take().unwrap_or(0), false, modifiers),
+                Event::PointerMoved(pos) if self.held.is_some() && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) => (pos, 32 + self.held.unwrap_or(0), true, held_keys),
+                Event::PointerMoved(pos) if self.held.is_none() && resp.hovered() && !resp.is_pointer_button_down_on() && !held_keys.shift && mode.contains(TermMode::MOUSE_MOTION) => (pos, 35, true, held_keys),
+                Event::PointerMoved(pos) => {
+                    self.mouse_at = self.point_at(resp.rect, pos, cell, 0).0;
+                    continue;
+                }
+                _ => continue,
+            };
+            let at = self.point_at(resp.rect, pos, cell, 0).0;
+            if asks && (button < 32 || at != self.mouse_at) {
+                let button = button + 8 * u8::from(keys.alt) + 16 * u8::from(keys.ctrl);
+                self.write(encode_mouse(button, pressed, at.column.0, at.line.0 as usize, mode.contains(TermMode::SGR_MOUSE)));
+            }
+            self.mouse_at = at;
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, font_size: f32, cmds: &mut Vec<Command>) {
         let ctx = ui.ctx().clone();
         let rect = ui.available_rect_before_wrap().shrink2(vec2(10.0, 4.0));
@@ -1134,9 +1270,10 @@ impl Terminal {
         self.focused = resp.has_focus();
         let now = ui.input(|i| i.time);
         let mode = *self.term.lock().mode();
+        let program_keys = mode.intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE);
         let mut step = 0;
 
-        if ui.input(|i| i.pointer.any_pressed()) {
+        if ui.input(|i| i.pointer.any_pressed() && !i.pointer.secondary_pressed()) {
             self.clear_key_selection();
         }
         let mut composing = String::new();
@@ -1170,16 +1307,17 @@ impl Terminal {
                     }
                     Event::Text(_) | Event::Paste(_) if self.erase_all() => self.clear_key_selection(),
                     Event::Key { key: key @ (Key::ArrowLeft | Key::ArrowRight), pressed: true, modifiers, .. }
-                        if modifiers.shift && !modifiers.alt && !self.shell_selects() =>
+                        if modifiers.shift && !modifiers.alt && !program_keys && !self.shell_selects() =>
                     {
                         self.select_by_key(*key == Key::ArrowRight, modifiers.ctrl);
                         continue;
                     }
+                    Event::Key { key, pressed: true, modifiers, .. } if encode_key(*key, *modifiers, false, false).is_none() => {}
                     Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Cut => self.clear_key_selection(),
                     _ => {}
                 }
                 if let Event::Key { key, pressed: true, modifiers, .. } = &event {
-                    if *key == Key::Space && modifiers.ctrl && !modifiers.shift && !modifiers.alt && look.suggest {
+                    if *key == Key::Space && modifiers.ctrl && !modifiers.shift && !modifiers.alt && look.suggest && self.input().is_some() {
                         self.force_suggest = true;
                         continue;
                     }
@@ -1187,11 +1325,11 @@ impl Terminal {
                         self.open_fixes(None, &ctx);
                         continue;
                     }
-                    let (mut chosen, mut close) = (None, false);
+                    let (mut chosen, mut close, recalled) = (None, false, self.recalled > 0);
                     if let Some(pick) = self.pick.as_mut().filter(|_| modifiers.is_none()) {
                         let last = pick.rows.len().saturating_sub(1);
                         match key {
-                            Key::ArrowDown => pick.selected = Some(pick.selected.map_or(0, |s| (s + 1).min(last))),
+                            Key::ArrowDown if !recalled || pick.fixes || pick.selected.is_some() => pick.selected = Some(pick.selected.map_or(0, |s| (s + 1).min(last))),
                             Key::ArrowUp if pick.selected.is_some() => pick.selected = pick.selected.map(|s| s.saturating_sub(1)),
                             Key::Escape => close = true,
                             Key::Tab => chosen = Some(pick.selected.unwrap_or(0)),
@@ -1217,8 +1355,14 @@ impl Terminal {
                     }
                 }
                 match event {
-                    Event::Text(text) => self.write(text),
-                    Event::Paste(text) => self.paste(&text),
+                    Event::Text(text) => {
+                        self.to_prompt();
+                        self.write(text);
+                    }
+                    Event::Paste(text) => {
+                        self.to_prompt();
+                        self.paste(&text);
+                    }
                     Event::Copy => {
                         let selection = self.selection();
                         self.recalled = 0;
@@ -1228,17 +1372,25 @@ impl Terminal {
                                 ctx.copy_text(text);
                                 self.term.lock().selection = None;
                             }
-                            None if !self.shell_selects() && self.caret_to_end(|_| true) => self.interrupt = Some((now + 1.0, usize::MAX)),
-                            None => self.write([3u8]),
+                            None => {
+                                self.to_prompt();
+                                match !self.shell_selects() && self.caret_to_end(|_| true) {
+                                    true => self.interrupt = Some((now + 1.0, usize::MAX)),
+                                    false => self.write([3u8]),
+                                }
+                            }
                         }
                     }
-                    Event::Cut => self.write([0x18u8]),
+                    Event::Cut => {
+                        self.to_prompt();
+                        self.write([0x18u8]);
+                    }
                     Event::Key { key: Key::F, pressed: true, modifiers, .. } if modifiers.command && !modifiers.alt => {
                         self.find.show();
                         continue;
                     }
                     Event::Key { key: key @ (Key::ArrowUp | Key::ArrowDown), pressed: true, modifiers, .. }
-                        if modifiers.command && !modifiers.shift && !modifiers.alt && !mode.contains(TermMode::ALT_SCREEN) && self.integration.lock().unwrap().seen =>
+                        if modifiers.command && !modifiers.shift && !modifiers.alt && !program_keys && self.integration.lock().unwrap().seen =>
                     {
                         self.scroll_to_command(key == Key::ArrowDown);
                         continue;
@@ -1250,7 +1402,7 @@ impl Terminal {
                     Event::Key { key: Key::ArrowDown, pressed: true, modifiers, .. }
                         if modifiers.is_none() && self.recalled == 0 && self.caret_to_end(|i| i.last) =>
                     {
-                        self.term.lock().scroll_display(Scroll::Bottom);
+                        self.to_prompt();
                     }
                     Event::Key { key, pressed: true, modifiers, .. } => {
                         match key {
@@ -1261,8 +1413,8 @@ impl Terminal {
                             _ => {}
                         }
                         if let Some(bytes) = encode_key(key, modifiers, mode.contains(TermMode::APP_CURSOR), self.windows_word_erase) {
+                            self.to_prompt();
                             self.write(bytes);
-                            self.term.lock().scroll_display(Scroll::Bottom);
                         }
                     }
                     _ => continue,
@@ -1301,7 +1453,7 @@ impl Terminal {
         if let Some(fresh) = self.find.due(now) {
             let term = self.term.lock();
             let top = term.topmost_line().0;
-            let (text, cells) = crate::terminal_links::join(&grid_rows(&term, top, term.bottommost_line().0));
+            let (text, cells) = find_text(&term);
             drop(term);
             self.find.run(&text, &cells, top, now, fresh);
             if fresh {
@@ -1350,6 +1502,7 @@ impl Terminal {
             (true, Some(pos)) => self.hovered_link(self.point_at(rect, pos, cell, offset).0),
             _ => None,
         };
+        self.report_mouse(ui, &resp, cell, mode, link.is_some());
         if let Some((_, _, link)) = link.as_ref().filter(|_| resp.clicked()) {
             match &link.target {
                 Target::Url(url) => ui::open_url(url),
@@ -1359,7 +1512,7 @@ impl Terminal {
                 }
             }
         }
-        if let Some(pos) = resp.interact_pointer_pos() {
+        if let Some(pos) = resp.interact_pointer_pos().filter(|_| !self.reporting) {
             let (point, side) = self.point_at(rect, pos, cell, offset);
             let mut term = self.term.lock();
             if ui.input(|i| i.pointer.primary_pressed()) && resp.is_pointer_button_down_on() {
@@ -1386,6 +1539,10 @@ impl Terminal {
                 term.selection = None;
             }
             if resp.secondary_clicked() {
+                let by_key = self.key_sel.take().is_some() | self.all.take().is_some();
+                if by_key && look.right_click != "copyPaste" {
+                    term.selection = None;
+                }
                 match look.right_click.as_str() {
                     "selectWord" => term.selection = Some(Selection::new(SelectionType::Semantic, point, side)),
                     "copyPaste" if term.selection.is_some() => {
@@ -1400,7 +1557,7 @@ impl Terminal {
                 }
             }
         }
-        if look.copy_on_select && resp.drag_stopped() && let Some(text) = self.selection() {
+        if look.copy_on_select && !self.reporting && (resp.drag_stopped() || resp.clicked() && self.presses > 1) && let Some(text) = self.selection() {
             ctx.copy_text(text);
         }
         if resp.hovered() {
@@ -1463,17 +1620,23 @@ impl Terminal {
                     bg_run = bg.map(|color| (row, column, column + width, color));
                 }
             }
+            if flags.intersects(Flags::ALL_UNDERLINES) {
+                let y = cell_pos(row + 1, column).y - 2.0;
+                painter.hline(cell_pos(row, column).x..=cell_pos(row, column + width).x, y, Stroke::new(1.0, fg));
+            }
             let c = indexed.c;
+            let marks = indexed.zerowidth().unwrap_or_default();
             let contiguous = !run.is_empty() && run_at.0 == row && run_at.1 + run.len() == column;
-            if matches!(c, ' ' | '\0' | '\t') {
+            if matches!(c, ' ' | '\0' | '\t') && marks.is_empty() {
                 if contiguous {
                     run.push(' ');
                 }
                 continue;
             }
-            if !c.is_ascii() {
+            if !c.is_ascii() || !marks.is_empty() {
                 flush(&mut run, run_at);
-                painter.text(cell_pos(row, column) + vec2(0.0, text_dy), Align2::LEFT_TOP, c, font.clone(), ui::with_alpha(fg, fade));
+                let whole: String = std::iter::once(c).chain(marks.iter().copied()).collect();
+                painter.text(cell_pos(row, column) + vec2(0.0, text_dy), Align2::LEFT_TOP, whole, font.clone(), ui::with_alpha(fg, fade));
                 continue;
             }
             if !contiguous || run_at.2 != fg {
@@ -1481,10 +1644,6 @@ impl Terminal {
                 run_at = (row, column, fg);
             }
             run.push(c);
-            if flags.intersects(Flags::ALL_UNDERLINES) {
-                let y = cell_pos(row + 1, column).y - 2.0;
-                painter.hline(cell_pos(row, column).x..=cell_pos(row, column + 1).x, y, Stroke::new(1.0, fg));
-            }
         }
         flush(&mut run, run_at);
         flush_bg(&mut bg_run);

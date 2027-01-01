@@ -326,6 +326,7 @@ pub enum Command {
     GoToNextComment,
     GoToPrevComment,
     GoTo(usize, usize),
+    GoToUtf16(usize, usize),
     NextEditor,
     PrevEditor,
     GoBack,

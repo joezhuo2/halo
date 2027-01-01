@@ -270,7 +270,7 @@ pub struct Editors {
     large_bytes: u64,
     previews: Vec<(usize, u64, markdown::Out)>,
     pub terminals: HashMap<u64, crate::terminal::Terminal>,
-    renaming: Option<(u64, String, bool)>,
+    renaming: Option<(u64, String, bool, String)>,
     grid: grid::Grid,
     searches: Vec<(u64, search_edits::Results)>,
     result_saves: Vec<search_edits::Saving>,
@@ -872,7 +872,7 @@ impl Editors {
         {
             match cmd {
                 KillTerminal => self.close_tab(g, t),
-                RenameTerminal => self.renaming = Some((self.groups[g].tabs[t].doc, terminal.title(), true)),
+                RenameTerminal => self.renaming = Some(terminal.rename(self.groups[g].tabs[t].doc)),
                 _ => {
                     terminal.exec(cmd, ctx);
                 }
@@ -891,7 +891,7 @@ impl Editors {
             self.want_focus |= *cmd != RenameSymbol;
             return true;
         }
-        if let GoTo(line, column) = cmd
+        if let GoTo(line, column) | GoToUtf16(line, column) = cmd
             && let Some(id) = self.intel.cell_jump.take()
             && self.active_tab().is_some_and(|(g, t)| self.groups[g].tabs[t].doc == id)
             && self.goto_cell(id, (line.max(&1) - 1, column.max(&1) - 1))
@@ -900,6 +900,11 @@ impl Editors {
         }
         if let GoTo(line, column) = cmd
             && self.pend_place(Place::Goto(line.max(&1) - 1, column.max(&1) - 1))
+        {
+            return true;
+        }
+        if let GoToUtf16(line, column) = cmd
+            && self.pend_place(Place::Lsp((line.max(&1) - 1, column.max(&1) - 1)))
         {
             return true;
         }
@@ -1030,6 +1035,13 @@ impl Editors {
                     let pos = buf.line_start(line) + (column.max(1) - 1).min(buf.line_len(line));
                     tab.sels = vec![Sel::caret(pos)];
                 });
+            }
+            GoToUtf16(line, column) => {
+                if self.groups[g].tabs[t].sels.first().is_some_and(|s| s.head > 0) {
+                    self.remember();
+                }
+                let at = (line.max(&1) - 1, column.max(&1) - 1);
+                self.with_active(|buf, tab| tab.sels = vec![Sel::caret(from_lsp(buf, at))]);
             }
             CursorWordPartLeft | CursorWordPartRight | CursorWordPartLeftSelect | CursorWordPartRightSelect | DeleteWordPartLeft | DeleteWordPartRight
             | Undo | Redo | ToggleComment | SelectAll | AddCursorAbove | AddCursorBelow | AddCursorsToLineEnds | SelectNextOccurrence | MoveSelectionToNextFindMatch | MoveLineUp
@@ -1414,7 +1426,7 @@ impl Editors {
     pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, settings: &Settings, git: &Git, cmds: &mut Vec<Command>) {
         self.focused = false;
         self.active = self.active.min(self.groups.len().saturating_sub(1));
-        let ended: Vec<u64> = self.terminals.iter().filter(|(_, t)| !t.is_alive()).map(|(id, _)| *id).collect();
+        let ended: Vec<u64> = self.terminals.iter_mut().filter_map(|(id, t)| (!t.settle()).then_some(*id)).collect();
         for id in ended {
             self.terminals.remove(&id);
             for group in &mut self.groups {

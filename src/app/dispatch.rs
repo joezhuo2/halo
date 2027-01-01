@@ -1,7 +1,7 @@
 use super::*;
 
 impl Halo {
-    pub(super) fn dispatch(&mut self, cmd: Command, ctx: &egui::Context) {
+    pub(crate) fn dispatch(&mut self, cmd: Command, ctx: &egui::Context) {
         use Command::*;
         let cwd = self.active_root();
         match cmd {
@@ -635,6 +635,14 @@ impl Halo {
                     self.editors.save_untitled();
                 }
                 self.after_save(ctx);
+            }
+            RenameTerminal => {
+                let first = self.zone != Zone::Terminal && self.editors.exec(&cmd, &self.settings, ctx);
+                if !first && self.bottom.exec(&cmd, &self.settings, cwd.as_deref(), ctx) {
+                    self.reveal(View::Terminal);
+                } else if !first {
+                    self.editors.exec(&cmd, &self.settings, ctx);
+                }
             }
             other if self.exec_compare(&other, ctx) => {}
             other if self.exec_github(&other, ctx) => {}
