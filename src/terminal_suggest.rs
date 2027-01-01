@@ -1,3 +1,4 @@
+use crate::shell::Shell;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -119,15 +120,31 @@ fn starts(text: &str, prefix: &str) -> bool {
     text.len() >= prefix.len() && text.is_char_boundary(prefix.len()) && text[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
-fn quote(text: String, sep: char) -> String {
-    match (text.contains(' '), sep) {
-        (false, _) => text,
-        (true, '/') => text.replace(' ', "\\ "),
-        _ => format!("\"{text}\""),
+pub fn typing(text: &str, bracketed: bool) -> Option<String> {
+    if !text.contains(|c: char| c.is_control()) {
+        return Some(text.to_owned());
     }
+    (bracketed && !text.contains(|c: char| c.is_control() && c != '\n' && c != '\t')).then(|| format!("\x1b[200~{text}\x1b[201~"))
 }
 
-fn paths(token: &str, cwd: Option<&Path>, sep: char) -> Vec<Item> {
+pub fn one_line(text: &str) -> String {
+    text.replace('\n', " ↵ ").replace('\t', " ")
+}
+
+fn quote(text: &str, shell: Shell) -> Option<String> {
+    if text.contains(|c: char| c.is_control() || c == '"' && shell == Shell::Cmd) {
+        return None;
+    }
+    let bare = |c: char| c.is_alphanumeric() || "._-/:+".contains(c) || c == '\\' && shell != Shell::Posix;
+    let (home, rest) = text.split_at(usize::from(text.starts_with("~/") || text.starts_with("~\\")));
+    Some(match shell {
+        _ if rest.chars().all(bare) => text.to_owned(),
+        Shell::Posix => home.to_owned() + &rest.chars().flat_map(|c| (!bare(c)).then_some('\\').into_iter().chain([c])).collect::<String>(),
+        _ => shell.quote(text),
+    })
+}
+
+fn paths(token: &str, cwd: Option<&Path>, shell: Shell) -> Vec<Item> {
     let cut = token.rfind(['/', '\\']).map_or(0, |i| i + 1);
     let (dir, prefix) = token.split_at(cut);
     let base: Option<PathBuf> = match dir.strip_prefix('~') {
@@ -136,7 +153,7 @@ fn paths(token: &str, cwd: Option<&Path>, sep: char) -> Vec<Item> {
         None => cwd.map(|c| c.join(dir)),
     };
     let Some(Ok(entries)) = base.filter(|b| !crate::wsl::network(b)).map(std::fs::read_dir) else { return vec![] };
-    let sep = token[..cut].chars().last().unwrap_or(sep);
+    let sep = token[..cut].chars().last().unwrap_or(if shell == Shell::Posix { '/' } else { std::path::MAIN_SEPARATOR });
     let mut items: Vec<Item> = entries
         .flatten()
         .take(5000)
@@ -147,7 +164,7 @@ fn paths(token: &str, cwd: Option<&Path>, sep: char) -> Vec<Item> {
             }
             let folder = e.file_type().is_ok_and(|t| t.is_dir()) || e.path().is_dir();
             let label = if folder { format!("{name}{sep}") } else { name };
-            let insert = quote(format!("{dir}{label}"), sep);
+            let insert = quote(&format!("{dir}{label}"), shell)?;
             Some(Item { label, kind: if folder { Kind::Folder } else { Kind::File }, replace: token.chars().count(), insert })
         })
         .collect();
@@ -155,7 +172,7 @@ fn paths(token: &str, cwd: Option<&Path>, sep: char) -> Vec<Item> {
     items
 }
 
-pub fn complete(typed: &str, history: &[String], cwd: Option<&Path>, sep: char, forced: bool) -> Vec<Item> {
+pub fn complete(typed: &str, history: &[String], cwd: Option<&Path>, shell: Shell, forced: bool) -> Vec<Item> {
     let token = typed.rsplit(char::is_whitespace).next().unwrap_or("");
     let words: Vec<&str> = typed[..typed.len() - token.len()].split_whitespace().collect();
     if token.is_empty() && !forced {
@@ -167,7 +184,7 @@ pub fn complete(typed: &str, history: &[String], cwd: Option<&Path>, sep: char, 
         .iter()
         .filter(|line| !typed.trim().is_empty() && starts(line, typed) && line.len() > typed.len())
         .take(3)
-        .map(|line| Item { label: line.clone(), kind: Kind::History, replace: typed.chars().count(), insert: line.clone() })
+        .map(|line| Item { label: one_line(line), kind: Kind::History, replace: typed.chars().count(), insert: line.clone() })
         .collect();
     match words.first() {
         None => {
@@ -177,7 +194,11 @@ pub fn complete(typed: &str, history: &[String], cwd: Option<&Path>, sep: char, 
             names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
             items.extend(names.iter().map(|n| word(n, Kind::Command)));
             if token.contains(['/', '\\']) || token.starts_with('.') {
-                items.extend(paths(token, cwd, sep));
+                let call = |item: Item| match shell == Shell::PowerShell && item.insert.starts_with('\'') {
+                    true => Item { insert: format!("& {}", item.insert), ..item },
+                    false => item,
+                };
+                items.extend(paths(token, cwd, shell).into_iter().map(call));
             }
         }
         Some(command) => {
@@ -196,7 +217,7 @@ pub fn complete(typed: &str, history: &[String], cwd: Option<&Path>, sep: char, 
             } else {
                 let nested = specs(command).filter(|s| words.len() == 2 && s.1.split(' ').any(|v| v == sub)).flat_map(|s| s.2.split_whitespace());
                 items.extend(nested.filter(|s| starts(s, token)).map(|s| word(s, Kind::Sub)));
-                items.extend(paths(token, cwd, sep));
+                items.extend(paths(token, cwd, shell));
             }
         }
     }
@@ -220,22 +241,57 @@ mod tests {
         std::fs::write(dir.join("Cargo.toml"), "").unwrap();
         std::fs::write(dir.join(".hidden"), "").unwrap();
         let none: [String; 0] = [];
-        assert!(complete("git ", &none, None, '/', false).is_empty());
-        assert!(labels(&complete("car", &none, None, '/', false)).contains(&"cargo"));
-        assert_eq!(labels(&complete("git sta", &none, None, '/', false)), ["stash", "status"]);
-        assert_eq!(labels(&complete("git stash p", &none, None, '/', false)), ["pop", "push"]);
-        let flags = complete("cargo test --rel", &none, None, '/', false);
+        assert!(complete("git ", &none, None, Shell::Posix, false).is_empty());
+        assert!(labels(&complete("car", &none, None, Shell::Posix, false)).contains(&"cargo"));
+        assert_eq!(labels(&complete("git sta", &none, None, Shell::Posix, false)), ["stash", "status"]);
+        assert_eq!(labels(&complete("git stash p", &none, None, Shell::Posix, false)), ["pop", "push"]);
+        let flags = complete("cargo test --rel", &none, None, Shell::Posix, false);
         assert_eq!((labels(&flags), flags[0].replace, flags[0].insert.as_str()), (vec!["--release"], 5, "--release"));
-        assert!(complete("git commit --amend", &none, None, '/', false).is_empty());
-        let files = complete("cat ", &none, Some(&dir), '/', true);
+        assert!(complete("git commit --amend", &none, None, Shell::Posix, false).is_empty());
+        let files = complete("cat ", &none, Some(&dir), Shell::Posix, true);
         assert_eq!(labels(&files), ["src dir/", "Cargo.toml"]);
         assert_eq!(files[0].insert, "src\\ dir/");
-        let quoted = complete("cd s", &none, Some(&dir), '\\', false);
-        assert_eq!((quoted[0].replace, quoted[0].insert.as_str()), (1, "\"src dir\\\""));
-        assert_eq!(labels(&complete("cat ./C", &none, Some(&dir), '/', false)), ["Cargo.toml"]);
+        if cfg!(windows) {
+            let quoted = |shell| complete("cd s", &none, Some(&dir), shell, false)[0].insert.clone();
+            assert_eq!((quoted(Shell::Cmd), quoted(Shell::PowerShell)), ("\"src dir\\\"".into(), "'src dir\\'".into()));
+        }
+        assert_eq!(labels(&complete("cat ./C", &none, Some(&dir), Shell::Posix, false)), ["Cargo.toml"]);
         let history = ["git status -s".to_owned(), "ls".to_owned()];
-        let found = complete("git st", &history, None, '/', false);
+        let found = complete("git st", &history, None, Shell::Posix, false);
         assert_eq!((found[0].kind, found[0].replace, found[0].insert.as_str()), (Kind::History, 6, "git status -s"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn odd_file_names_are_quoted_for_the_shell_in_use() {
+        let quoted = |text: &str| [Shell::Posix, Shell::PowerShell, Shell::Cmd].map(|shell| quote(text, shell).unwrap());
+        assert_eq!(quoted("a.txt"), ["a.txt"; 3]);
+        assert_eq!(quoted("$(x);y&z'.txt"), ["\\$\\(x\\)\\;y\\&z\\'.txt", "'$(x);y&z''.txt'", "\"$(x);y&z'.txt\""]);
+        assert_eq!(quoted("~/a b"), ["~/a\\ b", "'~/a b'", "\"~/a b\""]);
+        assert_eq!(quoted("~a"), ["\\~a", "'~a'", "\"~a\""]);
+        assert_eq!(quoted("src\\a b"), ["src\\\\a\\ b", "'src\\a b'", "\"src\\a b\""]);
+        assert!(quote("a\nb", Shell::Posix).is_none() && quote("a\x1bb", Shell::PowerShell).is_none() && quote("a\"b", Shell::Cmd).is_none());
+
+        let dir = std::env::temp_dir().join(format!("halo-suggest-odd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("$(x) a.txt"), "").unwrap();
+        let insert = |typed: &str, shell| complete(typed, &[], Some(&dir), shell, false)[0].insert.clone();
+        assert_eq!(insert("cat $", Shell::PowerShell), "'$(x) a.txt'");
+        assert_eq!(insert("cat ./$", Shell::PowerShell), "'./$(x) a.txt'");
+        assert_eq!(insert("./$", Shell::PowerShell), "& './$(x) a.txt'");
+        assert_eq!(insert("./$", Shell::Posix), "./\\$\\(x\\)\\ a.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_with_line_breaks_is_never_typed_as_if_enter_was_pressed() {
+        assert_eq!(typing("git status", false).as_deref(), Some("git status"));
+        assert_eq!(typing("a\n\tb", false), None);
+        assert_eq!(typing("a\n\tb", true).as_deref(), Some("\x1b[200~a\n\tb\x1b[201~"));
+        for text in ["a\rb", "a\x1b[201~\rb", "a\x03b", "a\u{9b}b"] {
+            assert_eq!((typing(text, true), typing(text, false)), (None, None), "{text:?}");
+        }
+        let history = ["for x in 1; do\n\techo $x; done".to_owned()];
+        assert_eq!(complete("for", &history, None, Shell::Posix, false)[0].label, "for x in 1; do ↵  echo $x; done");
     }
 }

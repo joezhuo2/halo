@@ -15,11 +15,20 @@ pub(super) struct Group {
     pub(super) active: usize,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct PortRow {
     pub(super) port: u16,
     pub(super) address: String,
     pub(super) pid: String,
     pub(super) process: String,
+}
+
+pub(super) const PORTS_EVERY: Duration = Duration::from_secs(5);
+
+pub(super) fn one_per_process(mut rows: Vec<PortRow>) -> Vec<PortRow> {
+    rows.sort_by(|a, b| (a.port, &a.pid).cmp(&(b.port, &b.pid)));
+    rows.dedup_by(|a, b| (a.port, &a.pid) == (b.port, &b.pid));
+    rows
 }
 
 #[cfg(any(windows, test))]
@@ -38,26 +47,14 @@ pub(super) fn parse_netstat(text: &str) -> Vec<(String, u16, String)> {
 
 #[cfg(windows)]
 pub(super) fn list_ports() -> Vec<PortRow> {
-    let names: HashMap<String, String> = output_of("tasklist", &["/FO", "CSV", "/NH"])
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split("\",\"");
-            let name = parts.next()?.trim_start_matches('"').to_owned();
-            Some((parts.next()?.trim_matches('"').to_owned(), name))
-        })
-        .collect();
-    let mut rows: Vec<PortRow> = parse_netstat(&output_of("netstat", &["-ano", "-p", "TCP"]))
-        .into_iter()
-        .map(|(address, port, pid)| PortRow { port, address, process: names.get(&pid).cloned().unwrap_or_default(), pid })
-        .collect();
-    rows.sort_by_key(|r| r.port);
-    rows.dedup_by_key(|r| r.port);
-    rows
+    let names: HashMap<String, String> = crate::editor::process_view::running().into_iter().map(|p| (p.pid.to_string(), p.name)).collect();
+    let rows = parse_netstat(&output_of("netstat", &["-ano"])).into_iter();
+    one_per_process(rows.map(|(address, port, pid)| PortRow { port, address, process: names.get(&pid).cloned().unwrap_or_default(), pid }).collect())
 }
 
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn parse_lsof(text: &str) -> Vec<PortRow> {
-    let mut rows: Vec<PortRow> = text
+    let rows = text
         .lines()
         .filter_map(|line| {
             let parts: Vec<&str> = line.split_whitespace().collect();
@@ -65,9 +62,7 @@ pub(super) fn parse_lsof(text: &str) -> Vec<PortRow> {
             Some(PortRow { port: port.parse().ok()?, address: address.to_owned(), pid: parts[1].to_owned(), process: parts[0].replace("\\x20", " ") })
         })
         .collect();
-    rows.sort_by_key(|r| r.port);
-    rows.dedup_by_key(|r| r.port);
-    rows
+    one_per_process(rows)
 }
 
 #[cfg(target_os = "macos")]
@@ -75,21 +70,29 @@ pub(super) fn list_ports() -> Vec<PortRow> {
     parse_lsof(&output_of("lsof", &["+c0", "-nP", "-iTCP", "-sTCP:LISTEN"]))
 }
 
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+pub(super) fn parse_ss(text: &str) -> Vec<PortRow> {
+    let mut rows = vec![];
+    for line in text.lines() {
+        let (socket, users) = line.split_once("users:((").unwrap_or((line, ""));
+        let Some((address, port)) = socket.split_whitespace().nth(3).and_then(|a| a.rsplit_once(':')) else { continue };
+        let Ok(port) = port.parse() else { continue };
+        let owner = |user: &str| {
+            let (name, rest) = user.rsplit_once("\",pid=")?;
+            Some((name.trim_start_matches('"').to_owned(), rest.split(',').next()?.to_owned()))
+        };
+        let mut owners: Vec<(String, String)> = users.split("),(").filter_map(owner).collect();
+        if owners.is_empty() {
+            owners.push(Default::default());
+        }
+        rows.extend(owners.into_iter().map(|(process, pid)| PortRow { port, address: address.to_owned(), pid, process }));
+    }
+    one_per_process(rows)
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn list_ports() -> Vec<PortRow> {
-    let mut rows: Vec<PortRow> = output_of("ss", &["-ltnpH"])
-        .lines()
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let (address, port) = parts.get(3)?.rsplit_once(':')?;
-            let process = parts.get(5).and_then(|p| p.split('"').nth(1)).unwrap_or("").to_owned();
-            let pid = parts.get(5).and_then(|p| p.split("pid=").nth(1)).and_then(|p| p.split(',').next()).unwrap_or("").to_owned();
-            Some(PortRow { port: port.parse().ok()?, address: address.to_owned(), pid, process })
-        })
-        .collect();
-    rows.sort_by_key(|r| r.port);
-    rows.dedup_by_key(|r| r.port);
-    rows
+    parse_ss(&output_of("ss", &["-ltnpH"]))
 }
 
 pub(super) fn default_profile(settings: &Settings, cwd: Option<&Path>) -> Option<ShellProfile> {
@@ -107,9 +110,10 @@ pub struct BottomPanel {
     pub(super) started: bool,
     error: Option<String>,
     focused: bool,
-    ports: Vec<PortRow>,
+    pub(super) ports: Vec<PortRow>,
     ports_rx: Option<Receiver<Vec<PortRow>>>,
     ports_loaded: bool,
+    pub(super) ports_at: Option<Instant>,
     pub inside: Option<crate::devcontainer::Inside>,
     run_id: Option<u64>,
     mirrored: Option<u64>,
@@ -158,6 +162,7 @@ impl BottomPanel {
             ports: vec![],
             ports_rx: None,
             ports_loaded: false,
+            ports_at: None,
             inside: None,
             run_id: None,
             mirrored: None,
@@ -264,7 +269,7 @@ impl BottomPanel {
             self.new_group(self.profile(settings, cwd).as_ref(), cwd, ctx);
             return;
         };
-        let here = pane.cwd().filter(|d| d.is_dir()).or_else(|| cwd.map(Path::to_path_buf));
+        let here = pane.cwd().filter(|d| crate::wsl::reachable(d, cwd)).or_else(|| cwd.map(Path::to_path_buf));
         let Some(profile) = self.split_profile(pane, settings, here.as_deref()) else { return };
         if let Some(terminal) = self.spawn(&profile, here.as_deref(), ctx) {
             let group = &mut self.groups[self.active];
@@ -509,7 +514,7 @@ impl BottomPanel {
     }
 
     fn revive_one(&mut self, saved: &Saved, settings: &Settings, root: Option<&Path>, ctx: &egui::Context) -> Option<Terminal> {
-        let cwd = saved.cwd.clone().filter(|dir| dir.is_dir()).or_else(|| root.map(Path::to_path_buf));
+        let cwd = saved.cwd.clone().filter(|dir| crate::wsl::reachable(dir, root)).or_else(|| root.map(Path::to_path_buf));
         let wanted = saved.profile.as_ref().map(|p| p.name.as_str());
         let Some(profile) = wanted.and_then(|name| settings.terminal(name)).cloned().or_else(|| self.profile(settings, cwd.as_deref())) else {
             self.lose(saved, "A terminal could not be restored because no terminal profile is configured in settings.json.");
@@ -854,15 +859,18 @@ impl BottomPanel {
         }
     }
 
-    fn ports_ui(&mut self, ui: &mut Ui, body: Rect, theme: &Theme, cmds: &mut Vec<Command>) {
-        if !self.ports_loaded && self.ports_rx.is_none() {
+    pub(super) fn ports_ui(&mut self, ui: &mut Ui, body: Rect, theme: &Theme, cmds: &mut Vec<Command>) {
+        let old = self.ports_at.is_none_or(|at| at.elapsed() >= PORTS_EVERY) && ui.input(|i| i.focused);
+        if (!self.ports_loaded || old) && self.ports_rx.is_none() {
             self.ports_rx = Some(background(ui.ctx(), list_ports));
         }
         if let Some(rows) = self.ports_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.ports = rows;
             self.ports_rx = None;
             self.ports_loaded = true;
+            self.ports_at = Some(Instant::now());
         }
+        ui.ctx().request_repaint_after(PORTS_EVERY);
         if !self.ports_loaded {
             empty(ui, theme, "Looking for listening ports...");
             return;

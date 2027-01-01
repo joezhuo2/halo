@@ -1,10 +1,13 @@
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::Line;
 use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, EventedReadWrite};
 use alacritty_terminal::vte::ansi::{Processor, Timeout};
 use crate::terminal_images::{Found, Picture};
+use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,9 +27,12 @@ pub enum Mark {
     CommandStart,
     Executed,
     Finished(Option<i32>),
-    Line(String),
-    Cwd(String),
+    Line(String, String),
+    Cwd(String, String),
+    Distro(String, String),
 }
+
+pub const NONCE: &str = "HALO_NONCE";
 
 fn unescape(text: &str) -> String {
     let (mut out, mut bytes) = (vec![], text.bytes());
@@ -50,14 +56,20 @@ fn unescape(text: &str) -> String {
 fn parse(body: &[u8]) -> Option<Mark> {
     let rest = std::str::from_utf8(body).ok()?.strip_prefix("633;")?;
     let (kind, args) = rest.split_once(';').unwrap_or((rest, ""));
-    let first = args.split(';').next().unwrap_or("");
+    let mut args = args.split(';');
+    let first = args.next().unwrap_or("");
+    let nonce = args.next().unwrap_or("").to_owned();
     Some(match kind {
         "A" => Mark::PromptStart,
         "B" => Mark::CommandStart,
         "C" => Mark::Executed,
         "D" => Mark::Finished(first.parse().ok()),
-        "E" => Mark::Line(unescape(first)),
-        "P" => Mark::Cwd(unescape(first.strip_prefix("Cwd=")?)),
+        "E" => Mark::Line(unescape(first), nonce),
+        "P" => match first.split_once('=')? {
+            ("Cwd", dir) => Mark::Cwd(unescape(dir), nonce),
+            ("Distro", name) => Mark::Distro(name.to_owned(), nonce),
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -126,6 +138,8 @@ impl Record {
 pub struct Integration {
     pub commands: Vec<Record>,
     pub cwd: Option<String>,
+    pub distro: Option<String>,
+    pub nonce: String,
     pub dropped: i64,
     pub seen: bool,
     pub restored: Vec<String>,
@@ -135,6 +149,11 @@ pub struct Integration {
 
 impl Integration {
     pub fn apply(&mut self, mark: Mark, (line, col): (i64, usize), now: Instant) {
+        if let Mark::Line(_, nonce) | Mark::Cwd(_, nonce) | Mark::Distro(_, nonce) = &mark
+            && (self.nonce.is_empty() || *nonce != self.nonce)
+        {
+            return;
+        }
         self.seen = true;
         if let Mark::PromptStart = mark {
             if self.commands.last().is_some_and(|r| !r.ran()) {
@@ -146,9 +165,10 @@ impl Integration {
             }
             return;
         }
-        if let Mark::Cwd(dir) = mark {
-            self.cwd = Some(dir);
-            return;
+        match mark {
+            Mark::Cwd(dir, _) => return self.cwd = Some(dir),
+            Mark::Distro(name, _) => return self.distro = Some(name),
+            _ => {}
         }
         let Some(last) = self.commands.last_mut() else { return };
         match mark {
@@ -158,7 +178,7 @@ impl Integration {
                 FINISHED.store(true, Ordering::Relaxed);
                 (last.end, last.exit, last.duration) = (Some((line, col)), code, last.started.map(|s| now - s));
             }
-            Mark::Line(text) => last.line = text,
+            Mark::Line(text, _) => last.line = text,
             _ => {}
         }
     }
@@ -173,13 +193,82 @@ impl Integration {
 
     pub fn recent(&self) -> Vec<String> {
         let mut seen: Vec<String> = vec![];
-        for line in self.commands.iter().rev().map(|r| &r.line).chain(&self.restored).filter(|l| !l.trim().is_empty()) {
+        let usable = |l: &&String| !l.trim().is_empty() && !l.contains(|c: char| c.is_control() && c != '\n' && c != '\t');
+        for line in self.commands.iter().rev().map(|r| &r.line).chain(&self.restored).filter(usable) {
             if !seen.contains(line) {
                 seen.push(line.clone());
             }
         }
         seen
     }
+
+    pub fn resize<T: EventListener>(&mut self, term: &mut Term<T>, size: impl Dimensions) {
+        let old = on_main(term, Rows::of);
+        term.resize(size);
+        let new = on_main(term, Rows::of);
+        let dropped = self.dropped;
+        let moved = |line: i64, column: usize| match usize::try_from(line - dropped) {
+            Ok(row) => new.find(old.place(row, column)).map_or((dropped - 1, column), |(row, column)| (dropped + row as i64, column)),
+            Err(_) => (line, column),
+        };
+        for record in &mut self.commands {
+            record.prompt = moved(record.prompt, 0).0;
+            if let Some(line) = record.command {
+                let (line, column) = moved(line, record.column);
+                (record.command, record.column) = (Some(line), column);
+            }
+            record.output = record.output.map(|line| moved(line, 0).0);
+            record.end = record.end.map(|(line, column)| moved(line, column));
+        }
+        for picture in &mut self.pictures {
+            (picture.line, picture.column) = moved(picture.line, picture.column);
+        }
+    }
+}
+
+struct Rows {
+    rows: Vec<(i64, usize, usize)>,
+    cursor: i64,
+}
+
+impl Rows {
+    fn of<T: EventListener>(term: &Term<T>) -> Self {
+        let (top, last) = (term.topmost_line(), term.last_column());
+        let (mut rows, mut line, mut before) = (vec![], 0, 0);
+        for row in top.0..=term.bottommost_line().0 {
+            let flags = term.grid()[Line(row)][last].flags;
+            let width = term.columns() - usize::from(flags.contains(Flags::LEADING_WIDE_CHAR_SPACER));
+            rows.push((line, before, width));
+            (line, before) = if flags.contains(Flags::WRAPLINE) { (line, before + width) } else { (line + 1, 0) };
+        }
+        let cursor = rows[(term.grid().cursor.point.line - top).0 as usize].0;
+        Self { rows, cursor }
+    }
+
+    fn place(&self, row: usize, column: usize) -> (i64, usize) {
+        let (line, before, _) = self.rows[row.min(self.rows.len() - 1)];
+        (line - self.cursor, before + column)
+    }
+
+    fn find(&self, (line, at): (i64, usize)) -> Option<(usize, usize)> {
+        let line = line + self.cursor;
+        let end = self.rows.partition_point(|r| r.0 < line || r.0 == line && r.1 <= at);
+        let row = end.checked_sub(1)?;
+        let (found, before, width) = self.rows[row];
+        (found == line || row + 1 == self.rows.len()).then(|| (row, (at - before.min(at)).min(width - 1)))
+    }
+}
+
+fn on_main<T: EventListener, R>(term: &mut Term<T>, read: impl Fn(&Term<T>) -> R) -> R {
+    if !term.mode().contains(TermMode::ALT_SCREEN) {
+        return read(term);
+    }
+    let (alt, selection) = (term.grid().clone(), term.selection.take());
+    term.swap_alt();
+    let found = read(term);
+    term.swap_alt();
+    (*term.grid_mut(), term.selection) = (alt, selection);
+    found
 }
 
 #[derive(Default)]
@@ -220,6 +309,7 @@ pub struct Pump {
     scanner: Scanner,
     images: crate::terminal_images::Scanner,
     dropped: i64,
+    decoding: crate::terminal_images::Allowance,
 }
 
 impl Pump {
@@ -252,7 +342,13 @@ impl Pump {
 
     fn place<T: EventListener>(&mut self, term: &mut Term<T>, integration: &Mutex<Integration>, found: Found, (line, column): (i64, usize)) {
         let Some(cell) = integration.lock().unwrap().cell.filter(|_| !term.mode().contains(TermMode::ALT_SCREEN)) else { return };
-        let Some((image, size)) = crate::terminal_images::decode(found, cell, (term.columns(), term.screen_lines())) else { return };
+        let started = Instant::now();
+        if !self.decoding.left(started) {
+            return;
+        }
+        let decoded = crate::terminal_images::decode(found, cell, (term.columns(), term.screen_lines()));
+        self.decoding.spend(started.elapsed());
+        let Some((image, size)) = decoded else { return };
         let rows = ((size.1 / cell.1).ceil() as usize).max(1);
         self.advance(term, "\r\n".repeat(rows).as_bytes());
         let mut integration = integration.lock().unwrap();
@@ -430,44 +526,58 @@ pub fn inject(program: &str, args: &[String], dir: &Path) -> Option<Launch> {
         quoted(if cfg!(windows) { path.replace('\\', "/") } else { path })
     };
     let runs_command = || args.iter().any(|a| a == "-c" || !a.starts_with('-'));
-    match name.as_str() {
+    let (args, mut env) = match name.as_str() {
         "pwsh" | "powershell" if !has(&["-command", "-c", "-file", "-f", "-encodedcommand", "-ec", "-noninteractive"]) => {
             let path = dir.join("halo.ps1").to_string_lossy().replace('\'', "''");
             let command = format!(". ([scriptblock]::Create([IO.File]::ReadAllText('{path}')))");
             let command = if cfg!(windows) { format!("\"{command}\"") } else { command };
-            Some((args.iter().cloned().chain(["-NoExit".into(), "-Command".into(), command]).collect(), vec![]))
+            (args.iter().cloned().chain(["-NoExit".into(), "-Command".into(), command]).collect(), vec![])
         }
         "bash" if !runs_command() => {
             let rest = args.iter().filter(|a| !matches!(a.as_str(), "-l" | "--login" | "-i")).cloned();
             let login = has(&["-l", "--login"]).then(|| ("HALO_SHELL_LOGIN".to_owned(), "1".to_owned()));
-            Some((["--init-file".to_owned(), script("halo.bash")].into_iter().chain(rest).chain(["-i".to_owned()]).collect(), login.into_iter().collect()))
+            (["--init-file".to_owned(), script("halo.bash")].into_iter().chain(rest).chain(["-i".to_owned()]).collect(), login.into_iter().collect())
         }
         "zsh" if !runs_command() => {
             let user = std::env::var("ZDOTDIR").ok().or_else(|| Some(dirs::home_dir()?.to_string_lossy().into_owned()))?;
             let env = [("ZDOTDIR".to_owned(), dir.join("zsh").to_string_lossy().into_owned()), ("HALO_ZDOTDIR".to_owned(), user)];
-            Some((args.to_vec(), env.into()))
+            (args.to_vec(), Vec::from(env))
         }
         "wsl" if !has(&["-e", "--exec", "--"]) => {
             let (drive, rest) = dir.to_str()?.split_once(":\\")?;
             let path = format!("/mnt/{}/{}/halo-wsl.sh", drive.to_lowercase(), rest.replace('\\', "/"));
-            Some((args.iter().cloned().chain(["-e".into(), "sh".into(), quoted(path)]).collect(), vec![]))
+            (args.iter().cloned().chain(["-e".into(), "sh".into(), quoted(path)]).collect(), vec![("WSLENV".to_owned(), format!("{NONCE}/u"))])
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    env.push((NONCE.to_owned(), format!("{:032x}", crate::termhost::random())));
+    Some((args, env))
 }
 
-pub fn prepare(program: &str, args: &[String]) -> Launch {
+pub fn prepare(program: &str, args: &[String], extra: &[(String, String)]) -> (Vec<String>, HashMap<String, String>) {
     static WRITTEN: OnceLock<bool> = OnceLock::new();
     let dir = crate::settings::dir().join("shell-integration");
+    let mut all: HashMap<String, String> = extra.iter().cloned().collect();
     match inject(program, args, &dir) {
-        Some(injected) if *WRITTEN.get_or_init(|| write_scripts(&dir)) => injected,
-        _ => (args.to_vec(), vec![]),
+        Some((args, env)) if *WRITTEN.get_or_init(|| write_scripts(&dir)) => {
+            for (name, value) in env {
+                let old = (name == "WSLENV").then(|| all.get(&name).cloned().or_else(|| std::env::var(&name).ok())).flatten();
+                all.insert(name, old.filter(|o| !o.is_empty()).map_or(value.clone(), |old| format!("{old}:{value}")));
+            }
+            (args, all)
+        }
+        _ => (args.to_vec(), all),
     }
 }
 
-pub fn native_dir(dir: &str, start: Option<&Path>) -> PathBuf {
-    if let Some(start) = start.filter(|s| crate::wsl::parse(s).is_some()) {
+pub fn native_dir(dir: &str, start: Option<&Path>, distro: Option<&str>) -> PathBuf {
+    let own = |s: &&Path| crate::wsl::parse(s).is_some_and(|(name, _)| distro.is_none_or(|d| d.eq_ignore_ascii_case(&name)));
+    if let Some(start) = start.filter(own) {
         return crate::wsl::local(start, dir);
+    }
+    if let Some(distro) = distro.filter(|_| cfg!(windows) && dir.starts_with('/')) {
+        let path = crate::wsl::to_windows(distro, dir);
+        return crate::wsl::unmount(&path).unwrap_or(path);
     }
     let bytes = dir.as_bytes();
     if cfg!(windows) && bytes.len() >= 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && (bytes.len() == 2 || bytes[2] == b'/') {
@@ -491,15 +601,15 @@ pub mod tests {
 
     #[test]
     fn parses_osc_633_split_across_reads_and_mixed_with_other_sequences() {
-        let found = marks(&[b"\x1b]0;title\x07\x1b]633;A\x07$ \x1b]63", b"3;B\x1b\\ls\r\n\x1b]633;E;ls -la\\x3b echo \\\\x\x07", b"\x1b]633;C\x07out\x1b[31mred\x1b]8;;http://a\x07x\x1b]8;;\x07\x1b]633;D;2\x07\x1b]633;P;Cwd=C:\\\\work\x07"]);
+        let found = marks(&[b"\x1b]0;title\x07\x1b]633;A\x07$ \x1b]63", b"3;B\x1b\\ls\r\n\x1b]633;E;ls -la\\x3b echo \\\\x;n1\x07", b"\x1b]633;C\x07out\x1b[31mred\x1b]8;;http://a\x07x\x1b]8;;\x07\x1b]633;D;2\x07\x1b]633;P;Cwd=C:\\\\work\x07"]);
         let kinds: Vec<Mark> = found.iter().map(|f| f.2.clone()).collect();
         assert_eq!(kinds, vec![
             Mark::PromptStart,
             Mark::CommandStart,
-            Mark::Line(r"ls -la; echo \x".into()),
+            Mark::Line(r"ls -la; echo \x".into(), "n1".into()),
             Mark::Executed,
             Mark::Finished(Some(2)),
-            Mark::Cwd(r"C:\work".into()),
+            Mark::Cwd(r"C:\work".into(), String::new()),
         ]);
         assert_eq!((found[0].0, found[0].1), (0, 18));
         assert_eq!((found[1].0, found[1].1), (1, 4));
@@ -529,7 +639,7 @@ pub mod tests {
         let config = alacritty_terminal::term::Config { scrolling_history: 3, ..Default::default() };
         let mut term = Term::new(config, &Size(5, 10), alacritty_terminal::event::VoidListener);
         let (mut pump, integration) = (Pump::default(), Mutex::new(Integration::default()));
-        pump.feed(&mut term, &integration, b"a\r\nb\r\n\x1b]633;A\x07$ cmd\x1b]633;E;cmd\x07\r\n\x1b]633;C\x07");
+        pump.feed(&mut term, &integration, b"a\r\nb\r\n\x1b]633;A\x07$ cmd\x1b]633;E;cmd;n1\x07\r\n\x1b]633;C\x07");
         pump.feed(&mut term, &integration, b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n");
         pump.feed(&mut term, &integration, b"a long line that wraps over rows\r\n\x1b]633;D;0\x07");
         let integration = integration.into_inner().unwrap();
@@ -540,6 +650,82 @@ pub mod tests {
         assert_eq!(record.prompt - base, -8);
         assert_eq!(text(record.output.unwrap() - base + 4).trim(), "5");
         assert_eq!(record.end.unwrap().0 - base, term.grid().cursor.point.line.0 as i64);
+    }
+
+    #[test]
+    fn output_cannot_pass_for_the_shell() {
+        let mut term = Term::new(alacritty_terminal::term::Config::default(), &Size(10, 40), alacritty_terminal::event::VoidListener);
+        let (mut pump, integration) = (Pump::default(), Mutex::new(Integration { nonce: "n1".into(), ..Default::default() }));
+        pump.feed(&mut term, &integration, b"\x1b]633;A\x07$ \x1b]633;B\x07");
+        for forged in ["E;git status; calc\\x0a", "E;git push;", "E;git push;n2", "P;Cwd=\\\\\\\\192.0.2.1\\\\x", "P;Cwd=/x;n2", "P;Distro=x"] {
+            pump.feed(&mut term, &integration, format!("\x1b]633;{forged}\x07").as_bytes());
+        }
+        {
+            let integration = integration.lock().unwrap();
+            assert_eq!((integration.recent(), &integration.cwd, &integration.distro), (vec![], &None, &None));
+        }
+        pump.feed(&mut term, &integration, b"\x1b]633;E;ls;n1\x07\x1b]633;P;Cwd=/x;n1\x07\x1b]633;P;Distro=Ubuntu;n1\x07");
+        let mut integration = integration.into_inner().unwrap();
+        assert_eq!((integration.recent(), integration.cwd.take(), integration.distro.take()), (vec!["ls".to_owned()], Some("/x".into()), Some("Ubuntu".into())));
+        integration.nonce.clear();
+        integration.apply(Mark::Line("calc".into(), String::new()), (0, 0), Instant::now());
+        integration.restored = vec!["a\rb".into(), "a\x1b[201~b".into(), "a\n\tb".into()];
+        assert_eq!(integration.recent(), ["ls", "a\n\tb"]);
+    }
+
+    #[test]
+    fn marks_follow_their_text_when_the_terminal_is_resized() {
+        use alacritty_terminal::index::{Column, Point};
+        let config = alacritty_terminal::term::Config { scrolling_history: 60, ..Default::default() };
+        let mut term = Term::new(config, &Size(6, 20), alacritty_terminal::event::VoidListener);
+        let (mut pump, integration) = (Pump::default(), Mutex::new(Integration { nonce: "n1".into(), ..Default::default() }));
+        for i in 0..4 {
+            let text = format!("\x1b]633;A\x07prompt {i}> \x1b]633;B\x07run number {i} here\x1b]633;E;run {i};n1\x07\r\n\x1b]633;C\x07out {i} {}\r\nlast {i}\r\n\x1b]633;D;0\x07", "x漢".repeat(15));
+            pump.feed(&mut term, &integration, text.as_bytes());
+        }
+        pump.feed(&mut term, &integration, b"\x1b]633;A\x07prompt 4> \x1b]633;B\x07");
+        let mut integration = integration.into_inner().unwrap();
+        let check = |integration: &Integration, term: &Term<alacritty_terminal::event::VoidListener>, from: usize| {
+            let base = integration.dropped + term.history_size() as i64;
+            let after = |line: i64, column: usize| term.bounds_to_string(Point::new(Line((line - base) as i32), Column(column)), Point::new(term.bottommost_line(), term.last_column()));
+            for (i, record) in integration.commands.iter().enumerate().skip(from) {
+                assert!(after(record.prompt, 0).starts_with(&format!("prompt {i}>")), "{i}");
+                if i < 4 {
+                    assert!(after(record.command.unwrap(), record.column).starts_with("run number"), "{i}");
+                    assert!(after(record.output.unwrap(), 0).starts_with(&format!("out {i}")), "{i}");
+                    assert!(after(record.end.unwrap().0, 0).starts_with(&format!("prompt {}>", i + 1)), "{i}");
+                }
+            }
+        };
+        check(&integration, &term, 0);
+        for (rows, columns) in [(6, 13), (4, 13), (9, 31), (9, 80), (3, 80), (6, 20)] {
+            integration.resize(&mut term, Size(rows, columns));
+            check(&integration, &term, 0);
+        }
+        crate::terminal_restore::print(&mut term, "\x1b[?1049hfull");
+        integration.resize(&mut term, Size(6, 15));
+        assert!(term.bounds_to_string(Point::new(Line(0), Column(0)), Point::new(Line(5), Column(14))).contains("full"));
+        term.swap_alt();
+        check(&integration, &term, 0);
+        integration.resize(&mut term, Size(6, 4));
+        integration.resize(&mut term, Size(6, 20));
+        assert!(integration.commands[0].prompt < integration.dropped);
+        check(&integration, &term, 3);
+    }
+
+    #[test]
+    fn zsh_keeps_the_history_file_of_the_user() {
+        let text = SCRIPTS[5].1.replace("\r\n", "\n");
+        let head = text.split("__halo_escape()").next().unwrap();
+        let bash = if cfg!(windows) { r"C:\Program Files\Git\bin\bash.exe" } else { "bash" };
+        if cfg!(windows) && !Path::new(bash).is_file() {
+            return;
+        }
+        let file = |history: &str| {
+            let script = format!("HALO_OWN_ZDOTDIR=/halo/zsh ZDOTDIR=/halo/zsh HALO_ZDOTDIR=/home/me; HISTFILE={history}\n{head}\nprintf %s \"$HISTFILE\"");
+            String::from_utf8(std::process::Command::new(bash).args(["-c", &script]).output().unwrap().stdout).unwrap()
+        };
+        assert_eq!([file("/halo/zsh/.zsh_history"), file("/home/me/.local/history"), file("")], ["/home/me/.zsh_history", "/home/me/.local/history", ""]);
     }
 
     #[test]
@@ -651,26 +837,26 @@ pub mod tests {
 
     #[test]
     fn keeps_command_bookkeeping() {
-        let mut integration = Integration::default();
+        let mut integration = Integration { nonce: "n1".into(), ..Default::default() };
         let t0 = Instant::now();
         let mut feed = |mark: Mark, line: i64, ms: u64| integration.apply(mark, (line, 0), t0 + Duration::from_millis(ms));
         feed(Mark::Finished(None), 0, 0);
-        feed(Mark::Cwd("/home".into()), 0, 0);
+        feed(Mark::Cwd("/home".into(), "n1".into()), 0, 0);
         feed(Mark::PromptStart, 0, 0);
         feed(Mark::CommandStart, 0, 0);
         feed(Mark::Finished(None), 1, 0);
         feed(Mark::PromptStart, 1, 0);
         feed(Mark::CommandStart, 1, 0);
-        feed(Mark::Line("make".into()), 1, 0);
+        feed(Mark::Line("make".into(), "n1".into()), 1, 0);
         feed(Mark::Executed, 2, 100);
         feed(Mark::Finished(Some(2)), 5, 350);
         feed(Mark::PromptStart, 5, 400);
-        feed(Mark::Line("ls".into()), 5, 400);
+        feed(Mark::Line("ls".into(), "n1".into()), 5, 400);
         feed(Mark::Executed, 6, 400);
         feed(Mark::Finished(Some(0)), 8, 500);
-        feed(Mark::Cwd("/tmp".into()), 8, 500);
+        feed(Mark::Cwd("/tmp".into(), "n1".into()), 8, 500);
         feed(Mark::PromptStart, 8, 500);
-        feed(Mark::Line("ls".into()), 8, 500);
+        feed(Mark::Line("ls".into(), "n1".into()), 8, 500);
         feed(Mark::Executed, 9, 600);
         assert_eq!(integration.cwd.as_deref(), Some("/tmp"));
         let c = &integration.commands;
@@ -691,13 +877,15 @@ pub mod tests {
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let (pwsh, env) = inject("pwsh.exe", &args(&["-NoLogo"]), dir).unwrap();
         assert_eq!(&pwsh[..3], &args(&["-NoLogo", "-NoExit", "-Command"])[..]);
-        assert!(pwsh[3].contains("halo.ps1") && pwsh[3].contains("[scriptblock]::Create([IO.File]::ReadAllText('") && env.is_empty());
+        assert!(pwsh[3].contains("halo.ps1") && pwsh[3].contains("[scriptblock]::Create([IO.File]::ReadAllText('"));
+        assert!(env.len() == 1 && env[0].0 == NONCE && env[0].1.len() == 32);
+        assert_ne!(inject("pwsh.exe", &[], dir).unwrap().1, env);
         assert!(inject("powershell.exe", &args(&["-Command", "dir"]), dir).is_none());
         let (bash, env) = inject("/usr/bin/bash", &args(&["--login", "-i"]), dir).unwrap();
         assert_eq!((bash[0].as_str(), bash.last().unwrap().as_str(), bash.len()), ("--init-file", "-i", 3));
         assert!(bash[1].ends_with("halo.bash"));
-        assert_eq!(env, vec![("HALO_SHELL_LOGIN".to_owned(), "1".to_owned())]);
-        assert!(inject("bash", &args(&[]), dir).unwrap().1.is_empty());
+        assert_eq!((env.len(), &env[0]), (2, &("HALO_SHELL_LOGIN".to_owned(), "1".to_owned())));
+        assert_eq!(inject("bash", &args(&[]), dir).unwrap().1.len(), 1);
         assert!(inject("bash", &args(&["-c", "ls"]), dir).is_none());
         assert!(inject("bash", &args(&["script.sh"]), dir).is_none());
         let (zsh, env) = inject("zsh", &args(&["-l"]), dir).unwrap();
@@ -706,17 +894,24 @@ pub mod tests {
         assert!(inject("cmd.exe", &args(&[]), dir).is_none());
         assert!(inject("fish", &args(&[]), dir).is_none());
         if cfg!(windows) {
-            let (wsl, _) = inject("wsl.exe", &args(&["-d", "Ubuntu"]), dir).unwrap();
+            let (wsl, env) = inject("wsl.exe", &args(&["-d", "Ubuntu"]), dir).unwrap();
+            assert_eq!((env[0].0.as_str(), env[0].1.as_str(), env[1].0.as_str()), ("WSLENV", "HALO_NONCE/u", NONCE));
             assert_eq!(wsl, args(&["-d", "Ubuntu", "-e", "sh", "/mnt/c/cfg/shell-integration/halo-wsl.sh"]));
             assert!(inject("wsl.exe", &args(&["-e", "top"]), dir).is_none());
-            assert_eq!(native_dir("/c/Users/joe", None), PathBuf::from(r"C:\Users\joe"));
-            assert_eq!(native_dir(r"D:\x", None), PathBuf::from(r"D:\x"));
+            assert_eq!(native_dir("/c/Users/joe", None, None), PathBuf::from(r"C:\Users\joe"));
+            assert_eq!(native_dir(r"D:\x", None, Some("Ubuntu")), PathBuf::from(r"D:\x"));
             let start = Path::new(r"\\wsl.localhost\Ubuntu\home");
-            assert_eq!(native_dir("/home/joe", Some(start)), PathBuf::from(r"\\wsl.localhost\Ubuntu\home\joe"));
+            assert_eq!(native_dir("/home/joe", Some(start), None), PathBuf::from(r"\\wsl.localhost\Ubuntu\home\joe"));
+            let wsl = |dir: &str, start: &str| native_dir(dir, Some(Path::new(start)), Some("Ubuntu"));
+            assert_eq!(wsl("/home/joe", r"C:\work"), PathBuf::from(r"\\wsl.localhost\Ubuntu\home\joe"));
+            assert_eq!(wsl("/mnt/c/work/a", r"C:\work"), PathBuf::from(r"C:\work\a"));
+            assert_eq!(wsl("/mnt/c/a", r"\\wsl$\Ubuntu\mnt\c"), PathBuf::from(r"\\wsl$\Ubuntu\mnt\c\a"));
+            assert_eq!(wsl("/srv", r"\\wsl.localhost\Debian\home"), PathBuf::from(r"\\wsl.localhost\Ubuntu\srv"));
         }
         for (name, text) in [SCRIPTS[0], SCRIPTS[1], SCRIPTS[5]] {
             assert!(text.contains("633;") && text.contains("Cwd="), "{name}");
         }
         assert!(SCRIPTS.iter().skip(2).all(|(_, text)| text.contains("HALO_ZDOTDIR")));
+        assert!([0, 1, 2, 3].iter().all(|&i| SCRIPTS[i].1.contains(NONCE)));
     }
 }
