@@ -1,7 +1,7 @@
 use crate::remote::Kill;
 use eframe::egui;
 use std::io::{BufRead, BufReader, Read};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,18 @@ impl Client {
             Client::Devtunnel => ".devtunnels.ms",
         }
     }
+}
+
+const GUARD: &str = "exec 3<&0; \"$0\" \"$@\" </dev/null 3<&- & p=$!; (cat <&3; kill $p) >/dev/null 2>&1 & w=$!; wait $p; kill $w";
+
+fn command(client: Client, port: u16) -> Command {
+    let mut command = crate::terminal::hidden_command(if cfg!(windows) { client.program() } else { "sh" });
+    match cfg!(windows) {
+        true => command.stdin(Stdio::null()),
+        false => command.args(["-c", GUARD, client.program()]).stdin(Stdio::piped()),
+    };
+    command.args(client.args(port)).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
 }
 
 pub fn on_path(program: &str) -> bool {
@@ -96,6 +108,7 @@ pub struct Tunnel {
     ended: u8,
     last: String,
     _child: Kill,
+    _job: crate::bisect::Job,
 }
 
 pub struct Tunnels {
@@ -141,9 +154,7 @@ impl Tunnels {
         if self.items.iter().any(|t| t.port == port) {
             return Err(format!("Port {port} is already shared."));
         }
-        let mut command = crate::terminal::hidden_command(client.program());
-        command.args(client.args(port)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|e| format!("Could not start {}: {e}", client.program()))?;
+        let mut child = command(client, port).spawn().map_err(|e| format!("Could not start {}: {e}", client.program()))?;
         self.next += 1;
         let id = self.next;
         if let Some(out) = child.stdout.take() {
@@ -152,7 +163,7 @@ impl Tunnels {
         if let Some(err) = child.stderr.take() {
             watch(err, id, client, self.tx.clone(), ctx.clone());
         }
-        self.items.push(Tunnel { id, port, client, url: None, ended: 0, last: String::new(), _child: Kill(child) });
+        self.items.push(Tunnel { id, port, client, url: None, ended: 0, last: String::new(), _job: crate::bisect::Job::new(&child, None), _child: Kill(child) });
         Ok(id)
     }
 
@@ -229,6 +240,27 @@ mod tests {
         assert!(choose(&[Client::Devtunnel], "cloudflared").unwrap_err().contains("cloudflared was not found"));
         let none = choose(&[], "auto").unwrap_err();
         assert!(none.contains("cloudflared") && none.contains("devtunnel") && none.contains("downloads nothing"), "{none}");
+    }
+
+    #[test]
+    fn the_tunnel_client_ends_with_halo() {
+        let Some(sh) = crate::remote::proto::tests::local_sh() else { return };
+        let mut child = Command::new(&sh).args(["-c", GUARD]).arg(&sh).args(["-c", "echo up; exec sleep 60"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "up");
+        let started = std::time::Instant::now();
+        drop(child.stdin.take());
+        let _ = child.wait();
+        assert!(started.elapsed().as_secs() < 30, "the client outlived the pipe that Halo holds");
+        if cfg!(windows) {
+            let mut child = Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+            let started = std::time::Instant::now();
+            drop(crate::bisect::Job::new(&child, None));
+            let _ = child.wait();
+            assert!(started.elapsed().as_secs() < 30, "the client outlived its job");
+        }
     }
 
     #[test]
