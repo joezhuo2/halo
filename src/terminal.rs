@@ -250,6 +250,12 @@ fn windows_word_erase(program: &str) -> bool {
     cfg!(windows) && matches!(name.strip_suffix(".exe").unwrap_or(&name), "cmd" | "powershell" | "pwsh")
 }
 
+fn is_shell(program: &str) -> bool {
+    let name = program.trim_matches('"').rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    ["cmd", "powershell", "pwsh", "pwsh-preview", "bash", "sh", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "nu", "elvish", "xonsh"].contains(&name)
+}
+
 fn encode_mouse(button: u8, pressed: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
     if sgr {
         return format!("\x1b[<{button};{};{}{}", column + 1, row + 1, if pressed { 'M' } else { 'm' }).into_bytes();
@@ -456,6 +462,7 @@ pub struct Terminal {
     recalled: usize,
     all: Option<Input>,
     interrupt: Option<(f64, usize)>,
+    settled: bool,
     #[cfg(test)]
     sent: Mutex<Vec<u8>>,
 }
@@ -586,7 +593,7 @@ impl Terminal {
                 let pid = pty.child_watcher().pid().map(|p| p.get());
                 #[cfg(not(windows))]
                 let pid = Some(pty.child().id());
-                (run(pty, &term, proxy, integration.clone(), task.is_some())?, pid, None)
+                (run(pty, &term, proxy, integration.clone(), true)?, pid, None)
             }
         };
         *shared.sender.lock().unwrap() = Some(sender.clone());
@@ -627,6 +634,7 @@ impl Terminal {
             recalled: 0,
             all: None,
             interrupt: None,
+            settled: false,
             #[cfg(test)]
             sent: Mutex::default(),
         })
@@ -644,6 +652,19 @@ impl Terminal {
 
     pub fn exit_code(&self) -> Option<i32> {
         (!self.is_alive()).then(|| self.shared.code.lock().unwrap().unwrap_or(-1))
+    }
+
+    pub fn settle(&mut self) -> bool {
+        let Some(code) = self.exit_code().filter(|_| self.task.is_none()) else { return true };
+        let (seen, entered) = (self.integration.lock().unwrap().seen, self.shared.entered.load(Ordering::Relaxed));
+        let stays = match &self.profile {
+            None => true,
+            Some(profile) => code != 0 && !(entered && (seen || is_shell(&profile.program))),
+        };
+        if stays && !std::mem::replace(&mut self.settled, true) {
+            self.note(&format!("\r\n\x1b[2m[{} finished: exit {code}]\x1b[0m\r\n", self.name));
+        }
+        stays
     }
 
     pub fn written(&self) -> u64 {

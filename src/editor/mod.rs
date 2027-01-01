@@ -1406,7 +1406,7 @@ impl Editors {
     pub fn ui(&mut self, ui: &mut Ui, theme: &Theme, settings: &Settings, git: &Git, cmds: &mut Vec<Command>) {
         self.focused = false;
         self.active = self.active.min(self.groups.len().saturating_sub(1));
-        let ended: Vec<u64> = self.terminals.iter().filter(|(_, t)| !t.is_alive()).map(|(id, _)| *id).collect();
+        let ended: Vec<u64> = self.terminals.iter_mut().filter_map(|(id, t)| (!t.settle()).then_some(*id)).collect();
         for id in ended {
             self.terminals.remove(&id);
             for group in &mut self.groups {

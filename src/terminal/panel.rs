@@ -223,7 +223,8 @@ impl BottomPanel {
         self.next_id += 1;
         let terminal = Terminal::spawn_with(id, name, program, args, cwd, env, ctx.clone()).map_err(|e| format!("Could not start {program}: {e}"))?;
         let pid = terminal.pid;
-        (self.active, self.started, self.tab) = (self.place(terminal, None), true, PanelTab::Terminal);
+        let old = self.task_position(|p| p.task.is_none() && p.profile.is_none() && !p.is_alive() && p.name == name);
+        (self.active, self.started, self.tab) = (self.place(terminal, old), true, PanelTab::Terminal);
         Ok(pid)
     }
 
@@ -431,7 +432,7 @@ impl BottomPanel {
     }
 
     fn prune(&mut self) {
-        self.keep(|p| p.is_alive() || p.task.is_some());
+        self.keep(Terminal::settle);
     }
 
     fn keep(&mut self, mut stays: impl FnMut(&mut Terminal) -> bool) {

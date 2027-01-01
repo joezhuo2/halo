@@ -1017,3 +1017,29 @@ fn leaving_the_rename_field_keeps_the_live_title_and_the_new_focus() {
     assert_eq!(rename(&mut panel, Some("mine"), false), (Some("mine".into()), false));
     assert_eq!(rename(&mut panel, Some(" "), true), (None, true));
 }
+
+#[test]
+fn a_program_or_a_shell_that_failed_to_start_leaves_its_output_on_screen() {
+    let (mut panel, settings, ctx) = panel_of(&[]);
+    let (program, flag) = if cfg!(windows) { ("cmd.exe", "/c") } else { ("sh", "-c") };
+    let launch = |panel: &mut BottomPanel, line: &str| panel.launch("Python", program, &[flag.to_owned(), line.to_owned()], None, &[], &ctx).unwrap();
+    for (run, line) in ["echo halo-first", "echo halo-second"].into_iter().enumerate() {
+        launch(&mut panel, line);
+        assert!(wait_for(|| !panel.groups[0].panes[0].is_alive()));
+        (0..2).for_each(|_| draw(&mut panel, &settings, &ctx, vec![]));
+        let text = panel.groups[0].panes[0].text();
+        assert!(text.contains(&line[5..]) && text.matches("[Python finished: exit 0]").count() == 1, "{text}");
+        assert_eq!(panel.groups.len(), 1, "run {run} takes the place of the one that ended");
+    }
+    let shell = |program: &str, line: &str, typed: &str| {
+        let profile = ShellProfile { name: "p".into(), program: program.into(), args: vec![flag.to_owned(), line.to_owned()] };
+        let (settings, mut panel) = (Settings { terminals: vec![profile], default_terminal: "p".into(), ..Settings::default() }, BottomPanel::new());
+        panel.exec(&Command::NewTerminal, &settings, None, &ctx);
+        panel.groups[0].panes[0].write(typed);
+        assert!(wait_for(|| !panel.groups[0].panes[0].is_alive()));
+        draw(&mut panel, &settings, &ctx, vec![]);
+        panel.groups.len()
+    };
+    assert_eq!([shell(program, "exit 3", ""), shell(program, "exit 0", ""), shell(program, "exit 3", "\r")], [1, 0, 0]);
+    assert!(is_shell(r#""C:\Program Files\PowerShell\7\pwsh.exe""#) && !is_shell("ssh.exe") && !is_shell("wsl.exe"));
+}
