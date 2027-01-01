@@ -177,24 +177,56 @@ fn last_line(text: &str, fallback: &str) -> String {
     text.trim().lines().last().unwrap_or(fallback).trim().to_owned()
 }
 
-fn work(transport: Arc<dyn Transport>, jobs: Receiver<Job>, wire: Wire) {
-    let (mut session, err, info) = match Session::open(transport.command()) {
-        Ok(opened) => opened,
-        Err(error) => return wire.send(Event::Connected(Err(error))),
-    };
-    wire.send(Event::Connected(Ok(info)));
-    let watch = wire.clone();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = BufReader::new(err).read_to_string(&mut text);
-        watch.send(Event::Dropped(last_line(&text, "The connection ended.")));
-    });
-    for job in jobs {
-        let event = run(&mut session, job);
-        wire.send(event);
-        if session.broken {
-            break;
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+fn work(transport: Arc<dyn Transport>, jobs: Receiver<Job>, stop: Arc<AtomicBool>, wire: Wire) {
+    match Session::open(transport.command()) {
+        Ok((session, err, info)) => {
+            wire.send(Event::Connected(Ok(info)));
+            let watch = wire.clone();
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = BufReader::new(err).read_to_string(&mut text);
+                watch.send(Event::Dropped(last_line(&text, "The connection ended.")));
+            });
+            serve(session, &jobs, &stop, &wire);
         }
+        Err(error) => wire.send(Event::Connected(Err(error))),
+    }
+    for job in jobs {
+        wire.send(refuse(job));
+    }
+}
+
+fn serve(mut session: Session, jobs: &Receiver<Job>, stop: &AtomicBool, wire: &Wire) {
+    for job in jobs {
+        if stop.load(Ordering::Relaxed) {
+            return wire.send(refuse(job));
+        }
+        wire.send(run(&mut session, job, stop));
+        if session.broken {
+            return;
+        }
+    }
+}
+
+fn refuse(job: Job) -> Event {
+    const WHY: &str = "The connection to the host ended first.";
+    match job {
+        Job::List(dir) => Event::Listed(dir, Err(WHY.into())),
+        Job::Open { path, local, .. } => Event::NotOpened { local, error: format!("{path} was not opened. {WHY}") },
+        Job::Save { local, .. } => Event::Saved { local, result: Err(WHY.into()) },
+        Job::Create { path, .. } => Event::Failed(format!("{path} was not created. {WHY}")),
+        Job::Rename(path, _) => Event::Failed(format!("{path} was not renamed. {WHY}")),
+        Job::Delete(path) => Event::Failed(format!("{path} was not deleted. {WHY}")),
+        Job::Download { path, .. } => Event::Failed(format!("{path} was not downloaded. {WHY}")),
+        Job::Upload { to, .. } => Event::Failed(format!("{to} was not uploaded. {WHY}")),
     }
 }
 
@@ -214,33 +246,74 @@ fn read_upload(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     }
 }
 
-fn download(s: &mut Session, path: &str, dir: bool, to: &Path, count: &mut (usize, usize), depth: usize) -> Result<(), String> {
+#[derive(Default)]
+struct Tally {
+    files: usize,
+    skipped: Vec<String>,
+}
+
+impl Tally {
+    fn text(&self, to: &Path) -> String {
+        let done = format!("Downloaded {} files to {}.", self.files, to.display());
+        match self.skipped.len() {
+            0 => done,
+            n => format!("{done} {n} skipped: {}{}", self.skipped[..n.min(3)].join("; "), if n > 3 { format!("; and {} more.", n - 3) } else { String::new() }),
+        }
+    }
+}
+
+fn download(s: &mut Session, path: &str, dir: bool, to: &Path, tally: &mut Tally, depth: usize, stop: &AtomicBool) -> Result<(), String> {
     let name = proto::name(path);
     if let Some(why) = proto::name_problem(name) {
         return Err(format!("{path} cannot be downloaded: {name} {why}."));
     }
     let target = to.join(name);
-    if depth == 0 && target.exists() {
-        return Err(format!("{} already exists.", target.display()));
+    if target.exists() {
+        if depth == 0 {
+            return Err(format!("{} already exists.", target.display()));
+        }
+        tally.skipped.push(format!("{path} (its name differs only in letter case from another one)"));
+        return Ok(());
     }
     if !dir {
-        count.0 += 1;
-        return store(&target, &s.read(path)?.0);
+        let data = match s.read(path) {
+            Ok((data, _)) => data,
+            Err(error) if depth == 0 || s.broken => return Err(error),
+            Err(error) => {
+                tally.skipped.push(error.trim_end_matches('.').to_owned());
+                return Ok(());
+            }
+        };
+        tally.files += 1;
+        return store(&target, &data);
     }
     std::fs::create_dir_all(&target).map_err(|e| format!("Could not create {}: {e}", target.display()))?;
-    for entry in s.list(path)? {
-        if count.0 >= 10_000 || depth >= 32 {
-            return Err(format!("Stopped after {} files: the folder is too large or too deep.", count.0));
+    let entries = match s.list(path) {
+        Ok(entries) => entries,
+        Err(error) if depth == 0 || s.broken => return Err(error),
+        Err(error) => {
+            tally.skipped.push(error.trim_end_matches('.').to_owned());
+            return Ok(());
         }
+    };
+    for entry in &entries {
+        if stop.load(Ordering::Relaxed) {
+            return Err(format!("Stopped after {} files: the host was disconnected.", tally.files));
+        }
+        if tally.files >= 10_000 || depth >= 32 || entries.len() > proto::ENTRIES {
+            return Err(format!("Stopped after {} files: the folder is too large or too deep.", tally.files));
+        }
+        let inner = proto::join(path, &entry.name);
         match entry.problem {
-            Some(_) => count.1 += 1,
-            None => download(s, &proto::join(path, &entry.name), entry.dir, &target, count, depth + 1)?,
+            Some(why) => tally.skipped.push(format!("{inner} {why}")),
+            None if entry.link => tally.skipped.push(format!("{inner} is a link to a folder")),
+            None => download(s, &inner, entry.dir, &target, tally, depth + 1, stop)?,
         }
     }
     Ok(())
 }
 
-fn run(s: &mut Session, job: Job) -> Event {
+fn run(s: &mut Session, job: Job, stop: &AtomicBool) -> Event {
     match job {
         Job::List(dir) => {
             let result = s.list(&dir);
@@ -284,10 +357,9 @@ fn run(s: &mut Session, job: Job) -> Event {
             Err(error) => Event::Failed(error),
         },
         Job::Download { path, dir, to } => {
-            let mut count = (0, 0);
-            match download(s, &path, dir, &to, &mut count, 0) {
-                Ok(()) if count.1 > 0 => Event::Done(format!("Downloaded {} files to {}. {} names Windows does not allow were skipped.", count.0, to.display(), count.1)),
-                Ok(()) => Event::Done(format!("Downloaded {} files to {}.", count.0, to.display())),
+            let mut tally = Tally::default();
+            match download(s, &path, dir, &to, &mut tally, 0, stop) {
+                Ok(()) => Event::Done(tally.text(&to)),
                 Err(error) => Event::Failed(error),
             }
         }
@@ -318,6 +390,7 @@ struct Link {
     seq: u64,
     state: State,
     jobs: Option<Sender<Job>>,
+    _stop: Stop,
     root: Option<String>,
     dirs: HashMap<String, Listing>,
     open: HashSet<String>,
@@ -558,8 +631,10 @@ impl Remote {
         let (seq, (jobs, rx)) = (self.next, channel());
         let wire = Wire { host: host.to_owned(), seq, tx: self.tx.clone(), ctx: ctx.clone() };
         let worker = transport.clone();
-        std::thread::spawn(move || work(worker, rx, wire));
-        let fresh = Link { host: host.to_owned(), transport, seq, state: State::Connecting, jobs: Some(jobs), root: None, dirs: HashMap::new(), open: HashSet::new(), expanded: true, save };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::spawn(move || work(worker, rx, stopped, wire));
+        let fresh = Link { host: host.to_owned(), transport, seq, state: State::Connecting, jobs: Some(jobs), _stop: Stop(stop), root: None, dirs: HashMap::new(), open: HashSet::new(), expanded: true, save };
         match self.links.iter_mut().find(|l| l.host == host) {
             Some(link) => *link = Link { root: link.root.take(), open: std::mem::take(&mut link.open), save: save || link.save, ..fresh },
             None => self.links.push(fresh),
@@ -1788,6 +1863,59 @@ mod tests {
         assert!(h.wait(|a| !a.remote.files.is_empty()));
         assert_eq!(std::fs::read_to_string(&local).unwrap(), "two");
         assert!(!h.app.remote_closed());
+    }
+
+    #[test]
+    fn a_disconnect_stops_queued_work_and_answers_every_save() {
+        let Some(sh) = local_sh() else { return };
+        let dir = temp("stop");
+        std::fs::write(dir.join("a.txt"), "host").unwrap();
+        let (tx, rx) = channel();
+        let (jobs, queue) = channel();
+        let local = dir.join("local.txt");
+        std::fs::write(&local, "mine").unwrap();
+        let path = proto::join(&posix(&dir), "a.txt");
+        jobs.send(Job::Save { path: path.clone(), local: local.clone(), expect: String::new(), force: true }).unwrap();
+        jobs.send(Job::Open { path: path.clone(), local: local.clone(), part: dir.join("part"), have: None }).unwrap();
+        jobs.send(Job::Delete(path)).unwrap();
+        drop(jobs);
+        let stop = Arc::new(AtomicBool::new(false));
+        drop(Stop(stop.clone()));
+        work(Arc::new(Local(sh, None)), queue, stop, Wire { host: "stop".into(), seq: 1, tx, ctx: egui::Context::default() });
+        let events: Vec<Event> = rx.iter().map(|m| m.event).filter(|e| !matches!(e, Event::Dropped(_))).collect();
+        assert!(matches!(&events[..], [Event::Connected(Ok(_)), Event::Saved { result: Err(_), .. }, Event::NotOpened { .. }, Event::Failed(_)]));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "host");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folder_downloads_name_what_they_skip() {
+        let Some(sh) = local_sh() else { return };
+        let (dir, to) = (temp("down"), temp("down-to"));
+        std::fs::create_dir_all(dir.join("src/inner")).unwrap();
+        std::fs::write(dir.join("src/a.txt"), "a").unwrap();
+        std::fs::write(dir.join("src/inner/z.txt"), "z").unwrap();
+        let mut s = Session::open(Local(sh, None).command()).map(|s| s.0).unwrap();
+        let src = proto::join(&posix(&dir), "src");
+        let made = s.exchange(|id| format!("( cd {} && export MSYS=winsymlinks:sys && ln -s missing broken && ln -s .. up && [ -L broken ] && [ -d up ] ); _r {id} $? ''", crate::util::shell_quote(&src))).unwrap().0 == 0;
+        assert!(made || cfg!(windows));
+        let (mut tally, go) = (Tally::default(), AtomicBool::new(false));
+        download(&mut s, &src, true, &to, &mut tally, 0, &go).unwrap();
+        assert_eq!((tally.files, std::fs::read_to_string(to.join("src/inner/z.txt")).unwrap().as_str()), (2, "z"));
+        if made {
+            assert_eq!(tally.skipped.len(), 2, "{:?}", tally.skipped);
+            assert!(tally.text(&to).contains("2 skipped: ") && tally.skipped.iter().any(|s| s.ends_with("up is a link to a folder")) && !to.join("src/up").exists());
+        }
+        std::fs::write(to.join("A.TXT"), "kept").unwrap();
+        std::fs::write(to.join("a.txt"), "kept").unwrap();
+        let mut tally = Tally::default();
+        download(&mut s, &proto::join(&src, "a.txt"), false, &to, &mut tally, 1, &go).unwrap();
+        assert_eq!((tally.files, tally.skipped.len(), std::fs::read_to_string(to.join("a.txt")).unwrap().as_str()), (0, 1, "kept"));
+        go.store(true, Ordering::Relaxed);
+        let _ = std::fs::remove_dir_all(to.join("src"));
+        assert!(download(&mut s, &src, true, &to, &mut tally, 0, &go).unwrap_err().contains("disconnected"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&to);
     }
 
     #[test]
