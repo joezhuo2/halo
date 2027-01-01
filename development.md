@@ -57,26 +57,34 @@ trip with a real `rust-analyzer`.
 ```
 src/
   main.rs           window setup and test mode
-  app.rs            the Halo app: panels, command dispatch, dialogs, auto save
-  command.rs        commands, default keys and keybindings.json
+  app.rs            the Halo app: panels, dialogs, auto save
+  app/              command dispatch and the outline
+  command.rs        the list of commands
+  command/          their labels, default keys and keybindings.json
   titlebar.rs       menus, search box and window buttons
   statusbar.rs      problems, branch, sync, position and theme switch
   explorer.rs       file tree with git colors and file operations
+  explorer/         drawing and keys, open editors, file nesting
   kernel.rs         the Python process behind notebook cells
-  editor/           buffer and edits, highlighting, tabs, groups, the view and
-                    the language features drawn in it
+  editor/           mod.rs holds documents, groups and commands; tabs.rs,
+                    view.rs, find_bar.rs, bars.rs and saving.rs the rest of the
+                    editor; buffer.rs the text; one file per language feature
   lsp.rs            language server processes, messages and result parsing
   search.rs         file, command, text, symbol and line search
   git.rs            git and gh calls, status, log and graph lanes
   scm.rs            source control side bar
   accounts.rs       GitHub accounts menu
-  terminal.rs       terminal emulator, bottom panel and ports
+  terminal.rs       terminal emulator
+  terminal/         bottom panel, problems and ports
+  debug.rs          debugger sessions; debug/panel.rs draws them
+  remote.rs         SSH hosts; remote/view.rs draws them
   ai.rs             Claude and Codex CLI panel
   wsl.rs            WSL distros and path mapping
   settings.rs       settings.json and session.json
   settings_page.rs  the Settings page
   theme.rs          dark and light themes, custom colors and fonts
   ui.rs             shared widgets, animation helpers and the logo
+  util.rs           shared helpers without UI: paths, JSON, hashes, threads
 installer/          Inno Setup script, macOS Info.plist and icon
 assets/             icon, screenshots and the demo
 web/                the website, deployed by Vercel on every push to main
