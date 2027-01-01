@@ -738,6 +738,21 @@ fn every_open_repository_has_file_states() {
 }
 
 #[test]
+fn a_folder_inside_another_repository_can_be_initialized() {
+    let dir = repo("parent");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let mut g = Git::new();
+    g.set_roots(vec![sub.clone()], &egui::Context::default());
+    g.wait(|g| !g.loading() && g.parent_repo().is_some() && g.can_init());
+    assert!(g.top().is_none());
+    g.init();
+    g.wait(|g| !g.busy() && !g.loading() && g.top().is_some());
+    assert!(sub.join(".git").is_dir() && !g.can_init());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn finds_the_folder_that_a_program_runs_from() {
     let dir = std::env::temp_dir().join(format!("halo-path-{}", std::process::id()));
     let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));

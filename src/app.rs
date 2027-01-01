@@ -228,13 +228,17 @@ impl Halo {
         crate::icon_theme::select(&settings.icon_theme, &crate::settings::dir());
 
         let font = format!("{}\n{}", settings.font_family, settings.terminal_font_family);
+        let mut scm = Scm::new();
+        if !crate::windows::secondary() {
+            scm.message.clone_from(&session.commit_message);
+        }
         let mut app = Self {
             theme,
             settings,
             session,
             git: Git::new(),
             explorer: Explorer::new(),
-            scm: Scm::new(),
+            scm,
             timeline: Timeline::default(),
             compare: Default::default(),
             github: Default::default(),
@@ -513,6 +517,7 @@ impl Halo {
             return self.session.save();
         }
         let backups = crate::settings::dir().join("backups");
+        self.session.commit_message.clone_from(&self.scm.message);
         self.session.files = self.editors.open_paths();
         self.session.pinned = self.editors.pinned_paths();
         self.session.grid = Some(self.editors.grid_state());

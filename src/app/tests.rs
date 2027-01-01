@@ -111,11 +111,13 @@ fn switching_and_restarting_restores_each_folders_editors_and_explorer() {
 
     app.set_folder(Some(b), &ctx);
     assert_eq!(app.editors.open_paths(), [other]);
+    app.scm.message = "draft".into();
     app.save_session();
     let saved = serde_json::to_vec(&app.session).unwrap();
     drop(app);
     for restore in [true, false] {
         let mut restarted = super::Halo::build(&ctx, Settings::default(), serde_json::from_slice(&saved).unwrap());
+        assert_eq!(restarted.scm.message, "draft");
         assert_eq!(restarted.startup_active(Some(&a), restore), Some(first.clone()), "the folder argument warms the grammar of its active tab");
         let (_, loaded) = std::sync::mpsc::channel();
         restarted.finish_startup(super::Startup { arg: Some(a.clone()), restore, args: Default::default(), cmds: vec![], tabs: true, loaded }, &ctx);

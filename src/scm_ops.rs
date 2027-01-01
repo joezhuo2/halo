@@ -102,11 +102,14 @@ impl Scm {
     }
 
     fn generate(&mut self, git: &Git, ctx: &egui::Context) {
-        if self.ai.take().is_some() {
+        if self.ai.take().is_some_and(|ai| git.top() == Some(ai.top.as_path())) {
             return;
         }
         match git.top() {
-            Some(top) => self.ai = Some(crate::commit_ai::Job::start(top, !git.changes(true).is_empty(), ctx)),
+            Some(top) => {
+                let job = crate::commit_ai::Job::start(top, !git.changes(true).is_empty(), ctx);
+                self.ai = Some(super::Writing { top: top.to_path_buf(), before: self.message.clone(), job });
+            }
             None => ui::notify_warning("Open a Git repository to generate a commit message."),
         }
     }
@@ -518,6 +521,7 @@ fn remote_action(op: Op, target: &str, remote: &str, git: &mut Git) {
             let Some(top) = git.top().map(Path::to_path_buf) else { return };
             let remote = remote.to_owned();
             let title = Some(format!("Git {} {remote}", if op == Pull { "pull from" } else { "push to" }));
+            git.stale_prs();
             git.job(move || crate::git::tracked(title, |_| {
                 let current = exec(&top, &["symbolic-ref", "--short", "HEAD"])?;
                 if current.trim_end() != branch {

@@ -187,6 +187,7 @@ pub struct Git {
     watched: Watched,
     watching: bool,
     error: Option<String>,
+    failure: Option<String>,
     status_error: Option<String>,
     marks: RefCell<HashMap<PathBuf, Marks>>,
     page: u64,
@@ -975,6 +976,7 @@ impl Git {
             watched: Watched::default(),
             watching: false,
             error: None,
+            failure: None,
             status_error: None,
             marks: RefCell::new(HashMap::new()),
             page: 0,
@@ -1361,6 +1363,7 @@ impl Git {
                     if std::mem::take(&mut self.prs_stale) {
                         self.prs = None;
                     }
+                    self.failure = result.as_ref().err().cloned();
                     match result {
                         Ok(Some(path)) => self.cloned = Some(path),
                         Ok(None) => {}
@@ -1402,6 +1405,10 @@ impl Git {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref().or(self.status_error.as_deref())
+    }
+
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
     }
 
     pub fn set_error(&mut self, error: String) {
@@ -1574,12 +1581,16 @@ impl Git {
             return;
         }
         self.busy = true;
-        self.error = None;
+        (self.error, self.failure) = (None, None);
         let (tx, root) = (self.tx.clone(), self.root.clone());
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Done(root, work()));
             ctx.request_repaint();
         });
+    }
+
+    pub fn stale_prs(&mut self) {
+        self.prs_stale = true;
     }
 
     pub fn act(&mut self, steps: &[&[&str]]) {
