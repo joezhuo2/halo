@@ -843,6 +843,7 @@ impl Halo {
         self.git.watch((!minimized).then_some(std::time::Duration::from_secs(if self.focused { 1 } else { 3 })), &ctx);
         if self.git.take_outside() {
             self.explorer.rescan(&ctx);
+            self.editors.refresh_blame();
         }
         if self.editors.watch_disk(&ctx) {
             self.git.refresh(&ctx);
