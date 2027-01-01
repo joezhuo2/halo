@@ -144,7 +144,40 @@ fn quote(text: &str, shell: Shell) -> Option<String> {
     })
 }
 
-fn paths(token: &str, cwd: Option<&Path>, shell: Shell) -> Vec<Item> {
+fn last_word(typed: &str, shell: Shell) -> (usize, String) {
+    let (mut start, mut word, mut quote, mut closed) = (0, String::new(), None, false);
+    let mut chars = typed.char_indices();
+    while let Some((at, c)) = chars.next() {
+        let reopened = std::mem::take(&mut closed);
+        let escape = match shell {
+            Shell::Posix => c == '\\' && quote != Some('\''),
+            Shell::PowerShell => c == '`' && quote != Some('\''),
+            Shell::Cmd => false,
+        };
+        if escape {
+            let next = chars.next().map(|(_, next)| next);
+            if shell == Shell::Posix && quote.is_some() && !next.is_some_and(|n| "\"\\$`".contains(n)) {
+                word.push(c);
+            }
+            word.extend(next);
+        } else if quote == Some(c) {
+            (quote, closed) = (None, true);
+        } else if quote.is_none() && (c == '"' || c == '\'' && shell != Shell::Cmd) {
+            if reopened && shell == Shell::PowerShell && typed[..at].ends_with(c) {
+                word.push(c);
+            }
+            quote = Some(c);
+        } else if quote.is_none() && c.is_whitespace() {
+            start = at + c.len_utf8();
+            word.clear();
+        } else {
+            word.push(c);
+        }
+    }
+    (start, word)
+}
+
+fn paths(token: &str, replace: usize, cwd: Option<&Path>, shell: Shell) -> Vec<Item> {
     let cut = token.rfind(['/', '\\']).map_or(0, |i| i + 1);
     let (dir, prefix) = token.split_at(cut);
     let base: Option<PathBuf> = match dir.strip_prefix('~') {
@@ -165,7 +198,7 @@ fn paths(token: &str, cwd: Option<&Path>, shell: Shell) -> Vec<Item> {
             let folder = e.file_type().is_ok_and(|t| t.is_dir()) || e.path().is_dir();
             let label = if folder { format!("{name}{sep}") } else { name };
             let insert = quote(&format!("{dir}{label}"), shell)?;
-            Some(Item { label, kind: if folder { Kind::Folder } else { Kind::File }, replace: token.chars().count(), insert })
+            Some(Item { label, kind: if folder { Kind::Folder } else { Kind::File }, replace, insert })
         })
         .collect();
     items.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase())));
@@ -173,12 +206,12 @@ fn paths(token: &str, cwd: Option<&Path>, shell: Shell) -> Vec<Item> {
 }
 
 pub fn complete(typed: &str, history: &[String], cwd: Option<&Path>, shell: Shell, forced: bool) -> Vec<Item> {
-    let token = typed.rsplit(char::is_whitespace).next().unwrap_or("");
-    let words: Vec<&str> = typed[..typed.len() - token.len()].split_whitespace().collect();
-    if token.is_empty() && !forced {
+    let (start, token) = last_word(typed, shell);
+    let (words, raw, token): (Vec<&str>, _, _) = (typed[..start].split_whitespace().collect(), &typed[start..], token.as_str());
+    if raw.is_empty() && !forced {
         return vec![];
     }
-    let replace = token.chars().count();
+    let replace = raw.chars().count();
     let word = |label: &str, kind: Kind| Item { label: label.to_owned(), kind, replace, insert: label.to_owned() };
     let mut items: Vec<Item> = history
         .iter()
@@ -198,7 +231,7 @@ pub fn complete(typed: &str, history: &[String], cwd: Option<&Path>, shell: Shel
                     true => Item { insert: format!("& {}", item.insert), ..item },
                     false => item,
                 };
-                items.extend(paths(token, cwd, shell).into_iter().map(call));
+                items.extend(paths(token, replace, cwd, shell).into_iter().map(call));
             }
         }
         Some(command) => {
@@ -217,11 +250,11 @@ pub fn complete(typed: &str, history: &[String], cwd: Option<&Path>, shell: Shel
             } else {
                 let nested = specs(command).filter(|s| words.len() == 2 && s.1.split(' ').any(|v| v == sub)).flat_map(|s| s.2.split_whitespace());
                 items.extend(nested.filter(|s| starts(s, token)).map(|s| word(s, Kind::Sub)));
-                items.extend(paths(token, cwd, shell));
+                items.extend(paths(token, replace, cwd, shell));
             }
         }
     }
-    items.retain(|i| !(i.replace == replace && i.insert == token));
+    items.retain(|i| !(i.replace == replace && i.insert == raw));
     items.truncate(200);
     items
 }
@@ -280,6 +313,31 @@ mod tests {
         assert_eq!(insert("cat ./$", Shell::PowerShell), "'./$(x) a.txt'");
         assert_eq!(insert("./$", Shell::PowerShell), "& './$(x) a.txt'");
         assert_eq!(insert("./$", Shell::Posix), "./\\$\\(x\\)\\ a.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn completes_inside_a_folder_whose_name_has_a_space() {
+        let dir = std::env::temp_dir().join(format!("halo-suggest-space-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("it's a dir")).unwrap();
+        std::fs::write(dir.join("it's a dir").join("a b.txt"), "").unwrap();
+        let first = |typed: &str, shell| {
+            let item = complete(typed, &[], Some(&dir), shell, false).into_iter().next().unwrap();
+            let kept = typed.chars().count() - item.replace;
+            typed.chars().take(kept).collect::<String>() + &item.insert
+        };
+        for (shell, typed, want) in [
+            (Shell::Posix, "cat it\\'s\\ a\\ dir/a", "cat it\\'s\\ a\\ dir/a\\ b.txt"),
+            (Shell::Posix, "cat \"it's a dir/a", "cat it\\'s\\ a\\ dir/a\\ b.txt"),
+            (Shell::PowerShell, "cat 'it''s a dir/'a", "cat 'it''s a dir/a b.txt'"),
+            (Shell::PowerShell, "cat it`'s` a` dir/a", "cat 'it''s a dir/a b.txt'"),
+            (Shell::Cmd, "type \"it's a dir/\"a", "type \"it's a dir/a b.txt\""),
+            (Shell::Cmd, "type \"it's a", if cfg!(windows) { "type \"it's a dir\\\"" } else { "type \"it's a dir/\"" }),
+        ] {
+            assert_eq!(first(typed, shell), want, "{shell:?}");
+        }
+        assert_eq!(last_word("git commit -m", Shell::Posix), (11, "-m".to_owned()));
+        assert_eq!(last_word("cat \"a\\b\\\"c", Shell::Posix), (4, "a\\b\"c".to_owned()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
