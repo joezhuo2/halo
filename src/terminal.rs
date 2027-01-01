@@ -697,6 +697,18 @@ impl Terminal {
         self.shared.title.lock().unwrap().clone().filter(|t| !t.is_empty()).unwrap_or_else(|| self.name.clone())
     }
 
+    pub fn rename(&self, id: u64) -> (u64, String, bool, String) {
+        (id, self.title(), true, self.title())
+    }
+
+    pub fn renamed(&mut self, ui: &Ui, text: &str, before: &str) -> bool {
+        let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        if !escape && text.trim() != before.trim() {
+            self.label = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
+        }
+        enter || escape
+    }
+
     pub fn has_focus(&self) -> bool {
         self.focused || self.find.has_focus
     }

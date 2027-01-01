@@ -993,3 +993,27 @@ fn a_split_opens_the_shell_of_its_pane_in_the_current_folder() {
     pane.integration.lock().unwrap().cwd = Some("/tmp/x y".into());
     assert_eq!(panel.split_profile(&panel.groups[0].panes[1], &settings, Some(&local)), Some(inside.profile_at("/tmp/x y")));
 }
+
+#[test]
+fn leaving_the_rename_field_keeps_the_live_title_and_the_new_focus() {
+    let (mut panel, settings, ctx) = panel_of(&[1]);
+    (0..2).for_each(|_| draw(&mut panel, &settings, &ctx, vec![]));
+    let rename = |panel: &mut BottomPanel, text: Option<&str>, enter: bool| {
+        panel.exec(&Command::RenameTerminal, &settings, None, &ctx);
+        (0..2).for_each(|_| draw(panel, &settings, &ctx, vec![]));
+        if let Some(text) = text {
+            panel.renaming.as_mut().unwrap().1 = text.into();
+        }
+        match enter {
+            true => draw(panel, &settings, &ctx, vec![press(Key::Enter, Modifiers::NONE)]),
+            false => ctx.memory_mut(|m| m.request_focus(Id::new("the editor"))),
+        }
+        (0..2).for_each(|_| draw(panel, &settings, &ctx, vec![]));
+        assert!(panel.renaming.is_none());
+        (panel.active_pane().unwrap().label.clone(), panel.has_focus())
+    };
+    assert_eq!(rename(&mut panel, None, true), (None, true));
+    assert_eq!(rename(&mut panel, None, false), (None, false));
+    assert_eq!(rename(&mut panel, Some("mine"), false), (Some("mine".into()), false));
+    assert_eq!(rename(&mut panel, Some(" "), true), (None, true));
+}

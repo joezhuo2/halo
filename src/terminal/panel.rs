@@ -117,7 +117,7 @@ pub struct BottomPanel {
     pub console: crate::debug::Console,
     pub test_output: String,
     integrate: bool,
-    pub(super) renaming: Option<(u64, String, bool)>,
+    pub(super) renaming: Option<(u64, String, bool, String)>,
     problems: ProblemFilter,
     pub env: Vec<(String, String)>,
     pub hosts: Option<PathBuf>,
@@ -540,8 +540,7 @@ impl BottomPanel {
             }
             Command::RenameTerminal => {
                 let Some(pane) = self.active_pane() else { return false };
-                let rename = (pane.id, pane.title(), true);
-                (self.renaming, self.tab) = (Some(rename), PanelTab::Terminal);
+                (self.renaming, self.tab) = (Some(pane.rename(pane.id)), PanelTab::Terminal);
             }
             Command::NewTerminal => self.new_group(self.profile(settings, cwd).as_ref(), cwd, ctx),
             Command::NewTerminalWith(name) => self.new_group(settings.terminal(name), cwd, ctx),
@@ -719,18 +718,18 @@ impl BottomPanel {
                             let pane = &mut group.panes[at];
                             let failed = pane.failed();
                             ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, icon, font, pane.tint(theme));
-                            match self.renaming.as_mut().filter(|(id, _, _)| *id == pane.id) {
-                                Some((_, text, focus)) => {
+                            match self.renaming.as_mut().filter(|rename| rename.0 == pane.id) {
+                                Some((_, text, focus, before)) => {
                                     let field = ui.put(r.shrink2(vec2(28.0, 2.0)).translate(vec2(2.0, 0.0)), TextEdit::singleline(text).margin(ui::FIELD));
                                     if std::mem::take(focus) {
                                         field.request_focus();
                                     }
                                     if field.lost_focus() {
-                                        if !ui.input(|i| i.key_pressed(Key::Escape)) {
-                                            pane.label = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
-                                        }
+                                        let back = pane.renamed(ui, text, before);
                                         self.renaming = None;
-                                        pane.focus();
+                                        if back {
+                                            pane.focus();
+                                        }
                                     }
                                 }
                                 None => {
@@ -741,7 +740,7 @@ impl BottomPanel {
                             resp.context_menu(|ui| {
                                 ui::menu_pad(ui);
                                 if ui::menu_item(ui, "Rename...").clicked() {
-                                    self.renaming = Some((pane.id, pane.title(), true));
+                                    self.renaming = Some(pane.rename(pane.id));
                                 }
                                 ui.menu_button("Change Color", |ui| {
                                     for (color, name) in color_names() {

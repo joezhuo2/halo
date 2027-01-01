@@ -269,7 +269,7 @@ pub struct Editors {
     large_bytes: u64,
     previews: Vec<(usize, u64, markdown::Out)>,
     pub terminals: HashMap<u64, crate::terminal::Terminal>,
-    renaming: Option<(u64, String, bool)>,
+    renaming: Option<(u64, String, bool, String)>,
     grid: grid::Grid,
     searches: Vec<(u64, search_edits::Results)>,
     result_saves: Vec<search_edits::Saving>,
@@ -864,7 +864,7 @@ impl Editors {
         {
             match cmd {
                 KillTerminal => self.close_tab(g, t),
-                RenameTerminal => self.renaming = Some((self.groups[g].tabs[t].doc, terminal.title(), true)),
+                RenameTerminal => self.renaming = Some(terminal.rename(self.groups[g].tabs[t].doc)),
                 _ => {
                     terminal.exec(cmd, ctx);
                 }

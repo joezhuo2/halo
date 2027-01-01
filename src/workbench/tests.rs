@@ -438,3 +438,14 @@ fn views_move_reset_and_round_trip() {
     let partial: Workbench = serde_json::from_str(r#"{"moved":[["Problems","Secondary"]],"panel_at":"Left"}"#).unwrap();
     assert_eq!((partial.place(Problems), partial.panel_at, partial.primary_size), (Place::Secondary, Some(Edge::Left), 260.0));
 }
+
+#[test]
+fn renaming_a_terminal_opens_the_panel() {
+    let (ctx, mut app) = headless();
+    let shell = crate::settings::ShellProfile { name: "test".into(), program: if cfg!(windows) { "cmd.exe" } else { "sh" }.into(), args: vec![] };
+    (app.settings.terminals, app.settings.default_terminal) = (vec![shell], "test".into());
+    app.dispatch(Command::NewTerminal, &ctx);
+    app.session.panel = false;
+    app.dispatch(Command::RenameTerminal, &ctx);
+    assert!(app.session.panel);
+}
