@@ -616,3 +616,19 @@ fn picks_a_process_before_attaching_to_a_fake_adapter() {
     assert!(!sent.iter().any(|r| r["command"] == "launch"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn nothing_is_started_in_a_folder_that_is_not_trusted() {
+    let folder = std::env::temp_dir().join(format!("halo-debug-trust-{}", std::process::id()));
+    let (ctx, settings, workspace) = (egui::Context::default(), Settings::default(), Workspace::default());
+    let (mut marks, mut bottom, mut tasks, mut cmds, mut panel) = (Marks::default(), BottomPanel::new(), Tasks::default(), vec![], false);
+    let mut debug = Debug::default();
+    let config = Config { folder: Some(folder.clone()), ..parse_launch(r#"{"configurations": [{"name": "a", "type": "x", "debugServer": 9}]}"#).unwrap().remove(0) };
+    crate::trust::DISTRUSTED.lock().unwrap().push(folder.clone());
+    for left in [0, 1] {
+        let mut env = Env { folder: None, workspace: &workspace, file: None, cursor_line: None, settings: &settings, marks: &mut marks, bottom: &mut bottom, tasks: &mut tasks, panel: &mut panel, cmds: &mut cmds, ctx: &ctx };
+        debug.begin(config.clone(), false, &mut env);
+        assert_eq!(debug.live.len(), left);
+        crate::trust::DISTRUSTED.lock().unwrap().retain(|d| *d != folder);
+    }
+}
