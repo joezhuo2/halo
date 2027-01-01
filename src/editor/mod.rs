@@ -47,7 +47,7 @@ mod notebook_lsp;
 mod notebook_view;
 mod model_file;
 mod model_view;
-mod process_view;
+pub(crate) mod process_view;
 pub mod profile;
 mod remote_view;
 mod open_tabs;

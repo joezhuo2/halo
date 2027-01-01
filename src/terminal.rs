@@ -36,7 +36,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 pub use panel::{BottomPanel, PanelTab};
-use panel::list_ports;
+use panel::{PortRow, list_ports};
 
 const SHOWN_GAP: Duration = Duration::from_millis(16);
 const HIDDEN_GAP: Duration = Duration::from_millis(500);
@@ -151,16 +151,30 @@ fn kind_look(kind: Kind) -> (&'static str, &'static str) {
     }
 }
 
-fn free_port(port: u16) {
+fn owners(port: u16, rows: &[PortRow]) -> Vec<(String, Fix)> {
+    let used = || rows.iter().filter(|r| r.port == port);
+    let stop = |r: &PortRow| {
+        let fix = Fix::Stop { port, pid: r.pid.clone(), process: r.process.clone() };
+        r.pid.parse::<u32>().is_ok_and(|pid| pid > 0).then(|| (format!("Free port {port}: stop {} (PID {})", r.process, r.pid), fix))
+    };
+    let stops: Vec<_> = used().filter_map(stop).collect();
+    match (stops.is_empty(), used().next()) {
+        (false, _) => stops,
+        (_, Some(_)) => vec![(format!("Port {port} is used by a process of another user, which Halo cannot stop"), Fix::FreePort(port))],
+        _ => vec![(format!("No process that you can stop is listening on port {port}"), Fix::FreePort(port))],
+    }
+}
+
+fn free_port(port: u16, pid: String, process: String) {
     std::thread::spawn(move || {
-        let Some(row) = list_ports().into_iter().find(|r| r.port == port && !r.pid.is_empty()) else {
-            return ui::notify(format!("No process was found listening on port {port}."));
-        };
-        let (program, args) = if cfg!(windows) { ("taskkill", vec!["/PID", row.pid.as_str(), "/F"]) } else { ("kill", vec![row.pid.as_str()]) };
+        if !list_ports().iter().any(|r| (r.port, &r.pid, &r.process) == (port, &pid, &process)) {
+            return ui::notify(format!("{process} (PID {pid}) is no longer listening on port {port}."));
+        }
+        let (program, args) = if cfg!(windows) { ("taskkill", vec!["/PID", pid.as_str(), "/F"]) } else { ("kill", vec![pid.as_str()]) };
         let stopped = hidden_command(program).args(args).status().is_ok_and(|s| s.success());
         ui::notify(match stopped {
-            true => format!("Stopped {} (PID {}) to free port {port}.", row.process, row.pid),
-            false => format!("Could not stop PID {} on port {port}.", row.pid),
+            true => format!("Stopped {process} (PID {pid}) to free port {port}."),
+            false => format!("Could not stop {process} (PID {pid}) on port {port}."),
         });
     });
 }
@@ -413,6 +427,7 @@ pub struct Terminal {
     windows_word_erase: bool,
     shell: Shell,
     pick: Option<Pick>,
+    looking: Option<Receiver<Vec<PortRow>>>,
     suggest_for: Option<String>,
     force_suggest: bool,
     fixes: (i64, Vec<(String, Fix)>),
@@ -583,6 +598,7 @@ impl Terminal {
             windows_word_erase: windows_word_erase(program),
             shell,
             pick: None,
+            looking: None,
             suggest_for: None,
             force_suggest: false,
             fixes: (i64::MIN, vec![]),
@@ -991,22 +1007,47 @@ impl Terminal {
         self.suggest_for = typed;
     }
 
-    fn open_fixes(&mut self, at: Option<Pos2>) {
-        let rows = self.fixes.1.iter().map(|(label, fix)| (label.clone(), icons::LIGHTBULB, "", Choice::Fix(fix.clone()))).collect();
+    fn open_fixes(&mut self, at: Option<Pos2>, ctx: &egui::Context) {
+        let row = |(label, fix): &(String, Fix)| match fix {
+            Fix::FreePort(port) => (format!("Free port {port}: looking for its process..."), icons::LIGHTBULB, "", Choice::Fix(fix.clone())),
+            _ => (label.clone(), icons::LIGHTBULB, "", Choice::Fix(fix.clone())),
+        };
+        let rows = self.fixes.1.iter().map(row).collect();
+        self.looking = self.fixes.1.iter().any(|(_, fix)| matches!(fix, Fix::FreePort(_))).then(|| background(ctx, list_ports));
         self.pick = Some(Pick { rows, selected: Some(0), reveal: true, fixes: true, at });
     }
 
+    fn name_port_owners(&mut self) {
+        if !self.pick.as_ref().is_some_and(|p| p.fixes) {
+            self.looking = None;
+        }
+        let Some(ports) = self.looking.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.looking = None;
+        if let Some(pick) = self.pick.as_mut() {
+            let rows = std::mem::take(&mut pick.rows).into_iter().flat_map(|row| match row.3 {
+                Choice::Fix(Fix::FreePort(port)) => owners(port, &ports).into_iter().map(|(label, fix)| (label, icons::LIGHTBULB, "", Choice::Fix(fix))).collect(),
+                _ => vec![row],
+            });
+            pick.rows = rows.collect();
+        }
+    }
+
     fn accept(&mut self, index: usize) {
+        let named = |p: &Pick| !matches!(p.rows.get(index), Some((_, _, _, Choice::Fix(Fix::FreePort(_)))));
+        if self.looking.is_some() && !self.pick.as_ref().is_some_and(named) {
+            return;
+        }
         let Some(pick) = self.pick.take() else { return };
-        match pick.rows.into_iter().nth(index).map(|row| row.3) {
-            Some(Choice::Complete(item)) => {
+        match pick.rows.into_iter().nth(index).map(|row| (row.0, row.3)) {
+            Some((_, Choice::Complete(item))) => {
                 if let Some(text) = crate::terminal_suggest::typing(&item.insert, self.bracketed()) {
                     self.write(format!("{}{text}", "\x7f".repeat(item.replace)));
                 }
             }
-            Some(Choice::Fix(Fix::Run(line))) => self.write(format!("{line}\r")),
-            Some(Choice::Fix(Fix::Open(url))) => ui::open_url(&url),
-            Some(Choice::Fix(Fix::FreePort(port))) => free_port(port),
+            Some((_, Choice::Fix(Fix::Run(line)))) => self.write(format!("{line}\r")),
+            Some((_, Choice::Fix(Fix::Open(url)))) => ui::open_url(&url),
+            Some((label, Choice::Fix(Fix::FreePort(_)))) => ui::notify(format!("{label}.")),
+            Some((_, Choice::Fix(Fix::Stop { port, pid, process }))) => free_port(port, pid, process),
             None => {}
         }
         self.want_focus = true;
@@ -1136,7 +1177,7 @@ impl Terminal {
                         continue;
                     }
                     if *key == Key::Period && modifiers.command && !self.fixes.1.is_empty() {
-                        self.open_fixes(None);
+                        self.open_fixes(None, &ctx);
                         continue;
                     }
                     let (mut chosen, mut close) = (None, false);
@@ -1239,6 +1280,7 @@ impl Terminal {
             self.recalled = 0;
         }
 
+        self.name_port_owners();
         if look.suggest && self.focused && !self.pick.as_ref().is_some_and(|p| p.fixes) {
             self.refresh_suggest();
         } else if !self.focused && self.pick.as_ref().is_some_and(|p| !p.fixes) {
@@ -1533,7 +1575,7 @@ impl Terminal {
                 let hit = ui.interact(bulb, id.with("bulb"), Sense::click()).on_hover_text("Quick fixes (Ctrl+.)");
                 ui.painter().text(bulb.center(), Align2::CENTER_CENTER, icons::LIGHTBULB, FontId::proportional(ui::BODY), theme.warning);
                 if hit.clicked() {
-                    self.open_fixes(Some(pos2((bulb.right() - 462.0).max(rect.left()), bulb.bottom())));
+                    self.open_fixes(Some(pos2((bulb.right() - 462.0).max(rect.left()), bulb.bottom())), &ctx);
                 }
             }
             let mark = Rect::from_min_max(pos2(rect.left() - 8.0, y + 2.0), pos2(rect.left() - 5.0, y + cell.y - 2.0));

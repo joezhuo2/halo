@@ -3,6 +3,7 @@ pub enum Fix {
     Run(String),
     Open(String),
     FreePort(u16),
+    Stop { port: u16, pid: String, process: String },
 }
 
 fn name(text: &str) -> bool {
