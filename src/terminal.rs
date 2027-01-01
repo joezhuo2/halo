@@ -430,7 +430,8 @@ pub struct Terminal {
     sender: EventLoopSender,
     shared: Arc<Shared>,
     pub name: String,
-    id: u64,
+    pub id: u64,
+    pub home: Option<PathBuf>,
     size: (usize, usize),
     focused: bool,
     want_focus: bool,
@@ -603,6 +604,7 @@ impl Terminal {
             shared,
             name: name.to_owned(),
             id,
+            home: None,
             size: (80, 24),
             focused: false,
             want_focus: task.is_none(),
@@ -931,7 +933,7 @@ impl Terminal {
         let text = crate::terminal_restore::serialize(&mut self.term.lock(), limit);
         let title = self.shared.title.lock().unwrap().clone().unwrap_or_default();
         let host = self.host.as_ref().map(|h| h.id.clone());
-        Some(Saved { profile: self.profile.clone(), cwd: self.cwd(), label: self.label.clone(), title, color: self.color, recent: self.recent(), text, host, ..Default::default() })
+        Some(Saved { id: self.id, profile: self.profile.clone(), cwd: self.cwd(), label: self.label.clone(), title, color: self.color, recent: self.recent(), text, host, ..Default::default() })
     }
 
     pub fn scroll_to_command(&self, forward: bool) {

@@ -219,7 +219,8 @@ impl BottomPanel {
     pub fn launch(&mut self, name: &str, program: &str, args: &[String], cwd: Option<&Path>, env: &[(String, String)], ctx: &egui::Context) -> Result<Option<u32>, String> {
         let id = self.next_id;
         self.next_id += 1;
-        let terminal = Terminal::spawn_with(id, name, program, args, cwd, env, ctx.clone()).map_err(|e| format!("Could not start {program}: {e}"))?;
+        let mut terminal = Terminal::spawn_with(id, name, program, args, cwd, env, ctx.clone()).map_err(|e| format!("Could not start {program}: {e}"))?;
+        terminal.home.clone_from(&self.hosts);
         let pid = terminal.pid;
         let old = self.task_position(|p| p.task.is_none() && p.profile.is_none() && !p.is_alive() && p.name == name);
         (self.active, self.started, self.tab) = (self.place(terminal, old), true, PanelTab::Terminal);
@@ -230,8 +231,9 @@ impl BottomPanel {
         let id = self.next_id;
         self.next_id += 1;
         match Terminal::spawn_shell(id, profile, cwd, self.integrate, "", &self.env, self.link(), ctx.clone()) {
-            Ok(terminal) => {
+            Ok(mut terminal) => {
                 self.error = None;
+                terminal.home.clone_from(&self.hosts);
                 Some(terminal)
             }
             Err(error) => {
@@ -365,6 +367,10 @@ impl BottomPanel {
         self.started = false;
     }
 
+    pub fn terminals_of_folder(&self) -> impl Iterator<Item = u64> + '_ {
+        self.groups.iter().flat_map(|g| &g.panes).filter(|p| self.owns(p)).map(|p| p.id)
+    }
+
     pub fn terminal_list(&self) -> Vec<(u64, String)> {
         self.groups.iter().flat_map(|g| &g.panes).map(|p| (p.id, p.title())).collect()
     }
@@ -458,9 +464,13 @@ impl BottomPanel {
         self.active_pane().map(|p| p.recent()).unwrap_or_default()
     }
 
+    pub fn owns(&self, terminal: &Terminal) -> bool {
+        terminal.home == self.hosts
+    }
+
     pub fn persisted(&self, limit: usize) -> Vec<Saved> {
         let panes = self.groups.iter().enumerate().flat_map(|(g, group)| group.panes.iter().enumerate().map(move |(p, pane)| (g, p, group.active == p, pane)));
-        panes.filter_map(|(g, p, active, pane)| Some(Saved { place: Place::Panel(g, p), active: active && g == self.active, ..pane.persist(limit)? })).collect()
+        panes.filter(|pane| self.owns(pane.3)).filter_map(|(g, p, active, pane)| Some(Saved { place: Place::Panel(g, p), active: active && g == self.active, ..pane.persist(limit)? })).collect()
     }
 
     pub fn create(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) -> Result<Terminal, String> {
@@ -502,6 +512,7 @@ impl BottomPanel {
             }
         };
         (terminal.label, terminal.color, terminal.want_focus) = (saved.label.clone(), saved.color, false);
+        terminal.home.clone_from(&self.hosts);
         *terminal.shared.title.lock().unwrap() = Some(saved.title.clone()).filter(|t| !t.is_empty());
         terminal.integration.lock().unwrap().restored = saved.recent.clone();
         Some(terminal)

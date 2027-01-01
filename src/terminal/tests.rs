@@ -1064,3 +1064,32 @@ fn a_running_program_survives_a_folder_change_and_is_not_typed_into_by_run_file(
     let left: Vec<_> = panel.groups.iter().flat_map(|g| &g.panes).map(|p| p.name.as_str()).collect();
     assert_eq!(left, ["test", "going", "SSH"]);
 }
+
+#[test]
+fn a_terminal_kept_across_folders_is_saved_once_and_comes_back_once() {
+    let (_, settings, ctx) = panel_of(&[]);
+    let base = std::env::temp_dir().join(format!("halo-persist-home-{}", std::process::id()));
+    let (a, b) = (std::env::temp_dir(), base.join("b"));
+    std::fs::create_dir_all(&b).unwrap();
+    let count = |folder: &Path| crate::terminal_restore::read_all(&crate::terminal_restore::folder_dir(&base, Some(folder))).len();
+    let (mut panel, mut editors) = (BottomPanel::new(), crate::editor::Editors::new());
+    crate::terminal_restore::restore_in(&base, &mut panel, &mut editors, &settings, Some(&a), &ctx);
+    (0..3).for_each(|_| _ = panel.exec(&Command::NewTerminal, &settings, Some(&a), &ctx));
+    editors.add_terminal(panel.take_active().unwrap());
+    let busy = panel.groups[0].panes[0].id;
+    panel.groups[0].panes[0].integration.lock().unwrap().seen = true;
+    panel.groups[0].panes[0].integration.lock().unwrap().commands = vec![Record { output: Some(0), ..Default::default() }];
+    for _ in 0..2 {
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            crate::terminal_restore::save_in(&base, &panel, &editors, &settings, Some(from));
+            panel.leave_folder();
+            crate::terminal_restore::restore_in(&base, &mut panel, &mut editors, &settings, Some(to), &ctx);
+            crate::terminal_restore::save_in(&base, &panel, &editors, &settings, Some(to));
+            assert_eq!((count(&a), count(&b)), (3, 0));
+        }
+        assert_eq!((panel.groups.len(), editors.terminal_tabs().len()), (2, 1));
+        assert!(panel.terminal_list().iter().any(|(id, _)| *id == busy));
+    }
+    drop((panel, editors));
+    let _ = std::fs::remove_dir_all(base);
+}

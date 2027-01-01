@@ -32,6 +32,7 @@ impl Default for Place {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Saved {
+    pub id: u64,
     pub place: Place,
     pub active: bool,
     pub profile: Option<ShellProfile>,
@@ -58,7 +59,7 @@ pub fn folder_dir(base: &Path, folder: Option<&Path>) -> PathBuf {
 
 pub fn collect(panel: &BottomPanel, editors: &Editors, limit: usize) -> Vec<Saved> {
     let mut all = panel.persisted(limit);
-    for (g, t, active, terminal) in editors.terminal_tabs() {
+    for (g, t, active, terminal) in editors.terminal_tabs().into_iter().filter(|tab| panel.owns(tab.3)) {
         all.extend(terminal.persist(limit).map(|saved| Saved { place: Place::Editor(g, t), active, ..saved }));
     }
     all
@@ -123,13 +124,15 @@ pub fn restore_in(base: &Path, panel: &mut BottomPanel, editors: &mut Editors, s
     ARMED.store(true, Ordering::Relaxed);
     clean(base, Duration::from_secs(30 * 86400));
     let dir = folder_dir(base, folder);
-    let saved = if settings.terminal_persistent_sessions { read_all(&dir) } else { vec![] };
+    let mut saved = if settings.terminal_persistent_sessions { read_all(&dir) } else { vec![] };
     let kept: Vec<&str> = saved.iter().filter(|_| keep_alive(settings).is_some()).filter_map(|s| s.host.as_deref()).collect();
     crate::termhost::reap(&dir.join("hosts"), &kept);
     panel.hosts = Some(dir.join("hosts"));
     if !settings.terminal_persistent_sessions {
         return;
     }
+    let here: Vec<u64> = panel.terminals_of_folder().chain(editors.terminal_tabs().iter().filter(|tab| panel.owns(tab.3)).map(|tab| tab.3.id)).collect();
+    saved.retain(|s| !here.contains(&s.id));
     for (place, active, terminal) in panel.revive(&saved, settings, folder, ctx) {
         if let Place::Editor(g, t) = place {
             editors.insert_terminal((g, t), active, terminal);
