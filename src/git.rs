@@ -105,6 +105,8 @@ struct Entry {
     unstaged: Option<FileState>,
 }
 
+type States = HashMap<String, FileState>;
+
 struct Tree {
     branch: Option<String>,
     tracking: Option<(usize, usize)>,
@@ -158,7 +160,7 @@ pub struct Git {
     allow_parent: bool,
     repos: Vec<PathBuf>,
     followed: Option<PathBuf>,
-    others: HashMap<String, (HashMap<String, FileState>, HashMap<String, FileState>)>,
+    others: HashMap<String, (States, States)>,
     others_read: Option<std::time::Instant>,
     others_loading: bool,
     opened: u64,

@@ -689,17 +689,12 @@ fn discards_a_moved_submodule_and_reports_one_with_its_own_changes() {
     for args in [&["config", "user.email", "t@example.com"][..], &["config", "user.name", "t"], &["commit", "-q", "--allow-empty", "-m", "moved"]] {
         exec(&lib, args).unwrap();
     }
-    let mut g = opened(vec![dir.clone()]);
-    g.wait(|g| g.changes(false).len() == 1);
-    g.discard(&[]);
-    g.wait(|g| !g.busy() && !g.loading() && g.changes(false).is_empty());
-    assert_eq!(g.error(), None);
+    assert!(!git(&["status", "--porcelain"]).is_empty());
+    let all = words(&["a.txt", "lib"]);
+    assert_eq!(restore(&dir, &all), Ok(()));
+    assert_eq!(git(&["status", "--porcelain"]), "");
     std::fs::write(lib.join("a.txt"), "edited\n").unwrap();
-    g.refresh(&egui::Context::default());
-    g.wait(|g| !g.loading() && g.changes(false).len() == 1);
-    g.discard(&["lib".into()]);
-    g.wait(|g| !g.busy() && !g.loading());
-    assert!(g.error().is_some_and(|e| e.contains("lib has changes of its own")), "{:?}", g.error());
+    assert!(restore(&dir, &all).unwrap_err().contains("lib has changes of its own"));
     assert_eq!(std::fs::read_to_string(lib.join("a.txt")).unwrap(), "edited\n");
     [dir, source].iter().for_each(|d| drop(std::fs::remove_dir_all(d)));
 }
