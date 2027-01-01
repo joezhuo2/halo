@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, channel};
 const WIDTH: usize = 16;
 
 pub struct HexView {
-    path: PathBuf,
+    pub path: PathBuf,
     rx: Option<Receiver<Result<Vec<u8>, String>>>,
     pub bytes: Vec<u8>,
     error: Option<String>,

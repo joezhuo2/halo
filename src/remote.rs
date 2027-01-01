@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -95,15 +96,28 @@ pub fn container_node(name: &str) -> Node {
     host_node(&format!("{}{name}", proto::CONTAINER))
 }
 
-pub fn clear_cache() {
-    let _ = std::fs::remove_dir_all(cache_dir());
+fn prune(dir: &Path, keep: &HashSet<&Path>) {
+    for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        match std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            true => {
+                prune(&path, keep);
+                let _ = std::fs::remove_dir(&path);
+            }
+            false if keep.contains(path.as_path()) => {}
+            false => drop(std::fs::remove_file(&path)),
+        }
+    }
+}
+
+pub(crate) fn clear_cache(keep: &[File]) {
+    prune(&cache_dir(), &keep.iter().map(|f| f.local.as_path()).collect());
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
     List(String),
-    Open { path: String, local: PathBuf, line: usize },
-    Save { path: String, local: PathBuf, expect: String, version: Option<u64>, force: bool },
+    Open { path: String, local: PathBuf, part: PathBuf, have: Option<String> },
+    Save { path: String, local: PathBuf, expect: String, force: bool },
     Create { path: String, dir: bool },
     Rename(String, String),
     Delete(String),
@@ -115,8 +129,9 @@ enum Event {
     Connected(Result<Info, String>),
     Dropped(String),
     Listed(String, Result<Vec<Entry>, String>),
-    Opened { path: String, local: PathBuf, sig: String, line: usize },
-    Saved { local: PathBuf, version: Option<u64>, result: Result<String, String> },
+    Opened { path: String, local: PathBuf, part: Option<PathBuf>, sig: String },
+    NotOpened { local: PathBuf, error: String },
+    Saved { local: PathBuf, result: Result<String, String> },
     Conflict(Job),
     Exists(Job),
     Changed { dir: String, open: Option<String> },
@@ -162,24 +177,56 @@ fn last_line(text: &str, fallback: &str) -> String {
     text.trim().lines().last().unwrap_or(fallback).trim().to_owned()
 }
 
-fn work(transport: Arc<dyn Transport>, jobs: Receiver<Job>, wire: Wire) {
-    let (mut session, err, info) = match Session::open(transport.command()) {
-        Ok(opened) => opened,
-        Err(error) => return wire.send(Event::Connected(Err(error))),
-    };
-    wire.send(Event::Connected(Ok(info)));
-    let watch = wire.clone();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = BufReader::new(err).read_to_string(&mut text);
-        watch.send(Event::Dropped(last_line(&text, "The connection ended.")));
-    });
-    for job in jobs {
-        let event = run(&mut session, job);
-        wire.send(event);
-        if session.broken {
-            break;
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+fn work(transport: Arc<dyn Transport>, jobs: Receiver<Job>, stop: Arc<AtomicBool>, wire: Wire) {
+    match Session::open(transport.command()) {
+        Ok((session, err, info)) => {
+            wire.send(Event::Connected(Ok(info)));
+            let watch = wire.clone();
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = BufReader::new(err).read_to_string(&mut text);
+                watch.send(Event::Dropped(last_line(&text, "The connection ended.")));
+            });
+            serve(session, &jobs, &stop, &wire);
         }
+        Err(error) => wire.send(Event::Connected(Err(error))),
+    }
+    for job in jobs {
+        wire.send(refuse(job));
+    }
+}
+
+fn serve(mut session: Session, jobs: &Receiver<Job>, stop: &AtomicBool, wire: &Wire) {
+    for job in jobs {
+        if stop.load(Ordering::Relaxed) {
+            return wire.send(refuse(job));
+        }
+        wire.send(run(&mut session, job, stop));
+        if session.broken {
+            return;
+        }
+    }
+}
+
+fn refuse(job: Job) -> Event {
+    const WHY: &str = "The connection to the host ended first.";
+    match job {
+        Job::List(dir) => Event::Listed(dir, Err(WHY.into())),
+        Job::Open { path, local, .. } => Event::NotOpened { local, error: format!("{path} was not opened. {WHY}") },
+        Job::Save { local, .. } => Event::Saved { local, result: Err(WHY.into()) },
+        Job::Create { path, .. } => Event::Failed(format!("{path} was not created. {WHY}")),
+        Job::Rename(path, _) => Event::Failed(format!("{path} was not renamed. {WHY}")),
+        Job::Delete(path) => Event::Failed(format!("{path} was not deleted. {WHY}")),
+        Job::Download { path, .. } => Event::Failed(format!("{path} was not downloaded. {WHY}")),
+        Job::Upload { to, .. } => Event::Failed(format!("{to} was not uploaded. {WHY}")),
     }
 }
 
@@ -199,54 +246,102 @@ fn read_upload(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     }
 }
 
-fn download(s: &mut Session, path: &str, dir: bool, to: &Path, count: &mut (usize, usize), depth: usize) -> Result<(), String> {
+#[derive(Default)]
+struct Tally {
+    files: usize,
+    skipped: Vec<String>,
+}
+
+impl Tally {
+    fn text(&self, to: &Path) -> String {
+        let done = format!("Downloaded {} files to {}.", self.files, to.display());
+        match self.skipped.len() {
+            0 => done,
+            n => format!("{done} {n} skipped: {}{}", self.skipped[..n.min(3)].join("; "), if n > 3 { format!("; and {} more.", n - 3) } else { String::new() }),
+        }
+    }
+}
+
+fn download(s: &mut Session, path: &str, dir: bool, to: &Path, tally: &mut Tally, depth: usize, stop: &AtomicBool) -> Result<(), String> {
     let name = proto::name(path);
     if let Some(why) = proto::name_problem(name) {
         return Err(format!("{path} cannot be downloaded: {name} {why}."));
     }
     let target = to.join(name);
-    if depth == 0 && target.exists() {
-        return Err(format!("{} already exists.", target.display()));
+    if target.exists() {
+        if depth == 0 {
+            return Err(format!("{} already exists.", target.display()));
+        }
+        tally.skipped.push(format!("{path} (its name differs only in letter case from another one)"));
+        return Ok(());
     }
     if !dir {
-        count.0 += 1;
-        return store(&target, &s.read(path)?.0);
+        let data = match s.read(path) {
+            Ok((data, _)) => data,
+            Err(error) if depth == 0 || s.broken => return Err(error),
+            Err(error) => {
+                tally.skipped.push(error.trim_end_matches('.').to_owned());
+                return Ok(());
+            }
+        };
+        tally.files += 1;
+        return store(&target, &data);
     }
     std::fs::create_dir_all(&target).map_err(|e| format!("Could not create {}: {e}", target.display()))?;
-    for entry in s.list(path)? {
-        if count.0 >= 10_000 || depth >= 32 {
-            return Err(format!("Stopped after {} files: the folder is too large or too deep.", count.0));
+    let entries = match s.list(path) {
+        Ok(entries) => entries,
+        Err(error) if depth == 0 || s.broken => return Err(error),
+        Err(error) => {
+            tally.skipped.push(error.trim_end_matches('.').to_owned());
+            return Ok(());
         }
+    };
+    for entry in &entries {
+        if stop.load(Ordering::Relaxed) {
+            return Err(format!("Stopped after {} files: the host was disconnected.", tally.files));
+        }
+        if tally.files >= 10_000 || depth >= 32 || entries.len() > proto::ENTRIES {
+            return Err(format!("Stopped after {} files: the folder is too large or too deep.", tally.files));
+        }
+        let inner = proto::join(path, &entry.name);
         match entry.problem {
-            Some(_) => count.1 += 1,
-            None => download(s, &proto::join(path, &entry.name), entry.dir, &target, count, depth + 1)?,
+            Some(why) => tally.skipped.push(format!("{inner} {why}")),
+            None if entry.link => tally.skipped.push(format!("{inner} is a link to a folder")),
+            None => download(s, &inner, entry.dir, &target, tally, depth + 1, stop)?,
         }
     }
     Ok(())
 }
 
-fn run(s: &mut Session, job: Job) -> Event {
+fn run(s: &mut Session, job: Job, stop: &AtomicBool) -> Event {
     match job {
         Job::List(dir) => {
             let result = s.list(&dir);
             Event::Listed(dir, result)
         }
-        Job::Open { path, local, line } => match s.read(&path).and_then(|(data, sig)| store(&local, &data).map(|_| sig)) {
-            Ok(sig) => Event::Opened { path, local, sig, line },
-            Err(error) => Event::Failed(error),
-        },
-        Job::Save { path, local, expect, version, force } => {
+        Job::Open { path, local, part, have } => {
+            if let Some(sig) = have
+                && s.stat(&path).is_ok_and(|now| now.as_ref() == Some(&sig))
+            {
+                return Event::Opened { path, local, part: None, sig };
+            }
+            match s.read(&path).and_then(|(data, sig)| store(&part, &data).map(|_| sig)) {
+                Ok(sig) => Event::Opened { path, local, part: Some(part), sig },
+                Err(error) => Event::NotOpened { local, error },
+            }
+        }
+        Job::Save { path, local, expect, force } => {
             let changed = if force { Ok(false) } else { s.stat(&path).map(|sig| sig.as_deref() != Some(expect.as_str()) && (sig.is_none() || sig.as_ref() != s.written.get(&path))) };
             match changed {
-                Ok(true) => Event::Conflict(Job::Save { path, local, expect, version, force: true }),
+                Ok(true) => Event::Conflict(Job::Save { path, local, expect, force: true }),
                 Ok(false) => {
                     let result = read_local(&local).and_then(|bytes| s.write(&path, &bytes));
                     if let Ok(sig) = &result {
                         s.written.insert(path, sig.clone());
                     }
-                    Event::Saved { local, version, result }
+                    Event::Saved { local, result }
                 }
-                Err(error) => Event::Saved { local, version, result: Err(error) },
+                Err(error) => Event::Saved { local, result: Err(error) },
             }
         }
         Job::Create { path, dir } => match s.create(&path, dir) {
@@ -262,10 +357,9 @@ fn run(s: &mut Session, job: Job) -> Event {
             Err(error) => Event::Failed(error),
         },
         Job::Download { path, dir, to } => {
-            let mut count = (0, 0);
-            match download(s, &path, dir, &to, &mut count, 0) {
-                Ok(()) if count.1 > 0 => Event::Done(format!("Downloaded {} files to {}. {} names Windows does not allow were skipped.", count.0, to.display(), count.1)),
-                Ok(()) => Event::Done(format!("Downloaded {} files to {}.", count.0, to.display())),
+            let mut tally = Tally::default();
+            match download(s, &path, dir, &to, &mut tally, 0, stop) {
+                Ok(()) => Event::Done(tally.text(&to)),
                 Err(error) => Event::Failed(error),
             }
         }
@@ -296,6 +390,7 @@ struct Link {
     seq: u64,
     state: State,
     jobs: Option<Sender<Job>>,
+    _stop: Stop,
     root: Option<String>,
     dirs: HashMap<String, Listing>,
     open: HashSet<String>,
@@ -303,11 +398,18 @@ struct Link {
     save: bool,
 }
 
-struct File {
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct File {
     host: String,
     path: String,
     local: PathBuf,
     sig: String,
+    held: bool,
+    #[serde(skip)]
+    uploads: usize,
+    #[serde(skip)]
+    moved: bool,
 }
 
 struct Forward {
@@ -338,6 +440,7 @@ enum Answer {
     Input(Ask, String, String),
     Confirm(String, Job, bool),
     Share(u16, crate::tunnel::Client),
+    Keep(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -363,7 +466,11 @@ struct Row {
 pub struct Remote {
     links: Vec<Link>,
     config: Option<Vec<String>>,
+    config_read: Option<std::time::Instant>,
     files: Vec<File>,
+    opening: HashMap<PathBuf, usize>,
+    closed: HashMap<PathBuf, Node>,
+    pub(crate) leaving: bool,
     forwards: Vec<Forward>,
     pub(crate) tunnels: crate::tunnel::Tunnels,
     search: Option<(u64, Kill)>,
@@ -385,7 +492,11 @@ impl Default for Remote {
         Self {
             links: vec![],
             config: None,
+            config_read: None,
             files: vec![],
+            opening: HashMap::new(),
+            closed: HashMap::new(),
+            leaving: false,
             forwards: vec![],
             tunnels: Default::default(),
             search: None,
@@ -418,6 +529,10 @@ fn saves(dialog: &Dialog) -> Option<&Path> {
     }
 }
 
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
 fn check(ask: &Ask, text: &str, local: &str) -> Result<(), String> {
     let text = text.trim();
     match ask {
@@ -447,6 +562,29 @@ impl Remote {
             self.dialog = Some(dialog);
         } else {
             self.asks.push_back(dialog);
+        }
+    }
+
+    fn waits(&self, file: &File) -> bool {
+        file.uploads > 0 || self.dialog.iter().chain(&self.asks).any(|d| saves(d) == Some(&file.local))
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.files.iter().any(|f| self.waits(f))
+    }
+
+    pub(crate) fn kept(&self, editors: &crate::editor::Editors) -> Vec<File> {
+        let held = |f: &File| editors.held.contains_key(&f.local);
+        self.files.iter().filter(|f| held(f) || editors.has_open(|p| p == f.local)).map(|f| File { held: held(f), ..f.clone() }).collect()
+    }
+
+    pub(crate) fn restore(&mut self, files: &[File], editors: &mut crate::editor::Editors) {
+        for file in files.iter().filter(|f| f.local.starts_with(cache_dir()) && f.local.is_file()) {
+            editors.remote.insert(file.local.clone(), format!("{}:{}", file.host, file.path));
+            if file.held {
+                editors.held.insert(file.local.clone(), None);
+            }
+            self.files.push(file.clone());
         }
     }
 
@@ -482,9 +620,9 @@ impl Remote {
     }
 
     fn load_config(&mut self) {
-        if self.config.is_none() {
-            let file = dirs::home_dir().map(|h| h.join(".ssh").join("config"));
-            self.config = Some(proto::config_hosts(&file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default()));
+        if self.config.is_none() || self.config_read.is_some_and(|at| at.elapsed().as_secs() >= 2) {
+            let text = dirs::home_dir().map(|home| proto::read_config(&home.join(".ssh").join("config"), &home, &mut HashSet::new()));
+            (self.config, self.config_read) = (Some(proto::config_hosts(&text.unwrap_or_default())), Some(std::time::Instant::now()));
         }
     }
 
@@ -493,8 +631,10 @@ impl Remote {
         let (seq, (jobs, rx)) = (self.next, channel());
         let wire = Wire { host: host.to_owned(), seq, tx: self.tx.clone(), ctx: ctx.clone() };
         let worker = transport.clone();
-        std::thread::spawn(move || work(worker, rx, wire));
-        let fresh = Link { host: host.to_owned(), transport, seq, state: State::Connecting, jobs: Some(jobs), root: None, dirs: HashMap::new(), open: HashSet::new(), expanded: true, save };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::spawn(move || work(worker, rx, stopped, wire));
+        let fresh = Link { host: host.to_owned(), transport, seq, state: State::Connecting, jobs: Some(jobs), _stop: Stop(stop), root: None, dirs: HashMap::new(), open: HashSet::new(), expanded: true, save };
         match self.links.iter_mut().find(|l| l.host == host) {
             Some(link) => *link = Link { root: link.root.take(), open: std::mem::take(&mut link.open), save: save || link.save, ..fresh },
             None => self.links.push(fresh),
@@ -524,7 +664,11 @@ impl Remote {
         let Some(link) = self.link(host) else { return };
         let dirs: Vec<String> = match dir {
             Some(dir) => vec![dir.to_owned()],
-            None => link.dirs.keys().filter(|d| link.open.contains(*d)).cloned().collect(),
+            None => {
+                let root = link.root.as_deref().unwrap_or("/");
+                let inside = |d: &str| d == root || d.strip_prefix(root.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/'));
+                link.open.iter().filter(|d| inside(d)).cloned().collect()
+            }
         };
         if dir.is_none() {
             self.link_mut(host).into_iter().for_each(|l| l.dirs.clear());
@@ -552,18 +696,19 @@ impl Remote {
         let wire = Wire { host: host.to_owned(), seq: self.next, tx: self.tx.clone(), ctx: ctx.clone() };
         let base = dir.to_owned();
         std::thread::spawn(move || {
-            let (mut reader, mut batch, mut line, mut any) = (BufReader::new(out), vec![], vec![], false);
+            let (mut reader, mut batch, mut line, mut ended) = (BufReader::new(out), vec![], vec![], false);
             while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-                batch.extend(proto::parse_hit(&base, String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r'])));
+                let text = String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']).to_owned();
+                ended |= text == proto::SEARCHED;
+                batch.extend(proto::parse_hit(&base, &text));
                 line.clear();
                 if batch.len() >= 64 || (reader.buffer().is_empty() && !batch.is_empty()) {
-                    any = true;
                     wire.send(Event::Hits(std::mem::take(&mut batch)));
                 }
             }
             let mut text = String::new();
             let _ = BufReader::new(err).read_to_string(&mut text);
-            wire.send(Event::Searched((!any && !text.trim().is_empty()).then(|| last_line(&text, ""))));
+            wire.send(Event::Searched((!ended).then(|| last_line(&text, "The connection ended."))));
         });
         (self.hits, self.hits_note, self.hits_at) = (vec![], None, (host.to_owned(), dir.to_owned()));
         self.search = Some((self.next, Kill(child)));
@@ -604,7 +749,7 @@ impl Remote {
         if entries.is_empty() {
             rows.push(note("Empty folder.", Kind::Note));
         }
-        for e in entries {
+        for e in entries.iter().take(proto::ENTRIES) {
             let path = proto::join(dir, &e.name);
             let node = Node { host: link.host.clone(), path: path.clone(), dir: e.dir, line: 0 };
             let open = (e.dir && !e.lossy).then(|| link.open.contains(&path));
@@ -613,6 +758,9 @@ impl Remote {
             if open == Some(true) && depth < 64 {
                 self.tree(link, &path, depth + 1, rows);
             }
+        }
+        if entries.len() > proto::ENTRIES {
+            rows.push(note(&format!("Only the first {} entries are shown.", proto::ENTRIES), Kind::Note));
         }
     }
 
@@ -719,20 +867,90 @@ impl Halo {
 
     pub(crate) fn remote_saved(&mut self, saved: &[PathBuf], ctx: &egui::Context) {
         for local in saved {
-            let Some(file) = self.remote.files.iter().find(|f| f.local == *local) else { continue };
-            let (host, path) = (file.host.clone(), file.path.clone());
-            let version = self.editors.hold(local);
-            let job = Job::Save { path: path.clone(), local: local.clone(), expect: file.sig.clone(), version, force: false };
-            if self.remote.info(&host).is_some() && self.remote.send(&host, job.clone()) {
-                continue;
+            if self.remote.files.iter().any(|f| f.local == *local) {
+                self.editors.hold(local);
+                self.remote_upload(local, false, ctx);
             }
-            let text = format!("Halo is not connected to {host}, so {path} was saved only in Halo's cache and the tab stays unsaved. Reconnect and upload it?");
-            self.remote.ask(Dialog::Confirm { title: "Not connected".into(), text, button: "Reconnect".into(), host, job, reconnect: true });
-            ctx.request_repaint();
         }
     }
 
+    fn remote_upload(&mut self, local: &Path, force: bool, ctx: &egui::Context) {
+        let Some(at) = self.remote.files.iter().position(|f| f.local == local) else { return };
+        let File { host, path, sig, .. } = self.remote.files[at].clone();
+        let job = Job::Save { path: path.clone(), local: local.to_path_buf(), expect: sig, force };
+        if self.remote.send(&host, job.clone()) {
+            self.remote.files[at].uploads += 1;
+            return;
+        }
+        let text = format!("Halo is not connected to {host}, so {path} was saved only in Halo's cache and the tab stays unsaved. Reconnect and upload it?");
+        self.remote.ask(Dialog::Confirm { title: "Not connected".into(), text, button: "Reconnect".into(), host, job, reconnect: true });
+        ctx.request_repaint();
+    }
+
+    fn remote_keep(&mut self, local: &Path) {
+        self.remote.leaving = false;
+        if !self.editors.has_open(|p| p == local) {
+            self.editors.held.insert(local.to_path_buf(), None);
+            self.editors.open(local);
+        }
+    }
+
+    pub(crate) fn remote_restore(&mut self) {
+        let files = self.session.remote_files.clone();
+        self.remote.restore(&files, &mut self.editors);
+    }
+
+    pub(crate) fn remote_reopen(&mut self) {
+        let held: Vec<PathBuf> = self.remote.files.iter().filter(|f| f.held).map(|f| f.local.clone()).collect();
+        held.iter().for_each(|local| self.remote_keep(local));
+    }
+
+    pub(crate) fn remote_closed(&mut self) -> bool {
+        let Some(node) = self.editors.pop_closed(|p| self.remote.closed.contains_key(p)).and_then(|p| self.remote.closed.remove(&p)) else { return false };
+        self.remote_open(&node.host, &node.path, 0);
+        true
+    }
+
+    fn remote_settle(&mut self) {
+        for at in (0..self.remote.files.len()).rev() {
+            let file = self.remote.files[at].clone();
+            if self.remote.waits(&file) {
+                continue;
+            }
+            if !self.editors.has_open(|p| p == file.local) {
+                let _ = std::fs::remove_file(&file.local);
+                self.remote.files.remove(at);
+                self.remote.opening.remove(&file.local);
+                self.editors.remote.remove(&file.local);
+                self.editors.held.remove(&file.local);
+                self.remote.closed.insert(file.local, Node { host: file.host, path: file.path, ..Default::default() });
+            } else if file.moved && !self.editors.loading(&file.local) {
+                self.remote.files[at].moved = false;
+                self.remote_follow(at, &file);
+            }
+        }
+    }
+
+    fn remote_follow(&mut self, at: usize, file: &File) {
+        let Ok(local) = proto::cache_path(&cache_dir(), &file.host, &file.path) else { return };
+        let taken = self.remote.files.iter().enumerate().any(|(i, f)| i != at && same_path(&f.local, &local));
+        let moved = !taken && local != file.local && local.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) && std::fs::rename(&file.local, &local).is_ok();
+        if !moved {
+            return;
+        }
+        if let Some(label) = self.editors.remote.remove(&file.local) {
+            self.editors.remote.insert(local.clone(), label);
+        }
+        if let Some(saved) = self.editors.held.remove(&file.local) {
+            self.editors.held.insert(local.clone(), saved);
+        }
+        self.remote.opening.remove(&file.local);
+        self.editors.path_changed(&file.local, Some(&local));
+        self.remote.files[at].local = local;
+    }
+
     pub(crate) fn remote_frame(&mut self, ctx: &egui::Context) {
+        self.saved_files(ctx);
         while let Ok(msg) = self.remote.rx.try_recv() {
             self.remote_event(msg, ctx);
         }
@@ -756,12 +974,10 @@ impl Halo {
             self.remote.dialog = Some(next);
             ctx.request_repaint();
         }
-        let editors = &self.editors;
-        let closed: Vec<PathBuf> = self.remote.files.iter().filter(|f| !editors.held.contains(&f.local) && !editors.has_open(|p| p == f.local)).map(|f| f.local.clone()).collect();
-        for local in closed {
-            let _ = std::fs::remove_file(&local);
-            self.remote.files.retain(|f| f.local != local);
-            self.editors.remote.remove(&local);
+        self.remote_settle();
+        if self.remote.leaving && !self.remote.pending() {
+            self.remote.leaving = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -790,9 +1006,84 @@ impl Halo {
                 }
             }
             event => {
-                let Some(at) = remote.links.iter().position(|l| l.host == host && l.seq == seq) else { return };
-                self.remote_link_event(at, host, event, ctx);
+                let at = remote.links.iter().position(|l| l.host == host && l.seq == seq);
+                match (at, event) {
+                    (at, event @ (Event::Opened { .. } | Event::NotOpened { .. } | Event::Saved { .. } | Event::Conflict(_) | Event::Done(_) | Event::Failed(_))) => self.remote_file_event(at.is_some(), host, event, ctx),
+                    (Some(at), event) => self.remote_link_event(at, host, event, ctx),
+                    (None, _) => {}
+                }
             }
+        }
+    }
+
+    fn remote_file_event(&mut self, current: bool, host: String, event: Event, ctx: &egui::Context) {
+        match event {
+            Event::Opened { path, local, part, sig } => {
+                let line = self.remote.opening.remove(&local);
+                let known = self.remote.files.iter().position(|f| f.local == local);
+                let fresh = match (&part, known, line) {
+                    (Some(_), Some(at), _) => {
+                        let f = &self.remote.files[at];
+                        current && f.host == host && f.path == path && !self.remote.waits(f) && !self.editors.loading(&local) && !self.editors.unsaved_paths().contains(&local)
+                    }
+                    (Some(_), None, Some(_)) => self.remote.link(&host).is_some(),
+                    _ => false,
+                };
+                let Some(part) = part else { return };
+                let moved = match fresh {
+                    true => std::fs::create_dir_all(local.parent().unwrap_or(&local)).and_then(|_| std::fs::rename(&part, &local)),
+                    false => return drop(std::fs::remove_file(&part)),
+                };
+                if let Err(error) = moved {
+                    let _ = std::fs::remove_file(&part);
+                    return ui::notify_error(format!("Could not write {}: {error}", local.display()));
+                }
+                if let Some(at) = known {
+                    self.remote.files[at].sig = sig;
+                    return self.editors.reread(&local);
+                }
+                self.editors.remote.insert(local.clone(), format!("{host}:{path}"));
+                self.editors.held.remove(&local);
+                self.editors.open(&local);
+                self.remote.files.push(File { host, path, local, sig, ..Default::default() });
+                if let Some(line) = line.filter(|l| *l > 0) {
+                    self.cmds.push(Command::GoTo(line, 1));
+                }
+            }
+            Event::NotOpened { local, error } => {
+                self.remote.opening.remove(&local);
+                ui::notify_error(error);
+            }
+            Event::Saved { local, result } => {
+                let Some(file) = self.remote.files.iter_mut().find(|f| f.local == local) else { return };
+                file.uploads = file.uploads.saturating_sub(1);
+                match result {
+                    Ok(sig) => {
+                        file.sig = sig;
+                        if file.uploads == 0 {
+                            self.editors.release(&local);
+                        }
+                    }
+                    Err(error) => {
+                        let label = format!("{}:{}", file.host, file.path);
+                        self.remote_keep(&local);
+                        ui::notify_error(format!("Could not upload {label}: {error} The tab stays unsaved; save again to retry."));
+                    }
+                }
+            }
+            Event::Conflict(job) => {
+                let Job::Save { path, local, .. } = &job else { return };
+                let Some(file) = self.remote.files.iter_mut().find(|f| f.local == *local) else { return };
+                file.uploads = file.uploads.saturating_sub(1);
+                if file.path != *path {
+                    return self.remote_upload(local, false, ctx);
+                }
+                let text = format!("{host}:{path} changed on the host after Halo opened it. Overwrite it with your version? Cancel keeps your text in the unsaved tab.");
+                self.remote.ask(Dialog::Confirm { title: "Changed on the host".into(), text, button: "Overwrite".into(), host, job, reconnect: false });
+            }
+            Event::Done(text) => ui::notify_info(text),
+            Event::Failed(text) => ui::notify_error(text),
+            _ => {}
         }
     }
 
@@ -805,9 +1096,9 @@ impl Halo {
                 }
                 let root = link.root.clone().unwrap_or_else(|| info.home.clone());
                 (link.root, link.state) = (Some(root.clone()), State::Ready(info));
-                link.open.insert(root.clone());
+                link.open.insert(root);
                 let remember = link.save && !self.settings.remote_hosts.contains(&host) && !self.remote.config.iter().flatten().any(|c| *c == host);
-                self.remote.list(&host, &root);
+                self.remote.refresh(&host, None);
                 if remember {
                     let added = host.clone();
                     self.remote_hosts(move |list| list.push(added), ctx);
@@ -821,7 +1112,6 @@ impl Halo {
             Event::Dropped(text) => {
                 if matches!(link.state, State::Ready(_) | State::Connecting) {
                     (link.state, link.jobs) = (State::Dropped(text.clone()), None);
-                    self.remote.forwards.retain(|f| f.host != host);
                     if self.remote.search.is_some() && self.remote.hits_at.0 == host {
                         self.remote.cancel_search();
                     }
@@ -830,37 +1120,6 @@ impl Halo {
                 }
             }
             Event::Listed(dir, result) => drop(link.dirs.insert(dir, Some(result))),
-            Event::Opened { path, local, sig, line } => {
-                self.remote.files.retain(|f| f.local != local);
-                self.remote.files.push(File { host: host.clone(), path: path.clone(), local: local.clone(), sig });
-                self.editors.remote.insert(local.clone(), format!("{host}:{path}"));
-                self.editors.held.remove(&local);
-                self.editors.open(&local);
-                if line > 0 {
-                    self.cmds.push(Command::GoTo(line, 1));
-                }
-            }
-            Event::Saved { local, version, result } => {
-                let file = self.remote.files.iter_mut().find(|f| f.local == local);
-                match (result, file) {
-                    (Ok(sig), file) => {
-                        file.into_iter().for_each(|f| f.sig = sig.clone());
-                        self.editors.release(&local, version);
-                    }
-                    (Err(error), file) => {
-                        let label = file.map_or(local.display().to_string(), |f| format!("{}:{}", f.host, f.path));
-                        if !self.editors.has_open(|p| p == local) {
-                            self.editors.open(&local);
-                        }
-                        ui::notify_error(format!("Could not upload {label}: {error} The tab stays unsaved; save again to retry."));
-                    }
-                }
-            }
-            Event::Conflict(job) => {
-                let Job::Save { path, .. } = &job else { return };
-                let text = format!("{host}:{path} changed on the host after Halo opened it. Overwrite it with your version? Cancel keeps your text in the unsaved tab.");
-                self.remote.ask(Dialog::Confirm { title: "Changed on the host".into(), text, button: "Overwrite".into(), host, job, reconnect: false });
-            }
             Event::Exists(job) => {
                 let Job::Upload { to, .. } = &job else { return };
                 let text = format!("{to} already exists on {host}. Replace it?");
@@ -877,7 +1136,7 @@ impl Halo {
             Event::Renamed(from, to) => {
                 for f in self.remote.files.iter_mut().filter(|f| f.host == host) {
                     if let Some(rest) = f.path.strip_prefix(&from).filter(|r| r.is_empty() || r.starts_with('/')) {
-                        f.path = format!("{to}{rest}");
+                        (f.path, f.moved) = (format!("{to}{rest}"), true);
                         self.editors.remote.insert(f.local.clone(), format!("{host}:{}", f.path));
                     }
                 }
@@ -887,18 +1146,20 @@ impl Halo {
                     }
                 }
             }
-            Event::Done(text) => ui::notify_info(text),
-            Event::Failed(text) => ui::notify_error(text),
-            Event::Hits(_) | Event::Searched(_) | Event::ForwardEnded(_) => {}
+            _ => {}
         }
     }
 
     fn remote_open(&mut self, host: &str, path: &str, line: usize) {
         if let Some(f) = self.remote.files.iter().find(|f| f.host == host && f.path == path) {
             let local = f.local.clone();
+            let (sig, waits) = (f.sig.clone(), self.remote.waits(f));
             self.editors.open(&local);
             if line > 0 {
                 self.cmds.push(Command::GoTo(line, 1));
+            }
+            if !waits && !self.editors.unsaved_paths().contains(&local) && !self.remote.opening.contains_key(&local) {
+                self.remote_fetch(host, path, local, 0, Some(sig));
             }
             return;
         }
@@ -906,12 +1167,27 @@ impl Halo {
             Ok(local) => local,
             Err(error) => return ui::notify_error(error),
         };
-        if self.remote.files.iter().any(|f| f.local.to_string_lossy().eq_ignore_ascii_case(&local.to_string_lossy())) {
+        if let Some(f) = self.remote.files.iter().find(|f| f.local == local) {
+            return ui::notify_error(format!("{path} cannot open while {}, which had that name before, is open. Close that tab first.", f.path));
+        }
+        if self.remote.files.iter().map(|f| &f.local).chain(self.remote.opening.keys()).any(|l| *l != local && same_path(l, &local)) {
             return ui::notify_error(format!("{path} differs only in letter case from an open remote file. Close that tab first."));
         }
-        if !self.remote.send(host, Job::Open { path: path.to_owned(), local, line }) {
+        if let Some(at) = self.remote.opening.get_mut(&local) {
+            *at = line;
+        } else if !self.remote_fetch(host, path, local, line, None) {
             ui::notify(format!("Connect to {host} first."));
         }
+    }
+
+    fn remote_fetch(&mut self, host: &str, path: &str, local: PathBuf, line: usize, have: Option<String>) -> bool {
+        static PARTS: AtomicUsize = AtomicUsize::new(0);
+        let part = cache_dir().join(format!("{}-{}.part", std::process::id(), PARTS.fetch_add(1, Ordering::Relaxed)));
+        let sent = self.remote.send(host, Job::Open { path: path.to_owned(), local: local.clone(), part, have });
+        if sent {
+            self.remote.opening.insert(local, line);
+        }
+        sent
     }
 
     fn remote_answer(&mut self, answer: Answer, ctx: &egui::Context) {
@@ -920,10 +1196,13 @@ impl Halo {
                 if reconnect && self.remote.link(&host).is_none_or(|l| l.jobs.is_none()) {
                     self.remote_connect(&host, false, ctx);
                 }
-                if !self.remote.send(&host, job) {
+                if let Job::Save { local, force, .. } = &job {
+                    self.remote_upload(local, *force, ctx);
+                } else if !self.remote.send(&host, job) {
                     ui::notify(format!("Connect to {host} first."));
                 }
             }
+            Answer::Keep(local) => self.remote_keep(&local),
             Answer::Share(port, client) => match self.remote.tunnels.start(client, port, ctx) {
                 Ok(_) => {
                     self.session.panel = true;
@@ -946,9 +1225,8 @@ impl Halo {
                 if let Some(link) = self.remote.link_mut(&host) {
                     (link.root, link.expanded) = (Some(path.clone()), true);
                     link.open.insert(path.clone());
-                    link.dirs.clear();
                 }
-                self.remote.list(&host, &path);
+                self.remote.refresh(&host, None);
                 self.reveal(View::Remote);
             }
             Answer::Input(ask @ (Ask::NewFile(..) | Ask::NewFolder(..)), name, _) => {
@@ -957,7 +1235,9 @@ impl Halo {
                 self.remote.send(host, job);
             }
             Answer::Input(Ask::Rename(host, path), name, _) => {
-                self.remote.send(&host, Job::Rename(path.clone(), proto::join(&proto::parent(&path), &name)));
+                if name != proto::name(&path) {
+                    self.remote.send(&host, Job::Rename(path.clone(), proto::join(&proto::parent(&path), &name)));
+                }
             }
             Answer::Input(Ask::Forward(host), remote, local) => {
                 let remote: u16 = remote.parse().unwrap_or_default();
@@ -1105,8 +1385,8 @@ impl Halo {
                     proto::parse_target(&node.host).map(|target| {
                         let mut args = vec!["-t".to_owned()];
                         args.extend(target.args());
-                        args.extend(dir.map(|d| format!("cd {} && exec $SHELL -l", crate::util::shell_quote(&d))));
-                        (format!("ssh {}", node.host), "ssh".to_owned(), args)
+                        args.extend(dir.map(|d| proto::login_script(&d)));
+                        (format!("ssh {}", node.host), "ssh".to_owned(), crate::docker::native(args))
                     })
                 };
                 let (title, program, args) = match launch {
@@ -1124,7 +1404,8 @@ impl Halo {
                 ui::notify_info("Type the text to find in the search box of the Remote view, then press Enter.");
             }
             _ => {
-                let Some(node) = node.filter(|n| self.remote.info(&n.host).is_some()) else {
+                let only = || (given.is_none() && ready.len() == 1).then(|| host_node(&ready[0]));
+                let Some(node) = node.filter(|n| self.remote.info(&n.host).is_some()).or_else(only) else {
                     return match ready.is_empty() {
                         true => ui::notify_info("Connect to a host first: Remote: Connect to Host..."),
                         false => ui::notify_info("Select a remote file or folder in the Remote view first."),
@@ -1378,25 +1659,324 @@ mod tests {
         app.remote.config = Some(vec![]);
         let locals: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| cache_dir().join(format!("halo-asks-{n}"))).collect();
         for local in &locals {
-            app.remote.files.push(File { host: "local".into(), path: "/x".into(), local: local.clone(), sig: String::new() });
+            store(local, b"text").unwrap();
+            app.remote.files.push(File { host: "local".into(), path: "/x".into(), local: local.clone(), ..Default::default() });
         }
         app.remote_saved(&locals, &ctx);
         app.remote_saved(&locals[..1], &ctx);
         app.remote.ask(input(Ask::Connect, "Connect to Host", String::new()));
         assert_eq!((app.remote.dialog.as_ref().and_then(saves), app.remote.asks.len()), (Some(locals[0].as_path()), 3));
-        for local in &locals[1..] {
-            app.remote.dialog = None;
+        for (at, local) in locals.iter().enumerate() {
+            assert_eq!(app.remote.dialog.take().as_ref().and_then(saves), Some(local.as_path()));
+            app.remote_answer(Answer::Keep(local.clone()), &ctx);
             settle(&mut app, &ctx, &|_| true);
-            assert_eq!(app.remote.dialog.as_ref().and_then(saves), Some(local.as_path()));
+            assert_eq!(app.editors.dirty_count(), at + 1, "cancelling shows the closed tab again, unsaved");
         }
-        assert!(locals.iter().all(|l| app.editors.held.contains(l)));
+        assert!(locals.iter().all(|l| app.editors.held.contains_key(l)));
         app.remote.connect("local", Arc::new(Local(sh, None)), false, &ctx);
         let seq = app.remote.links[0].seq;
         app.remote_answer(Answer::Confirm("local".into(), Job::List("/".into()), true), &ctx);
         assert_eq!(app.remote.links[0].seq, seq, "a second answer keeps the new connection and its uploads");
         app.remote.disconnect("local");
-        app.editors.held.clear();
-        app.remote.files.clear();
+        app.editors.discard_all();
+        settle(&mut app, &ctx, &|_| true);
+        assert!(app.remote.files.is_empty() && !app.editors.any_dirty() && locals.iter().all(|l| !l.exists()));
+    }
+
+    struct Host {
+        app: Halo,
+        ctx: egui::Context,
+        dir: PathBuf,
+        sh: PathBuf,
+        name: String,
+    }
+
+    impl Host {
+        fn new(name: &str, files: &[(&str, &str)]) -> Option<Self> {
+            let (sh, dir, ctx) = (local_sh()?, temp(name), egui::Context::default());
+            files.iter().for_each(|(name, text)| store(&dir.join(name), text.as_bytes()).unwrap());
+            let settings = Settings { enable_preview: false, ..Default::default() };
+            let mut app = Halo::build(&ctx, settings, crate::settings::Session::default());
+            app.remote.config = Some(vec![]);
+            let mut host = Self { app, ctx, dir, sh, name: name.to_owned() };
+            host.connect();
+            Some(host)
+        }
+
+        fn connect(&mut self) {
+            self.app.remote.connect(&self.name, Arc::new(Local(self.sh.clone(), None)), false, &self.ctx);
+            let name = self.name.clone();
+            assert!(self.wait(|a| a.remote.info(&name).is_some()));
+        }
+
+        fn wait(&mut self, done: impl Fn(&Halo) -> bool) -> bool {
+            settle(&mut self.app, &self.ctx, &done)
+        }
+
+        fn path(&self, name: &str) -> String {
+            proto::join(&posix(&self.dir), name)
+        }
+
+        fn open(&mut self, name: &str) -> PathBuf {
+            let (host, path) = (self.name.clone(), self.path(name));
+            self.app.remote_open(&host, &path, 0);
+            assert!(self.wait(|a| a.remote.opening.is_empty() && a.remote.files.iter().any(|f| f.path == path)));
+            self.app.editors.finish_loads();
+            self.app.remote.files.iter().find(|f| f.path == path).unwrap().local.clone()
+        }
+
+        fn save(&mut self, local: &PathBuf, text: &str) {
+            std::fs::write(local, text).unwrap();
+            self.app.remote_saved(std::slice::from_ref(local), &self.ctx);
+        }
+
+        fn text(&self, name: &str) -> String {
+            std::fs::read_to_string(self.dir.join(name)).unwrap()
+        }
+
+        fn close_tabs(&mut self) {
+            self.app.editors.release_all();
+            self.app.editors.close_all_tabs();
+        }
+    }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn closing_a_tab_keeps_every_queued_upload_and_then_drops_the_cache() {
+        let Some(mut h) = Host::new("queued", &[("a.txt", "one")]) else { return };
+        let local = h.open("a.txt");
+        h.save(&local, "two");
+        h.save(&local, "three");
+        h.close_tabs();
+        assert!(h.app.remote.pending());
+        h.app.remote.leaving = true;
+        let mut closed = false;
+        for _ in 0..3000 {
+            let mut out = h.ctx.run_ui(egui::RawInput::default(), |_| h.app.remote_frame(&h.ctx));
+            out.textures_delta.clear();
+            closed |= out.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::Close));
+            if closed {
+                break;
+            }
+            assert!(h.app.remote.pending());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(closed && h.text("a.txt") == "three", "Halo closes only after the last upload");
+        assert!(h.wait(|a| a.remote.files.is_empty()) && !local.exists() && h.app.editors.held.is_empty());
+    }
+
+    #[test]
+    fn a_failed_upload_brings_the_closed_tab_back_unsaved_and_closing_it_drops_the_text() {
+        let Some(mut h) = Host::new("failed", &[("a.txt", "one")]) else { return };
+        let local = h.open("a.txt");
+        h.app.remote.disconnect("failed");
+        std::fs::write(&local, "two").unwrap();
+        h.app.editors.hold(&local);
+        h.app.remote.files[0].uploads = 1;
+        h.close_tabs();
+        h.wait(|_| true);
+        assert!(h.app.remote.pending() && local.exists());
+        h.app.remote_file_event(false, "failed".into(), Event::Saved { local: local.clone(), result: Err("disk full".into()) }, &h.ctx);
+        assert!(h.app.editors.has_open(|p| p == local) && h.app.editors.any_dirty() && !h.app.editors.hex_dirty());
+        assert!(h.wait(|a| !a.remote.pending()) && local.exists());
+        assert_eq!(h.app.remote.kept(&h.app.editors).iter().map(|f| f.held).collect::<Vec<_>>(), [true]);
+        h.app.editors.discard_all();
+        h.wait(|_| true);
+        assert!(!local.exists() && h.app.remote.files.is_empty() && h.app.editors.held.is_empty());
+        std::fs::write(h.dir.join("a.txt"), "host").unwrap();
+        h.connect();
+        let local = h.open("a.txt");
+        assert_eq!(std::fs::read_to_string(local).unwrap(), "host");
+        assert!(!h.app.editors.any_dirty());
+    }
+
+    #[test]
+    fn opening_an_open_file_again_takes_host_changes_but_never_replaces_an_edit() {
+        let Some(mut h) = Host::new("again", &[("a.txt", "one")]) else { return };
+        let local = h.open("a.txt");
+        std::fs::write(h.dir.join("a.txt"), "from the host").unwrap();
+        assert_eq!(h.open("a.txt"), local);
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), "from the host");
+        h.save(&local, "mine");
+        let (part, path) = (cache_dir().join("again.part"), h.path("a.txt"));
+        store(&part, b"old").unwrap();
+        h.app.remote.opening.insert(local.clone(), 0);
+        h.app.remote_file_event(true, "again".into(), Event::Opened { path, local: local.clone(), part: Some(part.clone()), sig: "old".into() }, &h.ctx);
+        assert!(std::fs::read_to_string(&local).unwrap() == "mine" && !part.exists());
+        assert!(h.wait(|a| !a.remote.pending()) && h.app.remote.dialog.is_none());
+        assert_eq!(h.text("a.txt"), "mine");
+        assert!(!h.app.editors.any_dirty());
+    }
+
+    #[test]
+    fn a_renamed_file_moves_with_its_tab_and_frees_the_old_name() {
+        let Some(mut h) = Host::new("renamed", &[("a.txt", "one")]) else { return };
+        let local = h.open("a.txt");
+        let (from, to) = (h.path("a.txt"), h.path("b.txt"));
+        assert!(h.app.remote.send("renamed", Job::Rename(from, to.clone())));
+        assert!(h.wait(|a| a.remote.files[0].path == to && !a.remote.files[0].moved));
+        let moved = h.app.remote.files[0].local.clone();
+        assert!(moved.ends_with("b.txt") && moved.exists() && !local.exists());
+        assert!(h.app.editors.has_open(|p| p == moved) && h.app.editors.remote.contains_key(&moved) && !h.app.editors.remote.contains_key(&local));
+        h.save(&moved, "two");
+        assert!(h.wait(|a| !a.remote.pending()) && h.app.remote.dialog.is_none());
+        assert_eq!(h.text("b.txt"), "two");
+        std::fs::write(h.dir.join("a.txt"), "new").unwrap();
+        assert_eq!(std::fs::read_to_string(h.open("a.txt")).unwrap(), "new");
+    }
+
+    #[test]
+    fn remote_files_survive_a_restart_with_their_unsaved_mark() {
+        let Some(mut h) = Host::new("restart", &[("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")]) else { return };
+        let (a, b, c) = (h.open("a.txt"), h.open("b.txt"), h.open("c.txt"));
+        h.app.remote.disconnect("restart");
+        h.save(&b, "edited");
+        let Some(Dialog::Confirm { .. }) = h.app.remote.dialog.take() else { panic!("expected the question") };
+        let text = serde_json::to_string(&h.app.remote.kept(&h.app.editors)).unwrap();
+        let mut kept: Vec<File> = serde_json::from_str(&text).unwrap();
+        kept.retain(|f| f.local != c);
+        kept.push(File { local: std::env::temp_dir().join("elsewhere"), held: true, ..Default::default() });
+        prune(a.parent().unwrap(), &[a.as_path(), b.as_path()].into());
+        assert!(a.exists() && b.exists() && !c.exists());
+        let mut app = Halo::build(&h.ctx, Settings::default(), crate::settings::Session { remote_files: kept, ..Default::default() });
+        app.remote.config = Some(vec![]);
+        app.remote_restore();
+        app.editors.open_restored(&a);
+        app.remote_reopen();
+        assert_eq!(app.remote.files.len(), 2);
+        assert!(app.editors.has_open(|p| p == b) && app.editors.unsaved_paths() == [b.clone()]);
+        assert_eq!(app.editors.remote.get(&a), Some(&format!("restart:{}", h.path("a.txt"))));
+        app.remote.connect("restart", Arc::new(Local(h.sh.clone(), None)), false, &h.ctx);
+        app.remote_saved(std::slice::from_ref(&b), &h.ctx);
+        assert!(settle(&mut app, &h.ctx, &|a| !a.remote.pending()) && app.remote.dialog.is_none());
+        assert_eq!(h.text("b.txt"), "edited");
+    }
+
+    #[test]
+    fn a_closed_remote_file_reopens_from_its_host() {
+        let Some(mut h) = Host::new("reopen", &[("a.txt", "one")]) else { return };
+        let local = h.open("a.txt");
+        h.close_tabs();
+        assert!(h.wait(|a| a.remote.files.is_empty()) && !local.exists());
+        std::fs::write(h.dir.join("a.txt"), "two").unwrap();
+        assert!(h.app.remote_closed());
+        assert!(h.wait(|a| !a.remote.files.is_empty()));
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), "two");
+        assert!(!h.app.remote_closed());
+    }
+
+    #[test]
+    fn expanded_folders_are_listed_again_after_a_reconnect() {
+        let Some(mut h) = Host::new("expanded", &[("sub/a.txt", "one")]) else { return };
+        let (root, sub) = (posix(&h.dir), h.path("sub"));
+        h.app.remote_answer(Answer::Input(Ask::Folder("expanded".into()), root.clone(), String::new()), &h.ctx);
+        h.app.remote.link_mut("expanded").unwrap().open.insert(sub.clone());
+        h.connect();
+        let listed = |a: &Halo, dir: &str| a.remote.link("expanded").is_some_and(|l| matches!(l.dirs.get(dir), Some(Some(Ok(_)))));
+        assert!(h.wait(|a| listed(a, &root) && listed(a, &sub)));
+    }
+
+    #[test]
+    fn a_disconnect_stops_queued_work_and_answers_every_save() {
+        let Some(sh) = local_sh() else { return };
+        let dir = temp("stop");
+        std::fs::write(dir.join("a.txt"), "host").unwrap();
+        let (tx, rx) = channel();
+        let (jobs, queue) = channel();
+        let local = dir.join("local.txt");
+        std::fs::write(&local, "mine").unwrap();
+        let path = proto::join(&posix(&dir), "a.txt");
+        jobs.send(Job::Save { path: path.clone(), local: local.clone(), expect: String::new(), force: true }).unwrap();
+        jobs.send(Job::Open { path: path.clone(), local: local.clone(), part: dir.join("part"), have: None }).unwrap();
+        jobs.send(Job::Delete(path)).unwrap();
+        drop(jobs);
+        let stop = Arc::new(AtomicBool::new(false));
+        drop(Stop(stop.clone()));
+        work(Arc::new(Local(sh, None)), queue, stop, Wire { host: "stop".into(), seq: 1, tx, ctx: egui::Context::default() });
+        let events: Vec<Event> = rx.iter().map(|m| m.event).filter(|e| !matches!(e, Event::Dropped(_))).collect();
+        assert!(matches!(&events[..], [Event::Connected(Ok(_)), Event::Saved { result: Err(_), .. }, Event::NotOpened { .. }, Event::Failed(_)]));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "host");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folder_downloads_name_what_they_skip() {
+        let Some(sh) = local_sh() else { return };
+        let (dir, to) = (temp("down"), temp("down-to"));
+        std::fs::create_dir_all(dir.join("src/inner")).unwrap();
+        std::fs::write(dir.join("src/a.txt"), "a").unwrap();
+        std::fs::write(dir.join("src/inner/z.txt"), "z").unwrap();
+        let mut s = Session::open(Local(sh, None).command()).map(|s| s.0).unwrap();
+        let src = proto::join(&posix(&dir), "src");
+        let made = s.exchange(|id| format!("( cd {} && export MSYS=winsymlinks:sys && ln -s missing broken && ln -s .. up && [ -L broken ] && [ -d up ] ); _r {id} $? ''", crate::util::shell_quote(&src))).unwrap().0 == 0;
+        assert!(made || cfg!(windows));
+        let (mut tally, go) = (Tally::default(), AtomicBool::new(false));
+        download(&mut s, &src, true, &to, &mut tally, 0, &go).unwrap();
+        assert_eq!((tally.files, std::fs::read_to_string(to.join("src/inner/z.txt")).unwrap().as_str()), (2, "z"));
+        if made {
+            assert_eq!(tally.skipped.len(), 2, "{:?}", tally.skipped);
+            assert!(tally.text(&to).contains("2 skipped: ") && tally.skipped.iter().any(|s| s.ends_with("up is a link to a folder")) && !to.join("src/up").exists());
+        }
+        std::fs::write(to.join("A.TXT"), "kept").unwrap();
+        std::fs::write(to.join("a.txt"), "kept").unwrap();
+        let mut tally = Tally::default();
+        download(&mut s, &proto::join(&src, "a.txt"), false, &to, &mut tally, 1, &go).unwrap();
+        assert_eq!((tally.files, tally.skipped.len(), std::fs::read_to_string(to.join("a.txt")).unwrap().as_str()), (0, 1, "kept"));
+        go.store(true, Ordering::Relaxed);
+        let _ = std::fs::remove_dir_all(to.join("src"));
+        assert!(download(&mut s, &src, true, &to, &mut tally, 0, &go).unwrap_err().contains("disconnected"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&to);
+    }
+
+    #[test]
+    fn a_warning_from_ssh_is_not_a_failed_search() {
+        let Some(sh) = local_sh() else { return };
+        let dir = temp("warn");
+        std::fs::write(dir.join("a.txt"), "hay").unwrap();
+        for (script, error) in [("echo careful >&2; exec sh -s", None), ("echo denied >&2; exit 255", Some("denied"))] {
+            let ctx = egui::Context::default();
+            let mut remote = Remote { config: Some(vec![]), query: "needle".into(), ..Default::default() };
+            remote.connect("warn", Arc::new(Local(sh.clone(), Some(script))), false, &ctx);
+            remote.links[0].state = State::Ready(Info::default());
+            remote.start_search("warn", &posix(&dir), &ctx).unwrap();
+            let Some(Event::Searched(found)) = pump(&mut remote, |e| matches!(e, Event::Searched(_))) else { panic!("the search did not end") };
+            assert_eq!(found.as_deref(), error);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dropped_host_keeps_its_forwards_and_a_stale_selection_does_not_block() {
+        let Some(mut h) = Host::new("one", &[]) else { return };
+        let child = Local(h.sh.clone(), None).command().stdin(std::process::Stdio::piped()).spawn().unwrap();
+        h.app.remote.forwards.push(Forward { id: 9, host: "one".into(), local: 1, remote: 2, _child: Kill(child) });
+        h.app.remote.selected = Some(Node { host: "gone".into(), path: "/x".into(), dir: true, line: 0 });
+        h.app.remote_exec(Command::Remote(Op::OpenFolder), &h.ctx);
+        assert!(matches!(&h.app.remote.dialog, Some(Dialog::Input { ask: Ask::Folder(host), .. }) if host == "one"));
+        h.app.remote_link_event(0, "one".into(), Event::Dropped("bye".into()), &h.ctx);
+        assert_eq!(h.app.remote.forwards.len(), 1);
+        h.app.remote.disconnect("one");
+        assert!(h.app.remote.forwards.is_empty());
+    }
+
+    #[test]
+    fn a_huge_folder_shows_a_limited_list() {
+        let mut remote = Remote { config: Some(vec![]), ..Default::default() };
+        remote.connect("big", Arc::new(Exec("halo-no-such-program".into(), vec![])), false, &egui::Context::default());
+        let listing: Vec<u8> = (0..=proto::ENTRIES).flat_map(|n| format!("/ff{n}").into_bytes()).collect();
+        let link = &mut remote.links[0];
+        (link.state, link.root) = (State::Ready(Info::default()), Some("/".into()));
+        link.open.insert("/".into());
+        link.dirs.insert("/".into(), Some(Ok(proto::parse_listing(&listing))));
+        let rows = remote.rows(&Settings::default());
+        assert_eq!(rows.len(), proto::ENTRIES + 3);
+        assert_eq!(rows.last().unwrap().label, "Only the first 10000 entries are shown.");
     }
 
     #[test]
@@ -1418,14 +1998,14 @@ mod tests {
         assert_eq!(app.editors.remote.get(&local).cloned(), Some(format!("local:{file}")));
         std::fs::write(&local, "two\n").unwrap();
         app.remote_saved(std::slice::from_ref(&local), &ctx);
-        assert!(app.editors.held.contains(&local));
-        assert!(settle(&mut app, &ctx, &|a| !a.editors.held.contains(&local)));
+        assert!(app.editors.held.contains_key(&local));
+        assert!(settle(&mut app, &ctx, &|a| !a.editors.held.contains_key(&local)));
         assert_eq!(host_text(), "two\n");
         for text in ["quick\n", "quicker\n"] {
             std::fs::write(&local, text).unwrap();
             app.remote_saved(std::slice::from_ref(&local), &ctx);
         }
-        assert!(settle(&mut app, &ctx, &|a| !a.editors.held.contains(&local) || a.remote.dialog.is_some()));
+        assert!(settle(&mut app, &ctx, &|a| !a.editors.held.contains_key(&local) || a.remote.dialog.is_some()));
         settle(&mut app, &ctx, &|_| host_text() == "quicker\n");
         assert!(app.remote.dialog.is_none(), "a second save before the first ends is not a conflict");
         std::fs::write(dir.join("notes.txt"), "edited on host\n").unwrap();
@@ -1434,13 +2014,13 @@ mod tests {
         assert!(settle(&mut app, &ctx, &|a| a.remote.dialog.is_some()));
         let Some(Dialog::Confirm { host, job, reconnect: false, .. }) = app.remote.dialog.take() else { panic!("expected the conflict question") };
         assert_eq!(host_text(), "edited on host\n");
-        assert!(app.editors.held.contains(&local));
+        assert!(app.editors.held.contains_key(&local));
         app.remote_answer(Answer::Confirm(host, job, false), &ctx);
-        assert!(settle(&mut app, &ctx, &|a| !a.editors.held.contains(&local)));
+        assert!(settle(&mut app, &ctx, &|a| !a.editors.held.contains_key(&local)));
         assert_eq!(host_text(), "three\n");
         app.remote.disconnect("local");
         app.remote_saved(std::slice::from_ref(&local), &ctx);
-        assert!(app.editors.held.contains(&local) && matches!(app.remote.dialog, Some(Dialog::Confirm { reconnect: true, .. })));
+        assert!(app.editors.held.contains_key(&local) && matches!(app.remote.dialog, Some(Dialog::Confirm { reconnect: true, .. })));
         app.remote.dialog = None;
         app.editors.held.clear();
         app.editors.discard_all();

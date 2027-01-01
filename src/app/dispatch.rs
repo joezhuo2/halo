@@ -48,6 +48,7 @@ impl Halo {
             }
             OpenFileHistory => self.editors.open_file_history(ctx),
             OpenProcessExplorer => self.editors.open_process_explorer(ctx),
+            ReopenClosed if self.remote_closed() => {}
             OpenRemoteRepository => self.editors.open_remote_repository(),
             OpenText(title, text, path) => self.editors.open_text(&title, &text, Some(&path)),
             SetLanguage(title, name) => self.editors.set_language_of(&title, &name),

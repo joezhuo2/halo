@@ -30,7 +30,7 @@ impl Editors {
         self.docs.iter().find(|(_, d)| d.share.is_some_and(|m| m.doc == doc)).map(|(id, _)| *id)
     }
 
-    fn close_doc_tabs(&mut self, id: u64) {
+    pub(super) fn close_doc_tabs(&mut self, id: u64) {
         while let Some((g, t)) = self.groups.iter().enumerate().find_map(|(g, group)| group.tabs.iter().position(|tab| tab.doc == id).map(|t| (g, t))) {
             self.close_tab(g, t);
         }

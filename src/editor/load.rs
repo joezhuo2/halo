@@ -117,6 +117,9 @@ impl Editors {
         let mut buf = Document::from_text("", title);
         buf.path = Some(path.to_path_buf());
         buf.read_only = true;
+        if self.held.contains_key(path) {
+            buf.mark_dirty();
+        }
         let id = self.insert_doc(buf);
         if let Some(doc) = self.docs.get_mut(&id) {
             doc.content = content;
@@ -179,6 +182,10 @@ impl Editors {
         if !self.config.of(buf.path.as_deref()).detect_indentation {
             buf.indent = buf.editorconfig.indent(None);
         }
+        if let Some(saved) = buf.path.as_ref().and_then(|path| self.held.get_mut(path)) {
+            *saved = Some(buf.version);
+            buf.mark_dirty();
+        }
         let note = buf.note.clone();
         let Some(doc) = self.docs.get_mut(&id) else { return };
         let at = match std::mem::replace(&mut doc.content, Content::Text) {
@@ -210,6 +217,20 @@ impl Editors {
         let path = self.docs.get(&id).filter(|d| matches!(d.content, Content::Loading { .. })).and_then(|d| d.buf.path.clone());
         if let Some(buf) = path.and_then(|path| Document::load(&path).ok()) {
             self.arrive(id, buf);
+        }
+    }
+
+    pub fn loading(&self, path: &Path) -> bool {
+        self.find_doc(path).is_some_and(|id| matches!(self.docs[&id].content, Content::Loading { .. }))
+    }
+
+    pub fn reread(&mut self, path: &Path) {
+        let Some(doc) = self.find_doc(path).and_then(|id| self.docs.get_mut(&id)) else { return };
+        match &doc.content {
+            Content::Deferred | Content::Loading { .. } => {}
+            Content::Text if !doc.buf.large => drop(self.reload(false)),
+            Content::Hex(_) => doc.content = Content::Hex(Box::new(HexView::open(path.to_path_buf()))),
+            _ => doc.content = Content::Deferred,
         }
     }
 
@@ -390,7 +411,7 @@ impl Editors {
     }
 
     #[cfg(test)]
-    pub(super) fn finish_loads(&mut self) {
+    pub fn finish_loads(&mut self) {
         let ctx = egui::Context::default();
         for _ in 0..500 {
             self.poll_loads(&ctx);
@@ -461,6 +482,76 @@ mod tests {
         hex.dirty = true;
         editors.close_all_tabs();
         assert!(editors.closing.is_some() && editors.docs.len() == 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_waiting_for_its_upload_opens_unsaved_and_saves_again() {
+        let dir = dir("held");
+        let (text, binary) = (dir.join("a.txt"), dir.join("b.bin"));
+        std::fs::write(&text, "one").unwrap();
+        std::fs::write(&binary, [b'M', 0, 1]).unwrap();
+        let mut editors = Editors::new();
+        for path in [&text, &binary] {
+            editors.held.insert(path.clone(), None);
+            editors.open_restored(path);
+            let id = editors.find_doc(path).unwrap();
+            assert!(editors.any_dirty() && editors.only_held());
+            assert!(editors.save_doc(id, false), "a tab that was never shown still saves");
+            assert_eq!(editors.take_saved_files(), [(path.clone(), true)]);
+            editors.hold(path);
+            assert!(editors.any_dirty());
+            editors.release(path);
+            assert!(!editors.any_dirty());
+        }
+        let id = editors.find_doc(&text).unwrap();
+        assert!(editors.save_doc(id, false));
+        editors.hold(&text);
+        editors.docs.get_mut(&id).unwrap().buf.replace(&mut vec![Sel::caret(0)], vec![(0, 0, "x".into())]);
+        editors.release(&text);
+        assert!(editors.any_dirty(), "text typed during the upload stays unsaved");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_as_does_not_start_in_the_hidden_cache() {
+        let (root, local, mut editors) = (Path::new("C:/work"), PathBuf::from("C:/cache/a.txt"), Editors::new());
+        assert_eq!(super::super::saving::save_dir(Some(&local), &editors.remote, Some(root)), Some(Path::new("C:/cache")));
+        editors.remote.insert(local.clone(), "box:/a.txt".into());
+        assert_eq!(super::super::saving::save_dir(Some(&local), &editors.remote, Some(root)), Some(root));
+        assert_eq!(super::super::saving::save_dir(None, &editors.remote, Some(root)), None);
+    }
+
+    #[test]
+    fn a_hex_save_is_reported_like_a_text_save_and_waits_for_its_upload() {
+        let dir = dir("hex-save");
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "abc").unwrap();
+        let ctx = egui::Context::default();
+        let mut editors = Editors::new();
+        editors.open(&path);
+        editors.finish_loads();
+        let id = editors.find_doc(&path).unwrap();
+        assert!(editors.hex_active());
+        for (digit, text) in [('5', "Qbc"), ('6', "Vbc")] {
+            for _ in 0..500 {
+                frame(&ctx, &mut editors);
+                let Content::Hex(hex) = &editors.docs[&id].content else { panic!() };
+                if !hex.bytes.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let Content::Hex(hex) = &mut editors.docs.get_mut(&id).unwrap().content else { panic!() };
+            assert!(hex.put(digit));
+            assert!(editors.save_doc(id, false));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(editors.take_saved_files(), [(path.clone(), true)], "an upload starts from the list of saved files");
+            editors.hold(&path);
+            assert!(editors.any_dirty() && editors.hex_dirty(), "the tab stays unsaved until the upload ends");
+            editors.release(&path);
+            assert!(!editors.any_dirty());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
