@@ -904,13 +904,15 @@ struct Pending {
 
 type Picking = (Vec<Start>, Option<std::sync::mpsc::Receiver<Vec<procs::Process>>>);
 
+type LaunchFile = (Option<SystemTime>, PathBuf);
+
 pub struct Debug {
     configs: Vec<Config>,
     error: Option<String>,
     present: bool,
     untrusted: bool,
     fallback: Option<PathBuf>,
-    stamp: (Option<PathBuf>, (u64, Vec<(Option<SystemTime>, PathBuf)>), f64),
+    stamp: (Option<PathBuf>, (u64, Vec<LaunchFile>), f64),
     selected: String,
     live: Vec<Live>,
     focus: usize,
