@@ -65,7 +65,7 @@ pub fn runnable(program: &str, paths: &std::ffi::OsStr) -> std::io::Result<Strin
 }
 
 pub fn leave_folder() {
-    if let (true, Some(home)) = (cfg!(windows), std::env::current_exe().ok().as_deref().and_then(Path::parent)) {
+    if let (true, Some(home)) = (cfg!(all(windows, not(test))), std::env::current_exe().ok().as_deref().and_then(Path::parent)) {
         let _ = std::env::set_current_dir(home);
     }
 }
