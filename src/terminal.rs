@@ -5,7 +5,7 @@ mod tests;
 use crate::command::Command;
 use crate::lsp::{Diagnostic, Lsp};
 use crate::settings::{Settings, ShellProfile};
-use crate::shell_integration::{Integration, Record, Tap};
+use crate::shell_integration::{Integration, NONCE, Record, Tap};
 use crate::terminal_find::FindBar;
 use crate::terminal_links::{Link, Target};
 use crate::terminal_quickfix::Fix;
@@ -474,10 +474,9 @@ impl Terminal {
     #[allow(clippy::too_many_arguments)]
     fn spawn_shell(id: u64, profile: &ShellProfile, cwd: Option<&Path>, integrate: bool, prelude: &str, extra: &[(String, String)], link: Backend, ctx: egui::Context) -> std::io::Result<Self> {
         let (args, env) = match integrate {
-            true => crate::shell_integration::prepare(&profile.program, &profile.args),
-            false => (profile.args.clone(), vec![]),
+            true => crate::shell_integration::prepare(&profile.program, &profile.args, extra),
+            false => (profile.args.clone(), extra.iter().cloned().collect()),
         };
-        let env = extra.iter().cloned().chain(env).collect();
         let mut terminal = Self::start(id, &profile.name, &profile.program, &args, &env, cwd, None, prelude, link, ctx)?;
         terminal.profile = Some(profile.clone());
         Ok(terminal)
@@ -539,6 +538,10 @@ impl Terminal {
                 }
             },
             link => link,
+        };
+        integration.lock().unwrap().nonce = match &link {
+            Backend::Attach(_, hosted) => hosted.nonce.clone(),
+            _ => options.env.get(NONCE).cloned().unwrap_or_default(),
         };
         let (sender, pid, host) = match link {
             Backend::Attach(remote, hosted) => (run(remote, &term, proxy, integration.clone(), false)?, None, Some(hosted)),

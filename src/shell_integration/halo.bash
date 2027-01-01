@@ -1,3 +1,6 @@
+__halo_nonce="$HALO_NONCE"
+builtin unset HALO_NONCE
+
 if [ -n "$HALO_SHELL_LOGIN" ]; then
     builtin unset HALO_SHELL_LOGIN
     [ -r /etc/profile ] && builtin . /etc/profile
@@ -10,9 +13,13 @@ else
 fi
 
 __halo_escape() {
-    local s="${1//\\/\\\\}"
+    local s="${1//\\/\\\\}" code hex raw
     s="${s//;/\\x3b}"
-    s="${s//$'\n'/\\x0a}"
+    for code in {1..31} 127; do
+        builtin printf -v hex '\\x%02x' "$code"
+        builtin printf -v raw "$hex"
+        s=${s//"$raw"/$hex}
+    done
     builtin printf '%s' "$s"
 }
 
@@ -28,7 +35,7 @@ __halo_preexec() {
     local line
     line=$(HISTTIMEFORMAT= builtin history 1)
     line="${line#*[0-9]  }"
-    builtin printf '\e]633;E;%s\a\e]633;C\a' "$(__halo_escape "${line:-$BASH_COMMAND}")"
+    builtin printf '\e]633;E;%s;%s\a\e]633;C\a' "$(__halo_escape "${line:-$BASH_COMMAND}")" "$__halo_nonce"
 }
 
 __halo_save_status() {
@@ -44,7 +51,7 @@ __halo_precmd() {
     __halo_ran=0
     local dir="$PWD"
     case "$OSTYPE" in msys* | cygwin*) dir=$(builtin pwd -W) ;; esac
-    builtin printf '\e]633;P;Cwd=%s\a' "$(__halo_escape "$dir")"
+    builtin printf '\e]633;P;Cwd=%s;%s\a' "$(__halo_escape "$dir")" "$__halo_nonce"
     if [[ "$PS1" != *'633;A'* ]]; then
         PS1='\[\e]633;A\a\]'"$PS1"'\[\e]633;B\a\]'
     fi
