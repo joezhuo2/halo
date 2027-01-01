@@ -284,6 +284,8 @@ impl Explorer {
         if let Some(jobs) = self.clash.clone() {
             let names: Vec<PathBuf> = jobs.iter().filter(|j| j.replace).map(|j| j.to.clone()).collect();
             let text = format!("{} already exist{} in the destination. Replace {}?", count_text(&names), if names.len() == 1 { "s" } else { "" }, if names.len() == 1 { "it" } else { "them" });
+            let forever = if names.iter().all(|path| ops::recyclable(path)) { "" } else { " What is replaced cannot go to the recycle bin, so this cannot be undone." };
+            let text = text + forever;
             match confirm(&ctx, "explorer_replace", "Replace", &text, RichText::new("Replace").color(theme.deleted)) {
                 Some(true) => {
                     self.clash = None;
