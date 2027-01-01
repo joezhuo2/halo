@@ -2,11 +2,12 @@ use crate::secrets;
 use crate::sync::SESSION_PREFIX;
 use crate::theme::Theme;
 use crate::ui;
+use crate::util::{background, short_hash, unix_now};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 const LIMIT: usize = 900_000;
 const FILE_LIMIT: u64 = 200_000;
@@ -140,10 +141,6 @@ fn machine() -> String {
     ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|name| std::env::var(name).ok()).or_else(|| std::fs::read_to_string("/etc/hostname").ok()).map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "an unknown machine".into())
 }
 
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 fn when(time: u64) -> String {
     let z = (time / 86_400) as i64 + 719_468;
     let (era, day_of_era) = (z.div_euclid(146_097), z.rem_euclid(146_097));
@@ -173,10 +170,6 @@ fn listed(skipped: &[String]) -> String {
     }
     let more = skipped.len().saturating_sub(LISTED);
     format!(" Skipped: {}{}.", skipped[..skipped.len() - more].join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
-}
-
-fn short(hash: &str) -> &str {
-    &hash[..hash.len().min(8)]
 }
 
 pub fn store(dir: &Path, gist: &dyn Gist) -> Result<String, String> {
@@ -213,7 +206,7 @@ pub fn store(dir: &Path, gist: &dyn Gist) -> Result<String, String> {
             Err(e) => skipped.push(format!("{path} ({e})")),
         }
     }
-    let session = Session { version: VERSION, repo: repo.clone(), branch, head, machine: machine(), time: now(), patch, untracked };
+    let session = Session { version: VERSION, repo: repo.clone(), branch, head, machine: machine(), time: unix_now(), patch, untracked };
     if session.files() == 0 {
         return Err(format!("There are no working changes to store.{}", listed(&skipped)));
     }
@@ -276,7 +269,7 @@ pub fn prepare(dir: &Path, gist: &dyn Gist) -> Result<Option<(Session, String)>,
     let mut text = format!("Resume the changes {} stored on {} (branch {}, {} files, {} untracked)?", session.machine, when(session.time), session.branch, session.files(), session.untracked.len());
     let head = crate::git::exec(dir, &["rev-parse", "HEAD"]).map(|h| h.trim().to_owned()).unwrap_or_default();
     if head != session.head {
-        text += &format!("\nThis repository is at commit {}, the session was stored at {}.", short(&head), short(&session.head));
+        text += &format!("\nThis repository is at commit {}, the session was stored at {}.", short_hash(&head), short_hash(&session.head));
     }
     if !crate::git::exec(dir, &["status", "--porcelain"])?.trim().is_empty() {
         text += "\nThe working tree has uncommitted changes.";
@@ -368,13 +361,7 @@ impl EditSessions {
     }
 
     fn spawn(&mut self, ctx: &egui::Context, work: impl FnOnce() -> Done + Send + 'static) {
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(work());
-            ctx.request_repaint();
-        });
-        self.rx = Some(rx);
+        self.rx = Some(background(ctx, work));
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, theme: &Theme) {

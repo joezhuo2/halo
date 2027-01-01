@@ -710,8 +710,7 @@ impl ArrayView {
                     let y = origin.y + (row as f32 + 0.5) * size.y;
                     painter.text(pos2(edge.right() - 8.0, y), Align2::RIGHT_CENTER, label(row).to_string(), font.clone(), theme.text_dim);
                 }
-                painter.rect_filled(top, CornerRadius::ZERO, theme.panel);
-                painter.hline(top.x_range(), top.bottom() - 0.5, Stroke::new(1.0, theme.border));
+                ui::bar_bg(&painter, theme, top);
                 let heads = painter.with_clip_rect(painter.clip_rect().intersect(Rect::from_min_max(pos2(edge.right(), top.top()), top.max)));
                 for column in across.filter(|column| column % every == 0) {
                     let x = origin.x + column as f32 * size.x;

@@ -1,3 +1,4 @@
+use crate::util::size_label;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -55,14 +56,6 @@ fn n(value: usize) -> String {
     out
 }
 
-fn size(bytes: u64) -> String {
-    match bytes {
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
-        b if b >= 1 << 10 => format!("{:.1} KB", b as f64 / 1024.0),
-        b => format!("{b} B"),
-    }
-}
-
 pub fn summary(dir: &Path) -> String {
     let mut total = Tally::default();
     let mut kinds: BTreeMap<String, Tally> = BTreeMap::new();
@@ -93,7 +86,7 @@ pub fn summary(dir: &Path) -> String {
         ("Blank lines", n(total.blank)),
         ("Spaces and tabs", n(total.spaces)),
         ("Characters", n(total.chars)),
-        ("Size", size(total.bytes)),
+        ("Size", size_label(total.bytes)),
     ] {
         md += &format!("| {label} | {value} |\n");
     }

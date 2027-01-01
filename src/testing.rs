@@ -4,6 +4,7 @@ use crate::debug::Config;
 use crate::test_parse::{self as tp, GoRun, Hits, Kind, Outcome, State, Test};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::{path_key, toggle};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
@@ -58,11 +59,6 @@ enum Action {
     Debug(Kind, String),
 }
 
-pub fn key(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    if cfg!(windows) { text.to_lowercase() } else { text }
-}
-
 #[derive(Default, Clone)]
 pub struct FileMarks {
     pub tests: Vec<(usize, State, Kind, String)>,
@@ -80,11 +76,11 @@ pub struct Marks {
 
 impl Marks {
     pub fn of(&self, path: &Path) -> Option<&FileMarks> {
-        self.files.get(&key(path))
+        self.files.get(&path_key(path))
     }
 
     pub fn edited(&mut self, path: &Path, line: usize, delta: isize) {
-        if let Some(file) = self.files.get_mut(&key(path)) {
+        if let Some(file) = self.files.get_mut(&path_key(path)) {
             file.failures.clear();
             file.coverage = None;
             file.tests.iter_mut().filter(|t| t.0 > line).for_each(|t| t.0 = (t.0 as isize + delta).max(0) as usize);
@@ -94,7 +90,7 @@ impl Marks {
 
     #[cfg(test)]
     pub fn put(&mut self, path: &Path, file: FileMarks) {
-        self.files.insert(key(path), file);
+        self.files.insert(path_key(path), file);
     }
 }
 
@@ -544,8 +540,8 @@ impl Testing {
     }
 
     fn at(&self, path: &Path, line: usize) -> Option<&Test> {
-        let file = key(path);
-        let here = self.tests.iter().filter(|t| t.file.as_deref().is_some_and(|f| key(f) == file) && t.line.is_some_and(|l| l <= line));
+        let file = path_key(path);
+        let here = self.tests.iter().filter(|t| t.file.as_deref().is_some_and(|f| path_key(f) == file) && t.line.is_some_and(|l| l <= line));
         here.max_by_key(|t| t.line)
     }
 
@@ -647,7 +643,7 @@ impl Testing {
                     ui::notify(format!("{} did not write a coverage report.", kind.label()));
                 }
                 for (path, hits) in finished.coverage {
-                    self.coverage.insert(key(&path), (path, hits));
+                    self.coverage.insert(path_key(&path), (path, hits));
                 }
             }
             Err(error) if !self.cancelled => {
@@ -667,12 +663,12 @@ impl Testing {
     }
 
     fn edited(&mut self, path: &Path, line: usize, delta: isize) {
-        let file = key(path);
+        let file = path_key(path);
         self.coverage.remove(&file);
-        for test in self.tests.iter_mut().filter(|t| t.file.as_deref().is_some_and(|f| key(f) == file)) {
+        for test in self.tests.iter_mut().filter(|t| t.file.as_deref().is_some_and(|f| path_key(f) == file)) {
             test.line = test.line.map(|l| if l > line { (l as isize + delta).max(0) as usize } else { l });
         }
-        for test in self.tests.iter_mut().filter(|t| t.fail.as_ref().is_some_and(|f| key(&f.0) == file)) {
+        for test in self.tests.iter_mut().filter(|t| t.fail.as_ref().is_some_and(|f| path_key(&f.0) == file)) {
             test.fail = None;
         }
         self.dirty = true;
@@ -683,11 +679,11 @@ impl Testing {
         marks.files.clear();
         for test in &self.tests {
             if let (Some(file), Some(line)) = (&test.file, test.line) {
-                marks.files.entry(key(file)).or_default().tests.push((line, test.state, test.kind, test.id.clone()));
+                marks.files.entry(path_key(file)).or_default().tests.push((line, test.state, test.kind, test.id.clone()));
             }
             if let Some((file, line)) = &test.fail {
                 let message = test.message.lines().next().unwrap_or("Test failed.").to_owned();
-                marks.files.entry(key(file)).or_default().failures.push((*line, message));
+                marks.files.entry(path_key(file)).or_default().failures.push((*line, message));
             }
         }
         for (file, (_, hits)) in self.coverage.iter().filter(|_| self.show_coverage) {
@@ -742,8 +738,7 @@ impl Testing {
     }
 
     fn row(ui: &mut Ui, theme: &Theme, depth: usize, state: State, label: &str, detail: &str, selected: bool) -> (Rect, egui::Response) {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-        ui::row_bg(ui, theme, r, resp.id, resp.hovered(), selected);
+        let (r, resp) = ui::row(ui, theme, 22.0, Sense::click(), selected);
         let x = r.left() + 12.0 + depth as f32 * 14.0;
         let painter = ui.painter().with_clip_rect(r);
         let icon_at = pos2(x + 20.0, r.center().y);
@@ -777,11 +772,11 @@ impl Testing {
             let (r, resp) = Self::row(ui, theme, 0, state, kind.label(), &format!("{count}"), false);
             ui::tree_item(ui, &resp, &format!("{}, {state:?}", kind.label()), false, 0, Some(open));
             ui::caret(ui.painter(), pos2(r.left() + 12.0, r.center().y), ui::anim(ui, resp.id.with("open"), open), theme.text_dim);
-            if resp.hovered() && hover_button(ui, theme, r, 0, icons::PLAY, &format!("Run {} Tests", kind.label())) {
+            if resp.hovered() && ui::hover_button(ui, theme, r, 0, icons::PLAY, &format!("Run {} Tests", kind.label())) {
                 let ids: Vec<(Kind, String)> = groups.iter().flat_map(|g| &g.1).map(|i| (kind, self.tests[*i].id.clone())).collect();
                 self.actions.push(Action::Run(if filtered { self.jobs_for(&ids, false) } else { vec![Job { kind, ids: None, coverage: false }] }));
             } else if resp.clicked() {
-                self.toggle(pkey);
+                toggle(&mut self.collapsed, pkey);
             }
             if !open {
                 continue;
@@ -796,20 +791,20 @@ impl Testing {
                 let file = self.tests[indices[0]].file.clone().filter(|_| self.tests[indices[0]].group != group || indices.iter().all(|i| self.tests[*i].file == self.tests[indices[0]].file));
                 let mut used = false;
                 if resp.hovered() {
-                    if hover_button(ui, theme, r, 0, icons::PLAY, "Run Tests") {
+                    if ui::hover_button(ui, theme, r, 0, icons::PLAY, "Run Tests") {
                         let ids: Vec<(Kind, String)> = indices.iter().map(|i| (kind, self.tests[*i].id.clone())).collect();
                         self.actions.push(Action::Run(self.jobs_for(&ids, false)));
                         used = true;
                     }
                     if let Some(file) = &file
-                        && hover_button(ui, theme, r, 1, icons::FILE_CODE, "Go to File")
+                        && ui::hover_button(ui, theme, r, 1, icons::FILE_CODE, "Go to File")
                     {
                         cmds.push(Command::OpenPath(file.clone()));
                         used = true;
                     }
                 }
                 if resp.clicked() && !used {
-                    self.toggle(gkey);
+                    toggle(&mut self.collapsed, gkey);
                 }
                 if !open {
                     continue;
@@ -835,15 +830,15 @@ impl Testing {
         };
         let mut used = false;
         if resp.hovered() {
-            if hover_button(ui, theme, r, 0, icons::PLAY, "Run Test") {
+            if ui::hover_button(ui, theme, r, 0, icons::PLAY, "Run Test") {
                 self.actions.push(Action::Run(self.jobs_for(std::slice::from_ref(&id), false)));
                 used = true;
             }
-            if hover_button(ui, theme, r, 1, icons::BUG, "Debug Test") {
+            if ui::hover_button(ui, theme, r, 1, icons::BUG, "Debug Test") {
                 self.actions.push(Action::Debug(test.kind, test.id.clone()));
                 used = true;
             }
-            if test.file.is_some() && hover_button(ui, theme, r, 2, icons::FILE_CODE, "Go to Test") {
+            if test.file.is_some() && ui::hover_button(ui, theme, r, 2, icons::FILE_CODE, "Go to Test") {
                 goto(cmds);
                 used = true;
             }
@@ -870,12 +865,6 @@ impl Testing {
         });
     }
 
-    fn toggle(&mut self, node: String) {
-        if !self.collapsed.remove(&node) {
-            self.collapsed.insert(node);
-        }
-    }
-
     fn coverage_ui(&mut self, ui: &mut Ui, theme: &Theme, cmds: &mut Vec<Command>) {
         if self.coverage.is_empty() {
             return;
@@ -900,8 +889,7 @@ impl Testing {
             .collect();
         files.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
         for (share, path, covered, total) in files {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-            ui::row_bg(ui, theme, r, resp.id, resp.hovered(), false);
+            let (r, resp) = ui::row(ui, theme, 22.0, Sense::click(), false);
             ui::item(ui, &resp, ui::Role::ListItem, &format!("{}, {covered} of {total} lines", path.display()), false);
             let painter = ui.painter().with_clip_rect(r);
             let color = match share {
@@ -963,12 +951,6 @@ impl Testing {
             self.coverage_ui(ui, theme, cmds);
         });
     }
-}
-
-pub(crate) fn hover_button(ui: &mut Ui, theme: &Theme, r: Rect, slot: usize, icon: &str, tip: &str) -> bool {
-    let rect = Rect::from_center_size(pos2(r.right() - 14.0 - slot as f32 * 22.0, r.center().y), vec2(20.0, 20.0));
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-    ui::icon_button(&mut child, theme, icon, 20.0, false, tip).clicked()
 }
 
 impl Halo {
@@ -1179,7 +1161,7 @@ mod tests {
         assert_eq!(testing.all_jobs(false).len(), 2);
 
         testing.tests[1].fail = Some((lib.to_path_buf(), 10));
-        testing.coverage.insert(key(lib), (lib.to_path_buf(), Hits::from([(1, 1)])));
+        testing.coverage.insert(path_key(lib), (lib.to_path_buf(), Hits::from([(1, 1)])));
         let mut marks = Marks::default();
         testing.sync(&mut marks);
         let file = marks.of(lib).unwrap();
@@ -1254,7 +1236,7 @@ mod tests {
         assert_eq!(testing.tests.iter().map(|t| t.state).collect::<Vec<_>>(), [State::Passed, State::Failed]);
         let failed = &testing.tests[1];
         assert!(failed.message.contains("left == right"), "{}", failed.message);
-        assert_eq!(failed.fail.as_ref().map(|f| (key(&f.0), f.1)), Some((key(&root.join("src").join("lib.rs")), 5)));
+        assert_eq!(failed.fail.as_ref().map(|f| (path_key(&f.0), f.1)), Some((path_key(&root.join("src").join("lib.rs")), 5)));
         assert!(testing.output.contains("test tests::fails ... FAILED"));
         let config = debug_build(&root, &testing.tests[0], &Shared::default()).unwrap();
         assert_eq!(config.raw["args"], serde_json::json!(["tests::adds", "--exact"]));

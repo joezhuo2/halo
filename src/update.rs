@@ -219,14 +219,20 @@ pub fn release_notes() -> String {
     }
 }
 
-pub fn restart(args: &crate::cli::Args) -> Result<(), String> {
-    let mut command = Command::new(exe().map_err(|e| e.to_string())?);
-    command.env("HALO_ARGS", serde_json::to_string(args).unwrap_or_default()).env("HALO_RESTART", "1");
-    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+pub fn detached(exe: &Path, args: &crate::cli::Args) -> Command {
+    let mut command = Command::new(exe);
+    command.env("HALO_ARGS", serde_json::to_string(args).unwrap_or_default());
+    command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x8 | 0x200);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command
+}
+
+pub fn restart(args: &crate::cli::Args) -> Result<(), String> {
+    let mut command = detached(&exe().map_err(|e| e.to_string())?, args);
+    command.env("HALO_RESTART", "1").stdin(std::process::Stdio::null());
     crate::cli::allow_foreground();
     command.spawn().map(drop).map_err(|e| e.to_string())
 }

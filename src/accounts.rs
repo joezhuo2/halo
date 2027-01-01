@@ -1,8 +1,9 @@
 use crate::git::command;
 use crate::theme::Theme;
+use crate::util::background;
 use eframe::egui::{self, RichText, Ui};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Account {
@@ -38,23 +39,18 @@ fn parse(text: &str) -> Loaded {
 
 impl Accounts {
     fn load(&mut self, switch: Option<Account>, ctx: &egui::Context) {
-        let (tx, rx) = channel();
-        self.rx = Some(rx);
         self.switching = switch.is_some();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        self.rx = Some(background(ctx, move || {
             let dir = Path::new(".");
             let switched = match switch {
                 Some(a) => command("gh", dir, &["auth", "switch", "--hostname", &a.host, "--user", &a.login]).map(drop),
                 None => Ok(()),
             };
-            let list = switched.and_then(|()| {
+            switched.and_then(|()| {
                 let text = command("gh", dir, &["auth", "status", "--json", "hosts"]).unwrap_or_else(|error| error);
                 parse(&text)
-            });
-            let _ = tx.send(list);
-            ctx.request_repaint();
-        });
+            })
+        }));
     }
 
     pub fn poll(&mut self) -> bool {

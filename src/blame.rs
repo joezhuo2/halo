@@ -2,6 +2,7 @@ use crate::command::Command;
 use crate::history::{Temp, age, no_index};
 use crate::theme::Theme;
 use crate::ui;
+use crate::util::background;
 use eframe::egui::{self, RichText, Ui};
 use ropey::Rope;
 use std::collections::HashMap;
@@ -239,12 +240,10 @@ impl Blame {
 
     fn detail(&mut self, hash: &str, ctx: &egui::Context) -> Option<Detail> {
         if self.detail.as_ref().is_none_or(|d| d.0 != hash) {
-            let (tx, rx) = channel();
-            let (dir, owned, ctx) = (self.path.parent().unwrap_or(&self.path).to_owned(), hash.to_owned(), ctx.clone());
-            std::thread::spawn(move || {
+            let (dir, owned) = (self.path.parent().unwrap_or(&self.path).to_owned(), hash.to_owned());
+            let rx = background(ctx, move || {
                 let message = crate::git::read(&dir, &["show", "-s", "--format=%B", &owned]).unwrap_or_default();
-                let _ = tx.send((message.trim().to_owned(), web_url(&remote(&dir), &owned)));
-                ctx.request_repaint();
+                (message.trim().to_owned(), web_url(&remote(&dir), &owned))
             });
             self.detail = Some((hash.to_owned(), rx, None));
         }

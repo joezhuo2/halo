@@ -1,3 +1,4 @@
+use crate::util::shell_quote;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -142,14 +143,10 @@ pub fn config_hosts(text: &str) -> Vec<String> {
     out
 }
 
-pub fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 fn arg(path: &str) -> Result<String, String> {
     match path.is_empty() || path.contains('\0') {
         true => Err("The remote path is empty or holds a NUL character.".into()),
-        false => Ok(quote(path)),
+        false => Ok(shell_quote(path)),
     }
 }
 
@@ -270,7 +267,7 @@ pub fn parse_hit(dir: &str, line: &str) -> Option<Hit> {
 
 pub fn search_script(dir: &str, needle: &str, exclude_git: bool) -> Result<String, String> {
     let exclude = if exclude_git { " --exclude-dir=.git" } else { "" };
-    Ok(format!("cd -- {} || exit 1\ngrep -rnIiF{exclude} -e {} . 2>/dev/null | head -n {HITS}\n", arg(dir)?, quote(needle)))
+    Ok(format!("cd -- {} || exit 1\ngrep -rnIiF{exclude} -e {} . 2>/dev/null | head -n {HITS}\n", arg(dir)?, shell_quote(needle)))
 }
 
 pub fn spawn(mut command: Command) -> Result<Child, String> {
@@ -577,14 +574,14 @@ pub(crate) mod tests {
 
     #[test]
     fn quotes_paths_for_the_shell() {
-        assert_eq!(quote("plain"), "'plain'");
-        assert_eq!(quote("it's"), r"'it'\''s'");
-        assert_eq!(quote("-rf"), "'-rf'");
-        assert_eq!(quote("a b\nc"), "'a b\nc'");
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(shell_quote("-rf"), "'-rf'");
+        assert_eq!(shell_quote("a b\nc"), "'a b\nc'");
         assert!(arg("").is_err() && arg("a\0b").is_err());
         let Some(sh) = local_sh() else { return };
         for tricky in ["it's", "a b", "line\nbreak", "-n", "--", "$HOME `id` \"q\" \\", "'''", "tab\there", "* ?"] {
-            assert_eq!(sh_print(&sh, &format!("printf '%s' {}", quote(tricky))), tricky.as_bytes(), "{tricky:?}");
+            assert_eq!(sh_print(&sh, &format!("printf '%s' {}", shell_quote(tricky))), tricky.as_bytes(), "{tricky:?}");
         }
     }
 
@@ -688,8 +685,8 @@ pub(crate) mod tests {
         assert!(sig.starts_with(&big.len().to_string()), "{sig}");
         assert_eq!(s.read(&join(&root, "big.bin")).unwrap().0, big);
         std::fs::write(dir.join("run.sh"), "#!/bin/sh\necho one\n").unwrap();
-        let mode = |s: &mut Session| s.exchange(|id| format!("_r {id} 0 \"$(ls -ln {} | cut -c1-10)\"", quote(&join(&root, "run.sh")))).unwrap().1;
-        let _ = s.exchange(|id| format!("chmod 750 {}; _r {id} 0 ''", quote(&join(&root, "run.sh"))));
+        let mode = |s: &mut Session| s.exchange(|id| format!("_r {id} 0 \"$(ls -ln {} | cut -c1-10)\"", shell_quote(&join(&root, "run.sh")))).unwrap().1;
+        let _ = s.exchange(|id| format!("chmod 750 {}; _r {id} 0 ''", shell_quote(&join(&root, "run.sh"))));
         let before = mode(&mut s);
         s.write(&join(&root, "run.sh"), b"#!/bin/sh\necho two\n").unwrap();
         assert_eq!(mode(&mut s), before);
@@ -698,11 +695,11 @@ pub(crate) mod tests {
         assert!(leftovers.is_empty(), "{leftovers:?}");
         let (target, link) = (join(&root, "sub dir/real.txt"), join(&root, "link.txt"));
         s.write(&target, b"old").unwrap();
-        let made = s.exchange(|id| format!("MSYS=winsymlinks:nativestrict ln -s 'sub dir/real.txt' {0} 2>/dev/null; if [ -L {0} ]; then _r {id} 0 ''; else _r {id} 1 ''; fi\n", quote(&link))).unwrap().0 == 0;
+        let made = s.exchange(|id| format!("MSYS=winsymlinks:nativestrict ln -s 'sub dir/real.txt' {0} 2>/dev/null; if [ -L {0} ]; then _r {id} 0 ''; else _r {id} 1 ''; fi\n", shell_quote(&link))).unwrap().0 == 0;
         if made {
             s.write(&link, b"new text").unwrap();
             assert_eq!(std::fs::read(dir.join("sub dir").join("real.txt")).unwrap(), b"new text");
-            assert_eq!(s.exchange(|id| format!("if [ -L {} ]; then _r {id} 0 ''; else _r {id} 1 ''; fi\n", quote(&link))).unwrap().0, 0);
+            assert_eq!(s.exchange(|id| format!("if [ -L {} ]; then _r {id} 0 ''; else _r {id} 1 ''; fi\n", shell_quote(&link))).unwrap().0, 0);
             assert_eq!(std::fs::read_dir(dir.join("sub dir")).unwrap().count(), 1);
             s.delete(&link).unwrap();
         }

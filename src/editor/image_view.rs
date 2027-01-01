@@ -1,5 +1,6 @@
 use crate::theme::Theme;
 use crate::ui;
+use crate::util::size_label;
 use eframe::egui::{self, Color32, ColorImage, CornerRadius, Rect, Sense, TextureHandle, Ui, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -149,14 +150,6 @@ impl ImageView {
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
         }
-    }
-}
-
-pub fn size_label(bytes: u64) -> String {
-    match bytes {
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1 << 20) as f64),
-        b if b >= 1 << 10 => format!("{:.1} KB", b as f64 / (1 << 10) as f64),
-        b => format!("{b} B"),
     }
 }
 

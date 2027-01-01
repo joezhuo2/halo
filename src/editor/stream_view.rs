@@ -1,11 +1,12 @@
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::background;
 use eframe::egui::{self, Align, Align2, CornerRadius, FontId, Key, Layout, Rect, Sense, TextEdit, Ui, UiBuilder, pos2, vec2};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -236,13 +237,8 @@ impl StreamView {
             if (self.cache.0, self.cache.1, self.cache.2) == (self.top, rows, scanned) || !wait.is_zero() {
                 return;
             }
-            let (tx, rx) = channel();
-            let (index, path, top, ctx) = (self.index.clone(), self.path.clone(), self.top, ctx.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send((top, rows, scanned, read_lines(&index, &path, top, rows)));
-                ctx.request_repaint();
-            });
-            self.reading = Some(rx);
+            let (index, path, top) = (self.index.clone(), self.path.clone(), self.top);
+            self.reading = Some(background(ctx, move || (top, rows, scanned, read_lines(&index, &path, top, rows))));
             wait = Duration::from_millis(8);
         }
     }
@@ -284,7 +280,7 @@ impl StreamView {
         let rows = ((body.height() / row_h) as usize).max(1);
         let mut search_now = false;
         ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let status = format!("{}  ·  {} lines{}", super::image_view::size_label(scanned), lines, if done { "" } else { "  ·  indexing…" });
+            let status = format!("{}  ·  {} lines{}", crate::util::size_label(scanned), lines, if done { "" } else { "  ·  indexing…" });
             ui.label(egui::RichText::new(status).size(ui::NOTE).color(theme.text_dim));
             ui.add_space(12.0);
             let edit = ui.add(TextEdit::singleline(&mut self.query).margin(crate::ui::FIELD).hint_text("Search").desired_width(220.0));

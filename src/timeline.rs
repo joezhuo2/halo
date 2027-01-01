@@ -216,13 +216,12 @@ impl Timeline {
             let empty = if self.range.is_some() { "No commits changed these lines." } else { "No commits changed this file yet." };
             return note(ui, theme, if repo.is_some() { empty } else { "This file is not in a Git repository." });
         }
-        let name = history::name(file);
+        let name = crate::util::file_name(file);
         let mut delete = None;
         let mut end = false;
         ScrollArea::vertical().id_salt("timeline").auto_shrink(false).show(ui, |ui| {
             for item in items {
-                let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                ui::row_bg(ui, theme, r, row.id, row.hovered(), false);
+                let (r, row) = ui::row(ui, theme, 22.0, Sense::click(), false);
                 let painter = ui.painter().with_clip_rect(r);
                 let (icon, title, meta, tip) = match item {
                     Item::Commit(entry) => {
@@ -287,25 +286,9 @@ impl Timeline {
         if self.delete.is_none() {
             return;
         }
-        let mut choice = None;
-        let modal = ui::modal(ui.ctx(), "timeline_delete", ui::Enter::Primary, |ui, keys| {
-            ui::outline(ui);
-            ui.set_width(340.0);
-            ui.heading("Delete");
+        let choice = ui::confirm(ui.ctx(), "timeline_delete", 340.0, "Delete", RichText::new("Delete").color(theme.deleted), |ui| {
             ui.label("Delete this saved version? This cannot be undone.");
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if keys.primary(ui, RichText::new("Delete").color(theme.deleted), true) {
-                    choice = Some(true);
-                }
-                if ui.button("Cancel").clicked() {
-                    choice = Some(false);
-                }
-            });
         });
-        if modal.should_close() {
-            choice = Some(false);
-        }
         if let Some(delete) = choice {
             let snap = self.delete.take();
             if delete {

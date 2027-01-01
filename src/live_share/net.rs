@@ -1,3 +1,4 @@
+use crate::util::{hex, lock, same_secret, unhex};
 use super::wire::{self, Code, Frames, ToGuest, ToHost};
 use eframe::egui;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -9,7 +10,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -86,10 +87,6 @@ impl Shared {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 fn timed_out(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
 }
@@ -115,7 +112,7 @@ struct Pinned {
 
 impl ServerCertVerifier for Pinned {
     fn verify_server_cert(&self, cert: &CertificateDer<'_>, rest: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
-        match rest.is_empty() && wire::same(&sha256(cert), &self.fingerprint) {
+        match rest.is_empty() && same_secret(&sha256(cert), &self.fingerprint) {
             true => Ok(ServerCertVerified::assertion()),
             false => Err(rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure)),
         }
@@ -400,7 +397,7 @@ fn greet(mut sock: TcpStream, config: Arc<ServerConfig>, secret: [u8; 16], share
     };
     let mut conn = conn.into_inner().unwrap_or_else(|e| e.into_inner());
     let Ok(ToHost::Hello { secret: given, name }) = serde_json::from_slice(&hello) else { return Err("it did not say hello".into()) };
-    if !wire::unhex::<16>(&given).is_some_and(|given| wire::same(&given, &secret)) {
+    if !unhex::<16>(&given).is_some_and(|given| same_secret(&given, &secret)) {
         if let Some(bytes) = wire::frame(&ToGuest::Denied { reason: "The join code's secret is wrong. Ask the host for a new code.".into() }, HELLO) {
             let _ = conn.writer().write_all(&bytes);
             conn.send_close_notify();
@@ -448,7 +445,7 @@ impl Guest {
                 false => format!("The secure connection to the host failed: {e}"),
             });
         }
-        let hello = wire::frame(&ToHost::Hello { secret: wire::hex(&code.secret), name: name.to_owned() }, HELLO).ok_or("Your name is too long.")?;
+        let hello = wire::frame(&ToHost::Hello { secret: hex(&code.secret), name: name.to_owned() }, HELLO).ok_or("Your name is too long.")?;
         conn.writer().write_all(&hello).map_err(unreachable)?;
         flush(&mut conn, &mut sock).map_err(unreachable)?;
         let (tx, events) = channel();
@@ -488,7 +485,7 @@ mod tests {
                 conn.process_new_packets().unwrap();
             }
         }
-        let hello = wire::frame(&ToHost::Hello { secret: wire::hex(&host.code.secret), name: "Ann".into() }, HELLO).unwrap();
+        let hello = wire::frame(&ToHost::Hello { secret: hex(&host.code.secret), name: "Ann".into() }, HELLO).unwrap();
         conn.writer().write_all(&hello).unwrap();
         flush(&mut conn, &mut sock).unwrap();
         let joined = host.events.recv_timeout(Duration::from_secs(5));

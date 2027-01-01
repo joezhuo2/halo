@@ -9,7 +9,7 @@ use crate::theme::Theme;
 use crate::timeline::{self, Item};
 use crate::ui::{self, icons};
 use eframe::egui::text::TextFormat;
-use eframe::egui::{self, Align, Align2, CornerRadius, EventFilter, FontId, Id, Key, Layout, Modifiers, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Align2, CornerRadius, EventFilter, FontId, Id, Key, Layout, Modifiers, Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
 use ropey::Rope;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -394,9 +394,9 @@ impl HistoryView {
             cmds.extend([Command::OpenPath(self.file.clone()), Command::RestoreSnapshot(self.file.clone(), path)]);
             return;
         }
-        let name = history::name(&self.file);
+        let name = crate::util::file_name(&self.file);
         let label = match &self.items[self.at] {
-            Item::Commit(entry) => entry.hash.get(..8).unwrap_or(&entry.hash).to_owned(),
+            Item::Commit(entry) => crate::util::short_hash(&entry.hash).to_owned(),
             Item::Saved(..) => "Saved".to_owned(),
         };
         cmds.push(Command::OpenDiff(format!("{name} ({label}) ↔ {name}"), history::diff_args(&path, &self.file)));
@@ -467,8 +467,7 @@ impl HistoryView {
     }
 
     fn header(&mut self, ui: &mut Ui, theme: &Theme, bar: Rect, id: Id, cmds: &mut Vec<Command>) {
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, theme.panel);
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
+        ui::bar_bg(ui.painter(), theme, bar);
         let last = self.items.len() - 1;
         let row = |top: f32| Rect::from_min_max(pos2(bar.left() + 12.0, bar.top() + top), pos2(bar.right() - 12.0, bar.top() + top + 28.0));
         ui.scope_builder(UiBuilder::new().max_rect(row(4.0)).layout(Layout::left_to_right(Align::Center)), |ui| {

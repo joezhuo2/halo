@@ -6,11 +6,12 @@ use crate::find::{self, MAX_HITS, Query};
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui;
+use crate::util::background;
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Rect, Ui, pos2, vec2};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{TryRecvError, channel};
+use std::sync::mpsc::TryRecvError;
 
 pub(super) const MAX_LINE: usize = 1000;
 
@@ -247,13 +248,7 @@ impl Editors {
     }
 
     pub fn open_search(&mut self, mut query: Query, selection: bool, ctx: &egui::Context) {
-        let selected = self
-            .with_active(|buf, tab| {
-                let s = tab.sels[0];
-                (!s.is_empty() && buf.line_of(s.start()) == buf.line_of(s.end())).then(|| buf.text_of(s.start(), s.end()))
-            })
-            .flatten();
-        if let Some(text) = selected.filter(|_| selection) {
+        if let Some(text) = self.one_line_selection().filter(|_| selection) {
             query.text = text;
         }
         let header = Header { query, context: 0 };
@@ -266,12 +261,8 @@ impl Editors {
     }
 
     fn run_search(&mut self, id: u64, header: &Header, ctx: &egui::Context) {
-        let (tx, rx) = channel();
-        let (roots, header, ctx) = (self.search_roots(), header.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(results(&roots, &header));
-            ctx.request_repaint();
-        });
+        let (roots, header) = (self.search_roots(), header.clone());
+        let rx = background(ctx, move || results(&roots, &header));
         self.searches.retain(|search| search.0 != id);
         self.searches.push((id, rx));
     }
@@ -296,7 +287,7 @@ impl Editors {
             let lead = if from == buf.len() && from > 0 && buf.rope.char(from - 1) != '\n' { "\n" } else { "" };
             let clean = buf.path.is_none() && !buf.is_dirty();
             let mut none = vec![Sel::caret(0)];
-            let sels = self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id).map_or(&mut none, |tab| &mut tab.sels);
+            let sels = super::sels_of(&mut self.groups, id, &mut none);
             buf.apply(sels, vec![(from, buf.len(), format!("{lead}{text}"))], Kind::Other, After::Map);
             buf.set_results(Arc::new(found));
             if clean {

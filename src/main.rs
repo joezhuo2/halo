@@ -84,6 +84,7 @@ mod tunnel;
 mod titlebar;
 mod ui;
 mod update;
+mod util;
 mod vscode_import;
 mod watchers;
 mod when;
@@ -206,15 +207,10 @@ fn exit(text: &str, code: i32) -> ! {
 }
 
 fn launch(args: &cli::Args, dir: &std::path::Path) -> i32 {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let first = cli::Args { wait: false, stdin: args.stdin.as_ref().map(|_| String::new()), ..args.clone() };
-    let mut command = Command::new(update::exe().unwrap_or_else(|_| "halo".into()));
-    command.env("HALO_ARGS", serde_json::to_string(&first).unwrap_or_default());
-    command.stdin(if args.stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x8 | 0x200);
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut command = update::detached(&update::exe().unwrap_or_else(|_| "halo".into()), &first);
+    command.stdin(if args.stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {

@@ -8,7 +8,7 @@ mod compare;
 mod bisect;
 
 use crate::command::{Command, GitCommand};
-use crate::explorer::{file_icon, state_badge, state_color};
+use crate::explorer::{paint_file_icon, state_badge, state_color};
 use crate::git::{Change, Commit, FileState, Git};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
@@ -431,8 +431,7 @@ fn pull_requests(ui: &mut Ui, theme: &Theme, git: &Git, busy: bool, action: &mut
         Some(Ok(prs)) => prs,
     };
     for pr in prs {
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-        ui::row_bg(ui, theme, rect, resp.id, resp.hovered(), false);
+        let (rect, resp) = ui::row(ui, theme, ROW, Sense::click(), false);
         ui::item(ui, &resp, ui::Role::ListItem, &format!("#{} {}", pr.number, pr.title), false);
         let checks = pr.status_check_rollup.as_deref().and_then(crate::github::rollup);
         let max = rect.right() - if checks.is_some() { 46.0 } else { 28.0 };
@@ -599,8 +598,7 @@ fn graph(
     let groups = [(behind, icons::ARROW_DOWN, "Incoming Changes", "on the upstream branch, not here yet. Click to pull.", GitCommand::Pull),
         (ahead, icons::ARROW_UP, "Outgoing Changes", "here, not pushed yet. Click to push.", GitCommand::Push)];
     for (count, icon, label, tip, op) in groups.into_iter().filter(|g| g.0 > 0) {
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-        ui::row_bg(ui, theme, rect, resp.id, resp.hovered(), false);
+        let (rect, resp) = ui::row(ui, theme, ROW, Sense::click(), false);
         ui::item(ui, &resp, ui::Role::Button, &format!("{label}, {count}"), false);
         let (x, y) = (rect.left() + 14.0, rect.center().y);
         let color = if op == GitCommand::Pull { theme.modified } else { theme.added };
@@ -694,14 +692,7 @@ fn graph(
             for lane in commit.through.iter().chain(&commit.down) {
                 painter.vline(lane_x(rect, *lane), rect.y_range(), stroke(*lane));
             }
-            let (dir, name) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
-            let color = state_color(theme, Some(change.state));
-            let (x, y) = (rect.left() + text_x, rect.center().y);
-            let max = rect.right() - 28.0;
-            let drawn = ui::fit(ui, pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, max - x);
-            ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(ui::NOTE), theme.text_dim, max - drawn.right() - 8.0);
-            let badge = if change.state == FileState::Added { "A" } else { state_badge(Some(change.state)) };
-            ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(ui::NOTE), color);
+            let name = change_label(ui, theme, rect, text_x, change);
             if resp.clicked() {
                 let args = ["show", "--format=", "--diff-merges=first-parent", &commit.hash, "--", &change.path];
                 cmds.push(Command::OpenDiff(format!("{name} ({short})"), args.map(str::to_owned).to_vec()));
@@ -711,6 +702,17 @@ fn graph(
     if ui::list_end(ui, theme, git.log_loading()) && action.is_none() {
         *action = Some(Action::LoadMore);
     }
+}
+
+pub(crate) fn change_label<'a>(ui: &Ui, theme: &Theme, rect: Rect, left: f32, change: &'a Change) -> &'a str {
+    let (dir, name) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
+    let color = state_color(theme, Some(change.state));
+    let (x, y, max) = (rect.left() + left, rect.center().y, rect.right() - 28.0);
+    let drawn = ui::fit(ui, pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, max - x);
+    ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(ui::NOTE), theme.text_dim, max - drawn.right() - 8.0);
+    let badge = if change.state == FileState::Added { "A" } else { state_badge(Some(change.state)) };
+    ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(ui::NOTE), color);
+    name
 }
 
 pub(crate) fn buttons(ui: &mut Ui, theme: &Theme, rect: Rect, enabled: bool, items: &[(&str, &str)]) -> Option<usize> {
@@ -790,10 +792,7 @@ fn group(
         let painter = ui.painter().with_clip_rect(rect.with_max_x(rect.right() - reserved));
         let y = rect.center().y;
         let x = rect.left() + 14.0;
-        if !crate::icon_theme::paint(&painter, pos2(x + 7.5, y), 15.0, name, crate::icon_theme::Kind::File, 1.0) {
-            let (icon, color) = file_icon(name, theme);
-            painter.text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(ui::LARGE), color);
-        }
+        paint_file_icon(&painter, theme, pos2(x, y), name);
         let max = rect.right() - reserved;
         let drawn = ui::fit(ui, pos2(x + 21.0, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, max - x - 21.0);
         ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(ui::NOTE), theme.text_dim, max - drawn.right() - 8.0);

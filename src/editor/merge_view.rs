@@ -105,12 +105,7 @@ pub(super) struct Stages {
 }
 
 fn stages(path: &Path) -> Result<Stages, String> {
-    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let out = crate::git::exec(&dir, &["rev-parse", "--show-toplevel", "--show-prefix"]).map_err(|_| format!("{name} is not in a Git repository."))?;
-    let mut lines = out.lines();
-    let top = crate::wsl::local(&dir, lines.next().unwrap_or_default().trim());
-    let rel = format!("{}{name}", lines.next().unwrap_or_default().trim());
+    let (top, rel, name) = crate::git::locate(path)?;
     let show = |stage: u8| crate::git::exec(&top, &["show", &format!(":{stage}:{rel}")]);
     let (base, current, incoming) = (show(1), show(2), show(3));
     if current.is_err() && incoming.is_err() {

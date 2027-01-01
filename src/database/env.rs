@@ -1,3 +1,4 @@
+use crate::util::percent_decode;
 use super::engine::{Conn, Kind};
 use std::collections::HashMap;
 
@@ -49,24 +50,6 @@ pub fn parse(text: &str) -> Vec<(String, String)> {
     out
 }
 
-fn decode(text: &str) -> String {
-    let b = text.as_bytes();
-    let (mut out, mut i) = (vec![], 0);
-    while i < b.len() {
-        match (b[i], text.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
-            (b'%', Some(byte)) => {
-                out.push(byte);
-                i += 3;
-            }
-            (byte, _) => {
-                out.push(byte);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 pub fn parse_url(url: &str) -> Option<Conn> {
     let url = url.trim();
     let (scheme, rest) = url.split_once(':')?;
@@ -81,7 +64,7 @@ pub fn parse_url(url: &str) -> Option<Conn> {
                 [b'/', _, b':', ..] => &path[1..],
                 _ => path,
             };
-            return (!path.is_empty()).then(|| Conn { kind: Kind::Sqlite, database: decode(path), ..Default::default() });
+            return (!path.is_empty()).then(|| Conn { kind: Kind::Sqlite, database: percent_decode(path), ..Default::default() });
         }
         _ => return None,
     };
@@ -89,19 +72,19 @@ pub fn parse_url(url: &str) -> Option<Conn> {
     let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (authority, database) = rest.split_once('/').unwrap_or((rest, ""));
     let (userinfo, hostport) = authority.rsplit_once('@').unwrap_or(("", authority));
-    let (user, password) = userinfo.split_once(':').map_or((userinfo, None), |(u, p)| (u, Some(decode(p))));
+    let (user, password) = userinfo.split_once(':').map_or((userinfo, None), |(u, p)| (u, Some(percent_decode(p))));
     let (host, port) = match hostport.strip_prefix('[') {
         Some(v6) => v6.split_once(']').map(|(h, p)| (h, p.trim_start_matches(':')))?,
         None => hostport.rsplit_once(':').unwrap_or((hostport, "")),
     };
-    let mut conn = Conn { kind, host: decode(host), port: port.parse().ok(), user: decode(user), password, database: decode(database), ..Default::default() };
+    let mut conn = Conn { kind, host: percent_decode(host), port: port.parse().ok(), user: percent_decode(user), password, database: percent_decode(database), ..Default::default() };
     for (key, value) in query.split('&').filter_map(|p| p.split_once('=')) {
         match key {
-            "sslmode" | "ssl-mode" | "ssl_mode" => conn.ssl = decode(value),
+            "sslmode" | "ssl-mode" | "ssl_mode" => conn.ssl = percent_decode(value),
             "ssl" if value == "true" => conn.ssl = "require".into(),
-            "host" if conn.host.is_empty() => conn.host = decode(value),
-            "user" if conn.user.is_empty() => conn.user = decode(value),
-            "password" if conn.password.is_none() => conn.password = Some(decode(value)),
+            "host" if conn.host.is_empty() => conn.host = percent_decode(value),
+            "user" if conn.user.is_empty() => conn.user = percent_decode(value),
+            "password" if conn.password.is_none() => conn.password = Some(percent_decode(value)),
             _ => {}
         }
     }

@@ -1,8 +1,9 @@
 use crate::command::Command;
 use crate::theme::Theme;
+use crate::util::background;
 use eframe::egui::{self, RichText, Ui};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
 pub fn parse(path: &Path) -> Option<(String, String)> {
     let text = path.to_str()?;
@@ -98,6 +99,7 @@ pub fn wrap(dir: Option<&Path>, program: &str, args: &[String]) -> (String, Vec<
 
 #[cfg(windows)]
 pub mod pool {
+    use crate::util::shell_quote;
     use std::io::{BufRead, BufReader, Error, Result, Write};
     use std::os::windows::process::ExitStatusExt;
     use std::path::Path;
@@ -200,14 +202,10 @@ done"#;
         }
     }
 
-    pub fn quote(text: &str) -> String {
-        format!("'{}'", text.replace('\'', r"'\''"))
-    }
-
     pub fn run(dir: &Path, program: &str, args: &[String], limit: Option<Duration>) -> Option<Result<Option<Output>>> {
         let (distro, linux) = super::parse(dir)?;
-        let words: Vec<String> = std::iter::once(program).chain(args.iter().map(String::as_str)).map(quote).collect();
-        let line = format!("(cd {} && exec {})\n", quote(&linux), words.join(" "));
+        let words: Vec<String> = std::iter::once(program).chain(args.iter().map(String::as_str)).map(shell_quote).collect();
+        let line = format!("(cd {} && exec {})\n", shell_quote(&linux), words.join(" "));
         if line.matches('\n').count() > 1 {
             return None;
         }
@@ -267,13 +265,7 @@ impl Wsl {
             self.rx = None;
         }
         if self.distros.is_none() && self.rx.is_none() {
-            let (tx, rx) = channel();
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(distros());
-                ctx.request_repaint();
-            });
-            self.rx = Some(rx);
+            self.rx = Some(background(ui.ctx(), distros));
         }
         ui.set_min_width(260.0);
         ui.label(RichText::new("WSL").size(crate::ui::SMALL).weak());

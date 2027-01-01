@@ -6,6 +6,13 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
+### Changed
+
+- The source code is tidier: shared helpers replace copied code, and the
+  largest files are split by job. Nothing looks or works differently.
+
 ## [0.3.0] - 2026-12-31
 
 ### Changed

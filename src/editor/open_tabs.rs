@@ -71,12 +71,7 @@ impl Editors {
 
     pub fn close_all_tabs(&mut self) {
         for g in (0..self.groups.len()).rev() {
-            for t in (0..self.groups[g].tabs.len()).rev() {
-                let doc = self.groups[g].tabs[t].doc;
-                if !self.docs.get(&doc).is_some_and(super::Doc::dirty) || self.references(doc) > 1 {
-                    self.close_tab(g, t);
-                }
-            }
+            self.close_unchanged(g, super::Doc::dirty, |_, _| false);
         }
         let left = self.groups.iter().position(|group| !group.tabs.is_empty());
         if let (None, Some(g)) = (self.closing, left) {

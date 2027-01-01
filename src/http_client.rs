@@ -65,7 +65,7 @@ fn substitute(text: &str, vars: &HashMap<String, String>, depth: usize) -> Strin
         let name = rest[open + 2..open + close].trim();
         let value = match name.split_once(' ').map_or((name, ""), |(a, b)| (a, b.trim())) {
             ("$guid", _) => Some(guid()),
-            ("$timestamp", _) => Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_string()),
+            ("$timestamp", _) => Some(crate::util::unix_now().to_string()),
             ("$processEnv", var) => Some(std::env::var(var).unwrap_or_default()),
             _ => vars.get(name).map(|v| if depth < 8 { substitute(v, vars, depth + 1) } else { v.clone() }),
         };

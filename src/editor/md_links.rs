@@ -1,7 +1,8 @@
 use super::buffer::Document;
-use super::markdown::{is_markdown, slug, unescape};
+use super::markdown::{is_markdown, slug};
 use super::{Doc, Editors};
 use crate::lsp::{self, Completion, Diagnostic};
+use crate::util::percent_decode;
 use eframe::egui;
 use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde_json::json;
@@ -81,7 +82,7 @@ pub(super) fn context(text: &str, at: usize) -> Option<(usize, Target)> {
 
 fn resolve(path: &Path, root: Option<&Path>, rel: &str) -> PathBuf {
     let dir = path.parent().unwrap_or(Path::new(""));
-    let rel = unescape(rel);
+    let rel = percent_decode(rel);
     match rel.strip_prefix('/') {
         Some(rest) => root.unwrap_or(dir).join(rest),
         None => dir.join(rel),
@@ -179,7 +180,7 @@ fn problem(dest: &str, path: &Path, root: Option<&Path>, own: &[String], cache: 
         return None;
     }
     let (file, fragment) = dest.split_once('#').unwrap_or((dest, ""));
-    let (file, fragment) = (file.split('?').next().unwrap_or_default(), unescape(fragment));
+    let (file, fragment) = (file.split('?').next().unwrap_or_default(), percent_decode(fragment));
     let found = if file.is_empty() {
         own
     } else {

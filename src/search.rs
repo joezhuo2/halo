@@ -4,6 +4,7 @@ use crate::git;
 use crate::lsp;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::background;
 use eframe::egui::{self, Align2, CornerRadius, FontId, Frame, Id, Key, Modifiers, Order, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -300,14 +301,11 @@ impl Search {
         let listed = self.files.as_ref().is_some_and(|(f, _)| *f == paths);
         let source = SOURCES.iter().any(|p| self.query.starts_with(p));
         if !listed && self.files_rx.is_none() && self.pick.is_none() && !source && !matches!(mode, Some('>' | '%' | '@' | '#' | ':' | '?')) {
-            let (tx, rx) = channel();
-            let (roots, ctx) = (roots.to_vec(), ctx.clone());
-            std::thread::spawn(move || {
+            let roots = roots.to_vec();
+            self.files_rx = Some(background(ctx, move || {
                 let files = list_roots(&roots);
-                let _ = tx.send((paths, files));
-                ctx.request_repaint();
-            });
-            self.files_rx = Some(rx);
+                (paths, files)
+            }));
         }
         let needle = self.query.strip_prefix('%').map(str::trim).unwrap_or_default();
         if needle.chars().count() >= 2 && self.hits.0 != needle && self.hits_rx.is_none() {

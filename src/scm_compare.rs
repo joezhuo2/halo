@@ -1,12 +1,12 @@
 use super::{ROW, Scm, buttons};
 use crate::command::Command;
-use crate::explorer::{state_badge, state_color};
-use crate::git::{Change, FileState, Git, exec};
+use crate::git::{Change, Git, exec};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::background;
 use eframe::egui::{self, Align2, FontId, Frame, Id, Margin, RichText, ScrollArea, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
 type Files = Result<(String, Vec<Change>), String>;
 
@@ -56,23 +56,14 @@ impl Scm {
         let Some(top) = git.top().map(Path::to_path_buf) else {
             return git.set_error("Open a Git repository to use this command.".into());
         };
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(refs(&top));
-            ctx.request_repaint();
-        });
+        let rx = background(ctx, move || refs(&top));
         self.compare.pick = Some(Pick { left, query: String::new(), refs: None, rx });
     }
 
     fn compare_open(&mut self, left: String, right: String, three: bool, git: &Git, ctx: &egui::Context) {
         let Some(top) = git.top().map(Path::to_path_buf) else { return };
-        let (tx, rx) = channel();
-        let (dir, l, r, ctx) = (top.clone(), left.clone(), right.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(files(&dir, &l, &r, three));
-            ctx.request_repaint();
-        });
+        let (dir, l, r) = (top.clone(), left.clone(), right.clone());
+        let rx = background(ctx, move || files(&dir, &l, &r, three));
         self.compare.view = Some(View { top, left, right, three, files: None, rx });
         self.open[2] = true;
     }
@@ -93,7 +84,7 @@ impl Scm {
             if ui.memory(|m| m.focused().is_none()) {
                 resp.request_focus();
             }
-            let commits = git.log().iter().map(|c| (c.hash.clone(), format!("{}  {}", c.hash.get(..8).unwrap_or(&c.hash), c.subject)));
+            let commits = git.log().iter().map(|c| (c.hash.clone(), format!("{}  {}", crate::util::short_hash(&c.hash), c.subject)));
             let items: Vec<(String, String)> = pick.refs.iter().flatten().map(|r| (r.clone(), r.clone())).chain(commits)
                 .filter(|(value, _)| Some(value) != pick.left.as_ref()).collect();
             let shown = matching(&items, &pick.query);
@@ -166,13 +157,7 @@ impl Scm {
                     let resp = ui.interact(rect, id, Sense::click());
                     ui::row_bg(ui, theme, rect, id, resp.hovered(), false);
                     ui::item(ui, &resp, ui::Role::ListItem, &change.path, false);
-                    let (dir, name) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
-                    let color = state_color(theme, Some(change.state));
-                    let (x, y, max) = (rect.left() + 34.0, rect.center().y, rect.right() - 28.0);
-                    let drawn = ui::fit(ui, pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, max - x);
-                    ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(ui::NOTE), theme.text_dim, max - drawn.right() - 8.0);
-                    let badge = if change.state == FileState::Added { "A" } else { state_badge(Some(change.state)) };
-                    ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(ui::NOTE), color);
+                    let name = crate::scm::change_label(ui, theme, rect, 34.0, change);
                     if resp.clicked() {
                         let title = format!("{name} ({}{dots}{})", view.left, view.right);
                         cmds.push(Command::OpenDiff(title, ["diff", base.as_str(), view.right.as_str(), "--", change.path.as_str()].map(str::to_owned).to_vec()));
@@ -195,6 +180,7 @@ impl Scm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::FileState;
 
     #[test]
     fn lists_changed_files_between_two_refs() {

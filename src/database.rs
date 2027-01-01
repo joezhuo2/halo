@@ -8,6 +8,7 @@ use crate::editor::NULL;
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::{background, toggle};
 use eframe::egui::{self, Align2, FontId, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2};
 use engine::{Conn, Kind, Outcome};
 use serde::{Deserialize, Serialize};
@@ -60,11 +61,6 @@ impl Op {
             Op::GenerateSelect => "Database: Generate SELECT Statement",
             Op::GenerateInsert => "Database: Generate INSERT Statement",
         }
-    }
-
-    pub fn id(self) -> String {
-        let name = format!("{self:?}");
-        name[..1].to_lowercase() + &name[1..]
     }
 }
 
@@ -334,15 +330,11 @@ impl Database {
         if self.files.is_some() || self.files_rx.is_some() || self.roots.is_empty() {
             return;
         }
-        let (tx, rx) = channel();
-        let (roots, ctx) = (self.roots.clone(), ctx.clone());
-        self.files_rx = Some(rx);
-        std::thread::spawn(move || {
+        let roots = self.roots.clone();
+        self.files_rx = Some(background(ctx, move || {
             let ext = |p: &str| [".sqlite", ".sqlite3", ".db"].iter().any(|e| p.to_ascii_lowercase().ends_with(e));
-            let found = roots.iter().flat_map(|r| crate::search::list_files(r).into_iter().filter(|p| ext(p)).map(move |p| r.join(p))).filter(|p| sqlite_file(p)).take(200).collect();
-            let _ = tx.send(found);
-            ctx.request_repaint();
-        });
+            roots.iter().flat_map(|r| crate::search::list_files(r).into_iter().filter(|p| ext(p)).map(move |p| r.join(p))).filter(|p| sqlite_file(p)).take(200).collect()
+        }));
     }
 
     fn entries(&self, settings: &Settings) -> Vec<Entry> {
@@ -675,16 +667,9 @@ enum DialogResult {
     Save(Option<String>, Saved, bool),
 }
 
-fn toggle(set: &mut HashSet<String>, key: String) {
-    if !set.remove(&key) {
-        set.insert(key);
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn row(ui: &mut Ui, theme: &Theme, depth: usize, open: Option<bool>, icon: &str, label: &str, detail: &str, strong: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-    ui::row_bg(ui, theme, r, resp.id, resp.hovered(), false);
+    let (r, resp) = ui::row(ui, theme, 22.0, Sense::click(), false);
     ui::tree_item(ui, &resp, label, false, depth, open);
     let painter = ui.painter().with_clip_rect(r);
     let x = r.left() + 10.0 + depth as f32 * 14.0;
@@ -715,23 +700,9 @@ fn error(ui: &mut Ui, theme: &Theme, text: &str) {
 }
 
 fn confirm(ctx: &egui::Context, heading: &str, message: &str, ok: &str) -> Option<bool> {
-    let mut choice = None;
-    let modal = ui::modal(ctx, ("database_confirm", heading), ui::Enter::Primary, |ui, keys| {
-        ui::outline(ui);
-        ui.set_width(380.0);
-        ui.heading(heading);
+    ui::confirm(ctx, ("database_confirm", heading), 380.0, heading, ok, |ui| {
         ui.label(message);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if keys.primary(ui, ok, true) {
-                choice = Some(true);
-            }
-            if ui.button("Cancel").clicked() {
-                choice = Some(false);
-            }
-        });
-    });
-    choice.or(modal.should_close().then_some(false))
+    })
 }
 
 fn form_ui(ctx: &egui::Context, form: &mut Form) -> Option<bool> {

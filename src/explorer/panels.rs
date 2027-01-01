@@ -1,26 +1,9 @@
 use super::*;
 
 fn confirm(ctx: &egui::Context, id: &str, title: &str, text: &str, ok: RichText) -> Option<bool> {
-    let mut choice = None;
-    let modal = ui::modal(ctx, id, ui::Enter::Primary, |ui, keys| {
-        ui::outline(ui);
-        ui.set_width(340.0);
-        ui.heading(title);
+    ui::confirm(ctx, id, 340.0, title, ok, |ui| {
         ui.label(text);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if keys.primary(ui, ok, true) {
-                choice = Some(true);
-            }
-            if ui.button("Cancel").clicked() {
-                choice = Some(false);
-            }
-        });
-    });
-    if modal.should_close() {
-        choice = Some(false);
-    }
-    choice
+    })
 }
 
 impl Explorer {
@@ -233,7 +216,7 @@ impl Explorer {
             _ => self.hover_dir = None,
         }
         if let Some(pos) = ctx.pointer_latest_pos() {
-            let label = if paths.len() == 1 { name_of(&paths[0]) } else { format!("{} items", paths.len()) };
+            let label = if paths.len() == 1 { file_name(&paths[0]) } else { format!("{} items", paths.len()) };
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("explorer_drag")));
             let galley = painter.layout_no_wrap(label, FontId::proportional(crate::ui::BODY), theme.text);
             let rect = Rect::from_min_size(pos + vec2(14.0, 8.0), galley.size() + vec2(16.0, 8.0));
@@ -288,7 +271,7 @@ impl Explorer {
             }
         }
         if let Some((paths, dir)) = self.confirm_drop.clone() {
-            let text = format!("Move {} into \"{}\"?", count_text(&paths), name_of(&dir));
+            let text = format!("Move {} into \"{}\"?", count_text(&paths), file_name(&dir));
             match confirm(&ctx, "explorer_drop", "Move", &text, RichText::new("Move").color(theme.accent)) {
                 Some(true) => {
                     self.confirm_drop = None;

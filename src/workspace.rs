@@ -1,6 +1,7 @@
+use crate::util::{file_name, normalize};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const UNTITLED: &str = "Untitled (Workspace)";
@@ -39,22 +40,6 @@ pub fn resolve(roots: &[(PathBuf, String)], relative: &str) -> Option<PathBuf> {
     found.map(|(root, prefix)| root.join(&relative[prefix.len()..]))
 }
 
-fn base_name(path: &Path) -> String {
-    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
-}
-
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => drop(out.pop()),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 fn relative_to(path: &Path, base: &Path) -> Option<String> {
     let (a, b): (Vec<_>, Vec<_>) = (path.components().collect(), base.components().collect());
     if a.first() != b.first() {
@@ -88,7 +73,7 @@ impl Workspace {
         match (&self.file, self.folders.as_slice()) {
             (Some(file), _) => Some(format!("{} (Workspace)", file.file_stem().unwrap_or_default().to_string_lossy())),
             (None, []) => None,
-            (None, [one]) => Some(one.name.clone().unwrap_or_else(|| base_name(&one.path))),
+            (None, [one]) => Some(one.name.clone().unwrap_or_else(|| file_name(&one.path))),
             (None, _) => Some(UNTITLED.to_owned()),
         }
     }
@@ -109,11 +94,11 @@ impl Workspace {
     }
 
     pub fn names(&self) -> Vec<String> {
-        let base: Vec<String> = self.folders.iter().map(|f| f.name.clone().unwrap_or_else(|| base_name(&f.path))).collect();
+        let base: Vec<String> = self.folders.iter().map(|f| f.name.clone().unwrap_or_else(|| file_name(&f.path))).collect();
         base.iter()
             .zip(&self.folders)
             .map(|(name, folder)| match base.iter().filter(|n| *n == name).count() > 1 {
-                true => format!("{name} ({})", folder.path.parent().map(base_name).unwrap_or_default()),
+                true => format!("{name} ({})", folder.path.parent().map(file_name).unwrap_or_default()),
                 false => name.clone(),
             })
             .collect()
@@ -121,7 +106,7 @@ impl Workspace {
 
     pub fn find(&self, name: &str) -> Option<usize> {
         let names = self.names();
-        names.iter().position(|n| n == name).or_else(|| self.folders.iter().position(|f| f.name.as_deref().unwrap_or(&base_name(&f.path)) == name))
+        names.iter().position(|n| n == name).or_else(|| self.folders.iter().position(|f| f.name.as_deref().unwrap_or(&file_name(&f.path)) == name))
     }
 
     pub fn owner(&self, path: &Path) -> Option<usize> {

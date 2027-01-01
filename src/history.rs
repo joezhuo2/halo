@@ -1,6 +1,7 @@
 use crate::app::Halo;
 use crate::command::Command;
 use crate::editor::Encoding;
+use crate::util::file_name;
 use crate::{settings, ui};
 use eframe::egui;
 use ropey::Rope;
@@ -209,10 +210,6 @@ pub fn snapshot_text(path: &Path) -> Result<String, String> {
     Ok(encoding.decode(&bytes).0.replace("\r\n", "\n"))
 }
 
-pub fn name(path: &Path) -> String {
-    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
-}
-
 pub fn diff_args(left: &Path, right: &Path) -> Vec<String> {
     let args = ["diff", "--no-index", "--no-color", "--no-ext-diff", "--ignore-cr-at-eol", "--"].map(str::to_owned);
     let plain = |path: &Path| if cfg!(windows) { path.to_string_lossy().replace('\\', "/") } else { path.to_string_lossy().into_owned() };
@@ -269,9 +266,9 @@ fn folder_changes(left: &Path, right: &Path) -> Result<Vec<crate::search::Choice
         let shown = rel.to_string_lossy().replace('\\', "/");
         items.push(match (a.get(rel), b.get(rel)) {
             (Some(x), Some(y)) if x == y && fs::read(&l).ok() == fs::read(&r).ok() => continue,
-            (Some(_), Some(_)) => (shown.clone(), "Changed".into(), Command::OpenDiff(format!("{shown} ({} ↔ {})", name(left), name(right)), diff_args(&l, &r))),
-            (Some(_), None) => (shown, format!("Only in {}", name(left)), Command::OpenPath(l)),
-            _ => (shown, format!("Only in {}", name(right)), Command::OpenPath(r)),
+            (Some(_), Some(_)) => (shown.clone(), "Changed".into(), Command::OpenDiff(format!("{shown} ({} ↔ {})", file_name(left), file_name(right)), diff_args(&l, &r))),
+            (Some(_), None) => (shown, format!("Only in {}", file_name(left)), Command::OpenPath(l)),
+            _ => (shown, format!("Only in {}", file_name(right)), Command::OpenPath(r)),
         });
     }
     Ok(items)
@@ -327,11 +324,11 @@ impl Halo {
             CompareFile | CompareClipboard | CompareSaved => match self.editors.buffer() {
                 None => Err("Open a saved file first."),
                 Some((path, text, encoding, _)) => {
-                    let file = name(&path);
+                    let file = file_name(&path);
                     match cmd {
                         CompareFile => {
                             if let Some(other) = rfd::FileDialog::new().set_directory(path.parent().unwrap_or(&path)).pick_file() {
-                                self.compare.pair(ctx, format!("{file} ↔ {}", name(&other)), Side::Text(text), Side::File(other));
+                                self.compare.pair(ctx, format!("{file} ↔ {}", file_name(&other)), Side::Text(text), Side::File(other));
                             }
                         }
                         CompareClipboard => {
@@ -353,7 +350,7 @@ impl Halo {
                     (None, _) => Err("Select a file for compare first."),
                     (_, Err(e)) => Err(e),
                     (Some(left), Ok(right)) => {
-                        self.cmds.push(OpenDiff(format!("{} ↔ {}", name(&left), name(&right)), diff_args(&left, &right)));
+                        self.cmds.push(OpenDiff(format!("{} ↔ {}", file_name(&left), file_name(&right)), diff_args(&left, &right)));
                         Ok(())
                     }
                 }
@@ -379,7 +376,7 @@ impl Halo {
             CompareFoldersAgain => match self.compare.folders.clone() {
                 None => Err("Compare two folders first."),
                 Some((left, right)) => {
-                    let hint = format!("{} ↔ {}: select a file", name(&left), name(&right));
+                    let hint = format!("{} ↔ {}: select a file", file_name(&left), file_name(&right));
                     self.compare.job(ctx, move || Ok(Event::Folders(hint, folder_changes(&left, &right)?)));
                     Ok(())
                 }

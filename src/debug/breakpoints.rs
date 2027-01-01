@@ -159,19 +159,10 @@ impl Debug {
     pub(super) fn confirm_breakpoint_removal(&mut self, ctx: &egui::Context, marks: &mut Marks) {
         if !self.confirm_clear { return }
         let count = self.breakpoint_count(marks);
-        let mut choice = None;
-        let modal = ui::modal(ctx, "confirm_clear_breakpoints", ui::Enter::Primary, |ui, keys| {
-            ui::outline(ui);
-            ui.set_width(340.0);
-            ui.heading("Remove all breakpoints?");
+        let choice = ui::confirm(ctx, "confirm_clear_breakpoints", 340.0, "Remove all breakpoints?", "Remove All", |ui| {
             ui.label(format!("This removes {count} breakpoints."));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if keys.primary(ui, "Remove All", true) { choice = Some(true); }
-                if ui.button("Cancel").clicked() { choice = Some(false); }
-            });
         });
-        if let Some(remove) = choice.or_else(|| modal.should_close().then_some(false)) {
+        if let Some(remove) = choice {
             self.confirm_clear = false;
             if remove {
                 marks.clear();
@@ -218,13 +209,13 @@ impl Debug {
             let status = session.filter(|_| point.enabled).map(|l| l.function_status.get(&point.name).unwrap_or(&pending));
             let (r, changed, hot) = point_row(ui, theme, (&point.name, &detail), &mut point.enabled, status, tail, functions);
             marks.functions_changed |= changed;
-            if hot && hover_button(ui, theme, r, 0, icons::X, "Remove Function Breakpoint") {
+            if hot && ui::hover_button(ui, theme, r, 0, icons::X, "Remove Function Breakpoint") {
                 removed = Some(i);
             }
-            if hot && condition && hover_button(ui, theme, r, 1, icons::PENCIL_SIMPLE, "Edit Condition") {
+            if hot && condition && ui::hover_button(ui, theme, r, 1, icons::PENCIL_SIMPLE, "Edit Condition") {
                 self.editing = Some(Editing::FunctionCondition(point.name.clone(), Ask::Condition, point.condition.clone()));
             }
-            if hot && hit && hover_button(ui, theme, r, 1 + usize::from(condition), icons::HASH, "Edit Hit Count") {
+            if hot && hit && ui::hover_button(ui, theme, r, 1 + usize::from(condition), icons::HASH, "Edit Hit Count") {
                 self.editing = Some(Editing::FunctionCondition(point.name.clone(), Ask::Hit, point.hit.clone()));
             }
             if let Some(Editing::FunctionCondition(name, ask, text)) = &mut self.editing && name == &point.name {
@@ -252,7 +243,7 @@ impl Debug {
                 let status = point.enabled.then_some(&point.status);
                 let (r, toggled, hot) = point_row(ui, theme, (&point.name, &detail), &mut point.enabled, status, 24.0, true);
                 changed |= toggled;
-                if hot && hover_button(ui, theme, r, 0, icons::X, "Remove Data Breakpoint") {
+                if hot && ui::hover_button(ui, theme, r, 0, icons::X, "Remove Data Breakpoint") {
                     removed = Some(point.id.clone());
                 }
             }

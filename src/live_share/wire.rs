@@ -1,3 +1,4 @@
+use crate::util::{hex, unhex};
 use super::ot::Op;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
@@ -67,25 +68,6 @@ impl Frames {
         self.buf.drain(..4 + len);
         Ok(Some(body))
     }
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
-    if text.len() != N * 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut out = [0u8; N];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(out)
-}
-
-pub fn same<const N: usize>(a: &[u8; N], b: &[u8; N]) -> bool {
-    std::hint::black_box(a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y))) == 0
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -248,7 +230,7 @@ mod tests {
         assert_eq!(clean_name("  Ann\u{1b}[31m\u{202e}\n "), "Ann[31m");
         assert_eq!(clean_name("\u{7}\t"), "Guest");
         assert_eq!(clean_name(&"x".repeat(100)).len(), 40);
-        assert!(same(&[1u8; 16], &[1u8; 16]) && !same(&[1u8; 16], &[[1u8; 15].as_slice(), &[2]].concat().try_into().unwrap()));
+        assert!(crate::util::same_secret(&[1u8; 16], &[1u8; 16]) && !crate::util::same_secret(&[1u8; 16], &[[1u8; 15].as_slice(), &[2]].concat().try_into().unwrap()));
         assert_eq!(unhex::<2>("0aFf"), Some([10, 255]));
         assert_eq!(unhex::<2>("0aF"), None);
     }

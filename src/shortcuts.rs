@@ -329,7 +329,7 @@ mod tests {
         let alt_s = [k(Modifiers::ALT, Key::S)];
         change(&mut entries, &save, &alt_s, "editorTextFocus");
         assert_eq!(entries.len(), 2);
-        assert_eq!((entries[0].key.as_str(), entries[0].command.as_str(), entries[0].when.as_str()), ("ctrl+s", "-save", command::SEND_TO_SHELL));
+        assert_eq!((entries[0].key.as_str(), entries[0].command.as_str(), entries[0].when.as_str()), ("ctrl+s", "-save", command::keys::SEND_TO_SHELL));
         assert_eq!((entries[1].key.as_str(), entries[1].command.as_str(), entries[1].when.as_str()), ("alt+s", "save", "editorTextFocus"));
         let mut user = save.clone();
         user.user = Some(1);

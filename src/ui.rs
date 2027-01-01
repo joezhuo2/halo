@@ -1,7 +1,7 @@
 use crate::command::Command;
 pub use crate::notifications::Severity;
 use crate::theme::Theme;
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Rect, Response, Sense, Ui, Vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Rect, Response, Sense, Stroke, Ui, Vec2};
 
 pub use egui_phosphor::regular as icons;
 pub use eframe::egui::accesskit::Role;
@@ -168,6 +168,26 @@ impl DialogKeys {
     pub fn choice(&self, ui: &mut Ui, label: &str, primary: bool) -> bool {
         if primary { self.primary(ui, label, true) } else { ui.button(label).clicked() }
     }
+}
+
+pub fn confirm(ctx: &egui::Context, id: impl egui::AsId, width: f32, title: &str, ok: impl Into<egui::WidgetText>, body: impl FnOnce(&mut Ui)) -> Option<bool> {
+    let mut choice = None;
+    let modal = modal(ctx, id, Enter::Primary, |ui, keys| {
+        outline(ui);
+        ui.set_width(width);
+        ui.heading(title);
+        body(ui);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if keys.primary(ui, ok, true) {
+                choice = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                choice = Some(false);
+            }
+        });
+    });
+    choice.or(modal.should_close().then_some(false))
 }
 
 pub fn outline(ui: &mut Ui) {
@@ -376,6 +396,33 @@ pub fn row_bg(ui: &Ui, theme: &Theme, rect: Rect, id: Id, hovered: bool, selecte
     focus_ring(ui, theme, rect, id);
 }
 
+pub fn row(ui: &mut Ui, theme: &Theme, height: f32, sense: Sense, selected: bool) -> (Rect, Response) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+    row_bg(ui, theme, rect, resp.id, resp.hovered(), selected);
+    (rect, resp)
+}
+
+pub fn bar_bg(painter: &egui::Painter, theme: &Theme, bar: Rect) {
+    painter.rect_filled(bar, CornerRadius::ZERO, theme.panel);
+    painter.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
+}
+
+pub fn rule(ui: &mut Ui, theme: &Theme) {
+    let width = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
+    let (line, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), Sense::hover());
+    ui.painter().rect_filled(line, CornerRadius::ZERO, theme.border);
+}
+
+pub fn match_count(theme: &Theme, empty: bool, failed: bool, count: usize, current: Option<usize>) -> (String, Color32) {
+    match (empty, count, current) {
+        (true, ..) => (String::new(), theme.text_dim),
+        _ if failed => ("Bad pattern".to_owned(), theme.error),
+        (_, 0, _) => ("No results".to_owned(), theme.error),
+        (_, n, Some(i)) => (format!("{} of {n}", i + 1), theme.text_dim),
+        (_, n, None) => (format!("{n} found"), theme.text_dim),
+    }
+}
+
 pub fn focus_ring(ui: &Ui, theme: &Theme, rect: Rect, id: Id) {
     crate::a11y::mark(ui, id);
     if ui.memory(|m| m.has_focus(id)) {
@@ -451,6 +498,12 @@ pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: &str, size: f32, active: bo
     }
     access(ui, resp.id, Role::Button, tip, |_| {});
     if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+}
+
+pub fn hover_button(ui: &mut Ui, theme: &Theme, r: Rect, slot: usize, icon: &str, tip: &str) -> bool {
+    let rect = Rect::from_center_size(egui::pos2(r.right() - 14.0 - slot as f32 * 22.0, r.center().y), egui::vec2(20.0, 20.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    icon_button(&mut child, theme, icon, 20.0, false, tip).clicked()
 }
 
 pub fn tabs(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize) -> Option<usize> {

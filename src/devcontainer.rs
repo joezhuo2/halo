@@ -5,6 +5,7 @@ use crate::remote::proto;
 use crate::settings::ShellProfile;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::{path_key, read_json, shell_quote, strings};
 use eframe::egui::{self, RichText, ScrollArea, Ui};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -33,11 +34,6 @@ impl Op {
             Op::ReopenLocal => "Dev Containers: Reopen Folder Locally",
             Op::Rebuild => "Dev Containers: Rebuild Container",
         }
-    }
-
-    pub fn id(self) -> String {
-        let name = format!("{self:?}");
-        name[..1].to_lowercase() + &name[1..]
     }
 }
 
@@ -203,10 +199,6 @@ fn host(path: &Path) -> String {
     crate::wsl::shell_path(path)
 }
 
-fn strings(args: &[&str]) -> Vec<String> {
-    args.iter().map(|a| (*a).to_owned()).collect()
-}
-
 fn slug(name: &str) -> String {
     let mapped: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let cut: String = mapped.trim_matches('-').chars().take(24).collect();
@@ -265,7 +257,7 @@ fn wide(args: &[String]) -> Vec<String> {
 fn word(arg: &str) -> String {
     match !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c)) {
         true => arg.to_owned(),
-        false => format!("'{}'", arg.replace('\'', "'\\''")),
+        false => shell_quote(arg),
     }
 }
 
@@ -378,22 +370,13 @@ fn store() -> PathBuf {
     crate::settings::dir().join("devcontainers.json")
 }
 
-fn folder_key(folder: &Path) -> String {
-    let key = folder.to_string_lossy().replace('\\', "/");
-    if cfg!(windows) { key.to_lowercase() } else { key }
-}
-
-fn read_store(path: &Path) -> BTreeMap<String, String> {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
-}
-
 pub fn confirmed(path: &Path, folder: &Path, digest: &str) -> bool {
-    read_store(path).get(&folder_key(folder)).is_some_and(|d| d == digest)
+    read_json::<BTreeMap<String, String>>(path).get(&path_key(folder)).is_some_and(|d| d == digest)
 }
 
 pub fn remember(path: &Path, folder: &Path, digest: &str) {
-    let mut all = read_store(path);
-    all.insert(folder_key(folder), digest.to_owned());
+    let mut all: BTreeMap<String, String> = read_json(path);
+    all.insert(path_key(folder), digest.to_owned());
     crate::settings::write(path, &all);
 }
 
@@ -641,11 +624,8 @@ impl Halo {
     fn dev_confirm_ui(&mut self, ctx: &egui::Context) -> Option<bool> {
         let theme = self.theme.clone();
         let (plan, rebuild) = self.dev.confirm.as_ref()?;
-        let mut choice = None;
-        let modal = ui::modal(ctx, "devcontainer_confirm", ui::Enter::Primary, |ui, keys| {
-            ui::outline(ui);
-            ui.set_width(560.0);
-            ui.heading(if *rebuild { "Rebuild the dev container?" } else { "Reopen in a dev container?" });
+        let title = if *rebuild { "Rebuild the dev container?" } else { "Reopen in a dev container?" };
+        ui::confirm(ctx, "devcontainer_confirm", 560.0, title, if *rebuild { "Rebuild" } else { "Build and Run" }, |ui| {
             ui.add(egui::Label::new(format!("Halo will run these commands, taken from {}. They run with your Docker access, and {} is mounted into the container.", plan.file.display(), plan.folder.display())).wrap());
             ui.add_space(6.0);
             ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
@@ -656,17 +636,7 @@ impl Halo {
                     ui.add(egui::Label::new(RichText::new(note).size(ui::NOTE).color(theme.warning)).wrap());
                 }
             });
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if keys.primary(ui, if *rebuild { "Rebuild" } else { "Build and Run" }, true) {
-                    choice = Some(true);
-                }
-                if ui.button("Cancel").clicked() {
-                    choice = Some(false);
-                }
-            });
-        });
-        choice.or(modal.should_close().then_some(false))
+        })
     }
 
     pub(crate) fn devcontainer_status(&mut self, ui: &mut Ui, theme: &Theme) {

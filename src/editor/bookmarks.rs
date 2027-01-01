@@ -84,7 +84,7 @@ impl Bookmarks {
 
     pub fn choices(&self) -> Vec<crate::search::Choice> {
         let item = |path: &PathBuf, b: &Bookmark| {
-            let place = format!("{}:{}", crate::history::name(path), b.line + 1);
+            let place = format!("{}:{}", crate::util::file_name(path), b.line + 1);
             let label = if b.label.is_empty() { place } else { format!("{} ({place})", b.label) };
             (label, path.to_string_lossy().into_owned(), Command::GoToBookmark(path.clone(), b.line))
         };

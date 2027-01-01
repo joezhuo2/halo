@@ -1,8 +1,9 @@
 use crate::command::Command;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::{lock, unix_now};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Modifiers, Rect, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 const HISTORY: usize = 100;
 const SHOWN: usize = 3;
@@ -174,10 +175,6 @@ impl Store {
 static STORE: Mutex<Store> = Mutex::new(Store::new());
 static REPAINT: Mutex<Option<egui::Context>> = Mutex::new(None);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub fn touch() {
     if let Some(ctx) = &*lock(&REPAINT) {
         ctx.request_repaint();
@@ -186,7 +183,7 @@ pub fn touch() {
 
 pub fn push(severity: Severity, text: String, actions: Vec<(String, Command)>) -> u64 {
     crate::output::log("Halo", format!("[{}] {text}", severity.label()));
-    let id = lock(&STORE).add(severity, text, actions, None, crate::output::now());
+    let id = lock(&STORE).add(severity, text, actions, None, unix_now());
     touch();
     id
 }
@@ -213,7 +210,7 @@ pub struct Progress(u64);
 
 pub fn progress(title: String) -> Progress {
     crate::output::log("Halo", format!("[info] {title}"));
-    let id = lock(&STORE).add(Severity::Info, title, vec![], Some((None, State::Running)), crate::output::now());
+    let id = lock(&STORE).add(Severity::Info, title, vec![], Some((None, State::Running)), unix_now());
     touch();
     Progress(id)
 }

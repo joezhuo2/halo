@@ -1,10 +1,11 @@
+use crate::util::{background, drain};
 use eframe::egui;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 const LIMIT: usize = 24_000;
@@ -21,14 +22,9 @@ pub struct Job {
 
 impl Job {
     pub fn start(top: &Path, staged: bool, ctx: &egui::Context) -> Self {
-        let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let (top, flag, ctx) = (top.to_owned(), cancel.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let result = diff(&top, staged).and_then(|diff| run(&top, invocation(&top)?, &format!("{PROMPT}{diff}"), &flag));
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
+        let (top, flag) = (top.to_owned(), cancel.clone());
+        let rx = background(ctx, move || diff(&top, staged).and_then(|diff| run(&top, invocation(&top)?, &format!("{PROMPT}{diff}"), &flag)));
         Self { rx, cancel }
     }
 
@@ -105,15 +101,8 @@ pub(crate) fn run(top: &Path, (program, args): (String, Vec<String>), input: &st
         .map_err(|e| format!("Could not run {program}: {e}"))?;
     let (mut stdin, input) = (child.stdin.take(), input.to_owned());
     std::thread::spawn(move || stdin.as_mut().map(|s| s.write_all(input.as_bytes())));
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut bytes = vec![];
-            pipe.map(|mut p| p.read_to_end(&mut bytes));
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
-    };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
@@ -124,7 +113,7 @@ pub(crate) fn run(top: &Path, (program, args): (String, Vec<String>), input: &st
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    let [out, err] = [out, err].map(|text| String::from_utf8_lossy(&text.join().unwrap_or_default()).into_owned());
     crate::output::log("Git", format!("$ {program} {} (AI) exit {}", args.join(" "), status.code().unwrap_or(-1)));
     if !status.success() {
         let reason = err.lines().chain(out.lines()).rfind(|l| !l.trim().is_empty()).unwrap_or("no output");

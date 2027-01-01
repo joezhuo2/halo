@@ -4,11 +4,12 @@ use crate::settings::Settings;
 use crate::terminal::Terminal;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::{background, shell_quote};
 use crate::worktrees::{self, Held, Tree};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
 const BLOCK_ACTIONS: [(&str, &str); 4] = [(icons::CHECK, "Apply in Editor"), (icons::TEXT_INDENT, "Insert at Cursor"), (icons::COPY, "Copy"), (icons::FILE_PLUS, "New File")];
@@ -68,8 +69,7 @@ type Launch = (String, Vec<String>, Vec<(String, String)>);
 fn launch(cli: &str, folder: Option<&Path>, cwd: Option<&Path>, user: &Map<String, Value>) -> Launch {
     let (args, env) = crate::mcp::for_cli(cli, user, folder);
     if cwd.and_then(crate::wsl::parse).is_some() {
-        let sh = |a: &str| format!("'{}'", a.replace('\'', r"'\''"));
-        let line: String = env.iter().map(|(k, v)| format!("{k}={} ", sh(v))).chain([cli.to_owned()]).chain(args.iter().map(|a| format!(" {}", sh(a)))).collect();
+        let line: String = env.iter().map(|(k, v)| format!("{k}={} ", shell_quote(v))).chain([cli.to_owned()]).chain(args.iter().map(|a| format!(" {}", shell_quote(a)))).collect();
         let (program, args) = crate::wsl::wrap(cwd, "bash", &["-lic".into(), line]);
         (program, native(&args), vec![])
     } else if let Some(exe) = locate(cli) {
@@ -268,24 +268,13 @@ impl AiPanel {
         if self.making.is_some() {
             return;
         }
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(worktrees::create(&dir, CLIS[cli].1));
-            ctx.request_repaint();
-        });
+        let rx = background(ctx, move || worktrees::create(&dir, CLIS[cli].1));
         self.making = Some((cli, rx));
     }
 
     fn find_kept(&mut self, cwd: Option<&Path>, ctx: &egui::Context) {
         let Some(dir) = cwd.map(Path::to_path_buf).filter(|_| self.listing.is_none()) else { return };
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(worktrees::list(&dir));
-            ctx.request_repaint();
-        });
-        self.listing = Some(rx);
+        self.listing = Some(background(ctx, move || worktrees::list(&dir)));
     }
 
     fn open_tree(&mut self, cli: usize, tree: Tree) {
@@ -421,25 +410,9 @@ impl AiPanel {
 
     fn gemini_dialog(&mut self, ctx: &egui::Context) {
         let Some((path, text, count)) = self.gemini.clone() else { return };
-        let mut choice = None;
-        let modal = ui::modal(ctx, "mcp_gemini", ui::Enter::Primary, |ui, keys| {
-            ui::outline(ui);
-            ui.set_width(420.0);
-            ui.heading("Write MCP servers to Gemini");
+        let choice = ui::confirm(ctx, "mcp_gemini", 420.0, "Write MCP servers to Gemini", "Write", |ui| {
             ui.label(format!("Add {count} MCP servers to {}? Its other settings are kept, but comments in it are removed.", path.display()));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if keys.primary(ui, "Write", true) {
-                    choice = Some(true);
-                }
-                if ui.button("Cancel").clicked() {
-                    choice = Some(false);
-                }
-            });
         });
-        if choice.is_none() && modal.should_close() {
-            choice = Some(false);
-        }
         if let Some(write) = choice {
             self.gemini = None;
             if write {

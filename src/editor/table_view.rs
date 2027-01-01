@@ -45,6 +45,13 @@ pub fn delimiter(path: Option<&Path>, text: &str) -> char {
     [',', ';', '\t', '|'].into_iter().max_by_key(|d| (first.matches(*d).count(), *d == ',')).unwrap_or(',')
 }
 
+pub fn next_sort(sort: Option<(usize, bool)>, column: usize) -> Option<(usize, bool)> {
+    match sort {
+        Some((s, descending)) if s == column => (!descending).then_some((column, true)),
+        _ => Some((column, false)),
+    }
+}
+
 pub fn parse(text: &str, delim: char) -> Vec<Vec<String>> {
     let (mut rows, mut row, mut field) = (vec![], vec![], String::new());
     let (mut quoted, mut chars) = (false, text.chars().peekable());
@@ -193,11 +200,7 @@ impl TableView {
             });
         });
         if let Some(c) = clicked {
-            self.sort = match self.sort {
-                Some((s, false)) if s == c => Some((c, true)),
-                Some((s, true)) if s == c => None,
-                _ => Some((c, false)),
-            };
+            self.sort = next_sort(self.sort, c);
             self.resort();
         }
     }

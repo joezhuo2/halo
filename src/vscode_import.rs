@@ -2,6 +2,7 @@ use crate::command::{self, Command, Entry};
 use crate::layers::{self, Layer};
 use crate::settings::{self, Settings};
 use crate::theme::Theme;
+use crate::util::background;
 use crate::when::Expr;
 use crate::{jsonc, shortcuts, ui};
 use eframe::egui::{self, FontId, RichText, ScrollArea, Sense, Ui, vec2};
@@ -10,7 +11,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
 type Library = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -685,16 +686,6 @@ pub(crate) struct Dialog {
     at: usize,
     on: [bool; 3],
     replace: bool,
-}
-
-fn background<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
-    let (tx, rx) = channel();
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let _ = tx.send(work());
-        ctx.request_repaint();
-    });
-    rx
 }
 
 impl Dialog {

@@ -1,0 +1,502 @@
+use super::*;
+
+#[test]
+fn marks_the_same_lines_as_a_diff_of_the_whole_file() {
+    let mut seed = 3u64;
+    let mut next = |limit: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % limit
+    };
+    for round in 0..300 {
+        let kinds = ["}\n", "\n", "    x();\n", "    é();\n", "fn f() {\n", "a b\n"];
+        let count = next(900);
+        let mut old: Vec<String> = (0..count).map(|_| kinds[next(kinds.len())].to_owned()).collect();
+        old.push(["", "end"][next(2)].to_owned());
+        let mut new = old.clone();
+        for _ in 0..next(4) {
+            let at = next(new.len());
+            match next(4) {
+                0 => new.insert(at, kinds[next(kinds.len())].to_owned()),
+                1 => drop(new.drain(at..(at + next(9)).min(new.len() - 1).max(at))),
+                2 => new[at] = new[at].replacen(['x', ' '], "yy", 1),
+                _ => (0..next(5)).for_each(|k| new.insert(at, format!("    n{k}\n"))),
+            }
+        }
+        let (old, new) = (old.concat(), new.concat());
+        let mut whole = vec![];
+        for hunk in crate::editor::diff::lines_with(&old, &new, false) {
+            let kind = if hunk.left.is_empty() { LineChange::Added } else { LineChange::Modified };
+            match hunk.right.is_empty() {
+                true => whole.push((hunk.right.start, LineChange::Deleted, false)),
+                false => whole.extend(hunk.right.map(|line| (line, kind, false))),
+            }
+        }
+        let marks = mark(&Base::Text { head: old.clone(), index: None }, &Rope::from_str(&new));
+        assert_eq!(*marks, whole, "round {round}\n{old}\n---\n{new}");
+    }
+}
+
+#[test]
+fn parses_porcelain_entries_and_renames() {
+    let text = "## main...origin/main [ahead 1]\0 M src/a.rs\0?? new.txt\0R  b.rs\0old.rs\0!! target/\0UU c.rs\0 D gone.rs\0AM both.rs\0";
+    let (branch, tracking, files) = parse_status(text);
+    assert_eq!(branch.as_deref(), Some("main"));
+    assert_eq!(tracking, Some((1, 0)));
+    assert_eq!(parse_tracking("## dev...origin/dev [ahead 12, behind 3]"), Some((12, 3)));
+    assert_eq!(parse_tracking("## dev...origin/dev"), Some((0, 0)));
+    assert_eq!(parse_tracking("## dev"), None);
+    assert_eq!(parse_tracking("## dev...origin/dev [gone]"), None);
+    assert_eq!(parse_branch("## No commits yet on main...origin/main [gone]").as_deref(), Some("main"));
+    assert_eq!(parse_branch("## No commits yet on main").as_deref(), Some("main"));
+    use FileState::*;
+    let entry = |path: &str, state, staged, unstaged| Entry { path: path.into(), state, staged, unstaged };
+    assert_eq!(
+        files,
+        vec![
+            entry("src/a.rs", Modified, None, Some(Modified)),
+            entry("new.txt", Added, None, Some(Added)),
+            entry("b.rs", Modified, Some(Modified), None),
+            entry("target/", Ignored, None, None),
+            entry("c.rs", Conflicted, None, Some(Conflicted)),
+            entry("gone.rs", Deleted, None, Some(Deleted)),
+            entry("both.rs", Added, Some(Added), Some(Modified)),
+        ]
+    );
+    assert_eq!(parse_branch("## No commits yet on dev").as_deref(), Some("dev"));
+    assert_eq!(parse_branch("## HEAD (no branch)"), None);
+}
+
+#[test]
+fn parses_diff_hunks() {
+    let text = "@@ -3,0 +4,2 @@ ctx\n+a\n+b\n@@ -10 +12 @@\n-x\n+y\n@@ -20,3 +21,0 @@\n-a\n";
+    assert_eq!(
+        parse_diff(text),
+        vec![
+            (3, LineChange::Added),
+            (4, LineChange::Added),
+            (11, LineChange::Modified),
+            (21, LineChange::Deleted),
+        ]
+    );
+}
+
+#[test]
+fn reads_a_real_repository() {
+    let dir = std::env::temp_dir().join(format!("halo-git-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let git = |args: &[&str]| run(&dir, args).unwrap();
+    git(&["init", "-q", "-b", "trunk"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(dir.join("sub/a.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(dir.join(".gitignore"), "out/\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+    std::fs::write(dir.join("sub/a.txt"), "one\nTWO\nthree\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "x").unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::fs::write(dir.join("out/o.bin"), "x").unwrap();
+
+    let status = load_status(&dir.join("sub"), None, false, 10, &|_| {}).unwrap();
+    assert_eq!(status.branch, "trunk");
+    assert!(status.nested);
+    let paths = |list: &[Change]| list.iter().map(|c| c.path.clone()).collect::<Vec<_>>();
+    assert!(status.staged.is_empty());
+    assert_eq!(paths(&status.unstaged), ["sub/a.txt", "new.txt"]);
+    git(&["add", "-A", "--", "new.txt"]);
+    let staged = load_status(&dir, None, false, 10, &|_| {}).unwrap();
+    assert!(!staged.nested);
+    assert_eq!(staged.staged, [Change { path: "new.txt".into(), state: FileState::Added }]);
+    assert_eq!(paths(&staged.unstaged), ["sub/a.txt"]);
+    git(&["reset", "-q", "--", "new.txt"]);
+    assert!(exec(&dir, &["commit", "-q", "-m", "nothing staged"]).is_err());
+    let mut g = Git::new();
+    g.status = Some(status);
+    assert_eq!(g.state(&dir.join("sub/a.txt")), Some(FileState::Modified));
+    assert_eq!(g.state(&dir.join("sub")), Some(FileState::Modified));
+    assert_eq!(g.state(&dir.join("new.txt")), Some(FileState::Added));
+    assert_eq!(g.state(&dir.join("out/o.bin")), Some(FileState::Ignored));
+    assert_eq!(g.state(&dir.join(".gitignore")), None);
+
+    let diff = git(&["diff", "--no-color", "-U0", "HEAD", "--", "sub/a.txt"]);
+    assert_eq!(parse_diff(&diff), vec![(1, LineChange::Modified), (2, LineChange::Modified)]);
+    let marked = mark_staged(parse_diff(&diff), &[(2, LineChange::Modified)]);
+    assert_eq!(marked, vec![(1, LineChange::Modified, true), (2, LineChange::Modified, false)]);
+    assert!(load_status(&std::env::temp_dir(), None, false, 10, &|_| {}).is_err() || std::env::temp_dir().join(".git").exists());
+
+    let ctx = egui::Context::default();
+    let mut g = Git::new();
+    g.set_roots(vec![dir.clone()], &ctx);
+    g.wait(|g| !g.loading() && g.top().is_some());
+    assert_eq!(g.error(), None);
+    std::fs::write(dir.join(".git/index"), "broken").unwrap();
+    g.refresh(&ctx);
+    g.wait(|g| !g.loading() && g.error().is_some());
+    assert!(g.top().is_some(), "the last good status stays on screen");
+    std::fs::remove_file(dir.join(".git/index")).unwrap();
+    git(&["reset", "-q"]);
+    g.refresh(&ctx);
+    g.wait(|g| !g.loading() && g.error().is_none());
+
+    g.stage(&["new.txt".into()]);
+    assert_eq!(paths(g.changes(true)), ["new.txt"], "the row moves before git answers");
+    assert_eq!(paths(g.changes(false)), ["sub/a.txt"]);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert_eq!(g.changes(true), [Change { path: "new.txt".into(), state: FileState::Added }]);
+    g.unstage(&[]);
+    assert!(g.changes(true).is_empty());
+    assert_eq!(paths(g.changes(false)), ["sub/a.txt", "new.txt"]);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert_eq!(paths(g.changes(false)), ["sub/a.txt", "new.txt"]);
+
+    let nap = ["-c", "alias.nap=!sleep 5", "nap"];
+    let started = std::time::Instant::now();
+    let error = command_within("git", &dir, &nap, Some(Duration::from_millis(300)), &[]).unwrap_err();
+    assert!(error.contains("did not finish") && started.elapsed() < Duration::from_secs(4), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn marks_follow_the_buffer_queued_stages_all_land_and_outside_changes_are_seen() {
+    let dir = std::env::temp_dir().join(format!("halo-git-live-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| exec(&dir, args).unwrap();
+    git(&["init", "-q", "-b", "trunk"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    let file = dir.join("a.txt");
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.join(name), "one\ntwo\nthree\n").unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+    let ctx = egui::Context::default();
+    let mut g = Git::new();
+    g.set_roots(vec![dir.clone()], &ctx);
+    g.wait(|g| !g.loading() && g.top().is_some());
+
+    let mut text = Rope::from_str("one\ntwo\nthree\n");
+    g.wait(|g| g.line_changes(&file, &text).is_some());
+    assert!(g.line_changes(&file, &text).unwrap().is_empty());
+    text.insert(4, "new\n");
+    assert_eq!(*g.line_changes(&file, &text).unwrap(), [(1, LineChange::Added, false)], "marks change in the frame of the edit, before a save");
+    text.remove(8..12);
+    assert_eq!(*g.line_changes(&file, &text).unwrap(), [(1, LineChange::Modified, false)]);
+    let fresh = Rope::from_str("x\n");
+    g.wait(|g| g.line_changes(&dir.join("untracked.txt"), &fresh).is_some_and(|c| c.is_empty()));
+
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.join(name), "one\nnew\nthree\n").unwrap();
+    }
+    g.refresh(&ctx);
+    g.wait(|g| !g.loading() && g.changes(false).len() == 3);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        g.stage(&[name.into()]);
+    }
+    assert_eq!((g.changes(true).len(), g.changes(false).len()), (3, 0));
+    g.wait(|g| !g.busy() && !g.loading());
+    assert_eq!((g.changes(true).len(), g.changes(false).len()), (3, 0));
+    g.wait(|g| *g.line_changes(&file, &text).unwrap() == [(1, LineChange::Modified, true)]);
+    g.commit("all three");
+    assert!(g.changes(true).is_empty(), "the rows leave before git answers");
+    g.wait(|g| !g.busy() && !g.loading());
+    assert_eq!((g.error(), g.log()[0].subject.as_str()), (None, "all three"));
+    g.wait(|g| g.line_changes(&file, &text).unwrap().is_empty());
+
+    std::fs::write(dir.join("b.txt"), "again\n").unwrap();
+    g.refresh(&ctx);
+    g.wait(|g| !g.loading() && g.changes(false).len() == 1);
+    std::fs::write(dir.join(".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(dir.join(".git/hooks/pre-commit"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    g.commit("refused");
+    g.wait(|g| !g.busy() && !g.loading());
+    assert_eq!(g.changes(true).len() + g.changes(false).len(), 1, "a refused commit brings the rows back");
+
+    g.watch(Some(Duration::from_millis(200)), &ctx);
+    std::thread::sleep(Duration::from_millis(2500));
+    g.poll();
+    g.take_outside();
+    std::fs::write(dir.join("outside.txt"), "x").unwrap();
+    g.wait(|g| g.changes(false).iter().any(|c| c.path == "outside.txt"));
+    assert!(g.take_outside());
+    drop(g);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pages_the_commit_log() {
+    let dir = std::env::temp_dir().join(format!("halo-git-page-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| exec(&dir, args).unwrap();
+    git(&["init", "-q", "-b", "trunk"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    for n in 0..25 {
+        git(&["commit", "-q", "--allow-empty", "-m", &format!("c{n}")]);
+    }
+    let subjects = |log: &[Commit]| log.iter().map(|c| c.subject.clone()).collect::<Vec<_>>();
+    let names = |range: std::ops::Range<usize>| range.rev().map(|n| format!("c{n}")).collect::<Vec<_>>();
+    let status = load_status(&dir, None, false, LOG_FIRST, &|_| {}).unwrap();
+    assert_eq!((subjects(&status.log), status.more), (names(15..25), true));
+    let next = log_page(&dir, false, LOG_FIRST, LOG_PAGE);
+    assert_eq!(subjects(&next), names(0..15));
+
+    let mut g = Git::new();
+    (g.status, g.page, g.paging) = (Some(status), 5, true);
+    g.tx.send(Msg::Page(4, next.clone())).unwrap();
+    g.poll();
+    assert_eq!((g.log().len(), g.paging), (10, true));
+    g.tx.send(Msg::Page(5, next)).unwrap();
+    g.poll();
+    assert_eq!((subjects(g.log()), g.paging), (names(0..25), false));
+    assert!(!g.status.as_ref().unwrap().more && g.log().iter().all(|c| c.col == 0 && c.through.is_empty()));
+    g.select(None, &egui::Context::default());
+    assert!(g.log().is_empty() && g.page == 6);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lays_out_lanes_and_parses_commit_files() {
+    let text = "a\x1fc\x1fme\x1fnow\x1fHEAD -> main\x1flocal\nb\x1fc\x1fyou\x1fnow\x1forigin/main\x1fremote\n\
+                m\x1fc x\x1fme\x1fnow\x1f\x1fmerge\nx\x1fd\x1fme\x1fnow\x1f\x1fside\nc\x1fd\x1fme\x1fnow\x1f\x1fbase\nd\x1f\x1fme\x1fnow\x1f\x1froot\n";
+    let log = parse_log(text);
+    let lanes = |i: usize| (log[i].col, log[i].up.clone(), log[i].through.clone(), log[i].down.clone());
+    assert_eq!(log[0].refs, "HEAD -> main");
+    assert_eq!(log[5].subject, "root");
+    assert_eq!(lanes(0), (0, vec![], vec![], vec![0]));
+    assert_eq!(lanes(1), (1, vec![], vec![0], vec![0]));
+    assert_eq!(lanes(2), (1, vec![], vec![0], vec![0, 1]));
+    assert_eq!(lanes(3), (1, vec![1], vec![0], vec![1]));
+    assert_eq!(lanes(4), (0, vec![0], vec![1], vec![1]));
+    assert_eq!(lanes(5), (1, vec![1], vec![], vec![]));
+
+    let json = r#"[{"headRefName":"fix","isDraft":false,"mergeable":"CONFLICTING","number":7,"reviewDecision":"","title":"Fix it"}]"#;
+    let prs: Vec<Pr> = serde_json::from_str(json).unwrap();
+    assert_eq!((prs[0].number, prs[0].head_ref_name.as_str(), prs[0].mergeable.as_str()), (7, "fix", "CONFLICTING"));
+
+    let files = parse_name_status("M\0src/a.rs\0A\0new.txt\0R100\0old.rs\0b.rs\0D\0gone.rs\0");
+    let expect = [("src/a.rs", FileState::Modified), ("new.txt", FileState::Added), ("b.rs", FileState::Modified), ("gone.rs", FileState::Deleted)];
+    assert_eq!(files, expect.map(|(path, state)| Change { path: path.into(), state }));
+}
+
+#[test]
+fn marks_incoming_and_outgoing_commits() {
+    assert_eq!(parse_sides("<a\n>b\n\nc\n<\n"), HashMap::from([("a".into(), false), ("b".into(), true)]));
+    let base = std::env::temp_dir().join(format!("halo-git-sides-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, remote) = (base.join("work"), base.join("remote.git"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&remote).unwrap();
+    exec(&remote, &["init", "-q", "--bare"]).unwrap();
+    let git = |args: &[&str]| exec(&dir, args).unwrap();
+    git(&["init", "-q", "-b", "trunk"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    assert!(load_status(&dir, None, false, 10, &|_| {}).unwrap().unsynced.is_empty());
+    git(&["push", "-q", "-u", "origin", "trunk"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "remote only"]);
+    git(&["push", "-q"]);
+    git(&["reset", "-q", "--hard", "HEAD~1"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "local only"]);
+    let status = load_status(&dir, None, false, 10, &|_| {}).unwrap();
+    assert_eq!(status.tracking, Some((1, 1)));
+    let side = |subject: &str| status.log.iter().find(|c| c.subject == subject).and_then(|c| status.unsynced.get(&c.hash).copied());
+    assert_eq!((side("remote only"), side("local only"), side("base")), (Some(true), Some(false), None));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_mixed_discard_restores_tracked_files_and_takes_names_literally() {
+    let dir = std::env::temp_dir().join(format!("halo-git-mixed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| exec(&dir, args).unwrap();
+    run(&["init", "-q", "-b", "trunk"]);
+    run(&["config", "user.email", "t@example.com"]);
+    run(&["config", "user.name", "t"]);
+    run(&["config", "core.autocrlf", "false"]);
+    let many: Vec<String> = (0..250).map(|i| format!("m{i}.txt")).collect();
+    for name in ["[id].txt", "i.txt", "caf\u{e9}.txt"].into_iter().chain(many.iter().map(String::as_str)) {
+        std::fs::write(dir.join(name), "one").unwrap();
+    }
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "init"]);
+    assert!(crate::search::list_files(&dir).contains(&"caf\u{e9}.txt".to_owned()));
+    for name in ["[id].txt", "i.txt", "new.txt"].into_iter().chain(many.iter().map(String::as_str)) {
+        std::fs::write(dir.join(name), "two").unwrap();
+    }
+    let ctx = egui::Context::default();
+    let mut g = Git::new();
+    g.set_roots(vec![dir.clone()], &ctx);
+    g.wait(|g| g.changes(false).len() == 253);
+    g.discard(&["[id].txt".into(), "new.txt".into()]);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(false).len() == 251);
+    assert_eq!(g.error(), None);
+    assert_eq!(g.take_trashed().len(), 1);
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!((read("[id].txt").as_str(), read("i.txt").as_str(), dir.join("new.txt").exists()), ("one", "two", false));
+    g.stage(&many);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(true).len() == 250);
+    g.unstage(&[]);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(true).is_empty());
+    g.discard(&[]);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(false).is_empty());
+    assert_eq!((g.error(), read("m249.txt").as_str()), (None, "one"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pushes_pulls_switches_and_discards() {
+    let base = std::env::temp_dir().join(format!("halo-git-sync-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, remote) = (base.join("work"), base.join("remote.git"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&remote).unwrap();
+    exec(&remote, &["init", "-q", "--bare"]).unwrap();
+    let git = |args: &[&str]| exec(&dir, args).unwrap();
+    git(&["init", "-q", "-b", "trunk"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+
+    let mut g = Git::new();
+    g.set_roots(vec![dir.clone()], &egui::Context::default());
+    g.wait(|g| g.branch() == Some("trunk"));
+    assert_eq!(g.tracking(), None);
+    g.push();
+    g.wait(|g| g.tracking() == Some((0, 0)));
+
+    git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    g.sync();
+    g.wait(|g| !g.busy() && g.tracking() == Some((0, 0)));
+    assert_eq!(g.error(), None);
+    assert_eq!(exec(&remote, &["log", "--format=%s", "trunk"]).unwrap(), "second\ninit\n");
+
+    g.switch("feature", true);
+    g.wait(|g| g.branch() == Some("feature") && !g.loading());
+    assert_eq!(g.branches(), ["feature", "trunk"]);
+    g.switch("trunk", false);
+    g.wait(|g| g.branch() == Some("trunk"));
+
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    g.refresh(&egui::Context::default());
+    g.wait(|g| g.changes(false).len() == 1);
+    g.diff("a.txt (changes)".into(), vec!["diff".into(), "--".into(), "a.txt".into()]);
+    g.wait(|g| !g.texts.is_empty());
+    let texts = g.take_texts();
+    assert_eq!(texts[0].0, "a.txt (changes)");
+    assert!(texts[0].1.contains("-one") && texts[0].1.contains("+changed"));
+    g.discard(&["a.txt".into()]);
+    g.wait(|g| !g.busy() && g.changes(false).is_empty());
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap().replace('\r', ""), "one\n");
+
+    assert_eq!(g.log().iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["second", "init"]);
+    assert!(g.log()[0].refs.contains("origin/trunk"));
+    let first = g.log()[1].hash.clone();
+    g.show(&first);
+    g.wait(|g| g.files(&first).is_some());
+    assert_eq!(g.files(&first).unwrap(), [Change { path: "a.txt".into(), state: FileState::Added }]);
+
+    std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
+    std::fs::write(dir.join("extra.txt"), "x").unwrap();
+    g.refresh(&egui::Context::default());
+    g.wait(|g| g.changes(false).len() == 2);
+    g.stash(false);
+    g.wait(|g| !g.busy() && g.changes(false).is_empty());
+    g.stash(true);
+    g.wait(|g| !g.busy() && g.changes(false).len() == 2);
+    assert_eq!(g.error(), None);
+    g.commit("everything");
+    g.wait(|g| !g.busy() && g.changes(false).is_empty() && g.changes(true).is_empty());
+    assert_eq!(exec(&dir, &["log", "-1", "--format=%s"]).unwrap(), "everything\n");
+    git(&["reset", "-q", "HEAD~1"]);
+    g.refresh(&egui::Context::default());
+    g.wait(|g| g.changes(false).len() == 2);
+
+    let nested = dir.join("libs").join("inner");
+    std::fs::create_dir_all(&nested).unwrap();
+    exec(&nested, &["init", "-q"]).unwrap();
+    assert_eq!(find_repos(&dir), (vec![dir.clone(), nested.clone()], true));
+    assert_eq!(find_repos(&base), (vec![dir.clone()], false));
+    g.set_roots(vec![base.clone()], &egui::Context::default());
+    g.wait(|g| g.branch() == Some("trunk") && g.repos().len() == 1);
+    assert_eq!(g.root(), Some(dir.as_path()));
+    g.set_roots(vec![nested.clone(), dir.clone()], &egui::Context::default());
+    g.wait(|g| g.repos().len() == 2);
+    assert_eq!(g.repos(), [nested.clone(), dir.clone()]);
+    g.follow(Some(&dir.join("a.txt")), &egui::Context::default());
+    assert_eq!(g.root(), Some(dir.as_path()));
+    g.follow(Some(&nested.join("x.rs")), &egui::Context::default());
+    assert_eq!(g.root(), Some(nested.as_path()));
+    g.set_roots(vec![base.clone()], &egui::Context::default());
+    g.wait(|g| g.branch() == Some("trunk") && g.repos().len() == 1);
+
+    g.switch("missing", false);
+    g.wait(|g| g.error().is_some());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn conflicted_files_are_not_committed_staged_or_discarded() {
+    let dir = std::env::temp_dir().join(format!("halo-git-conflict-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| exec(&dir, args);
+    for args in [&["init", "-q", "-b", "trunk"][..], &["config", "user.email", "t@example.com"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"]] {
+        git(args).unwrap();
+    }
+    let write = |text: &str| std::fs::write(dir.join("a.txt"), text).unwrap();
+    write("one\n");
+    git(&["add", "."]).unwrap();
+    git(&["commit", "-qm", "base"]).unwrap();
+    git(&["checkout", "-qb", "side"]).unwrap();
+    write("theirs\n");
+    git(&["commit", "-qam", "theirs"]).unwrap();
+    git(&["checkout", "-q", "trunk"]).unwrap();
+    write("ours\n");
+    git(&["commit", "-qam", "ours"]).unwrap();
+    assert!(git(&["merge", "-q", "side"]).is_err());
+    std::fs::write(dir.join("new.txt"), "x").unwrap();
+
+    let mut g = Git::new();
+    g.set_roots(vec![dir.clone()], &egui::Context::default());
+    g.wait(|g| !g.loading() && g.changes(false).len() == 2);
+    assert!(!g.commit("merge"));
+    assert!(g.error().is_some_and(|e| e.contains("a.txt still has merge conflicts")));
+    g.discard(&[]);
+    assert!(g.error().is_some_and(|e| e.contains("nothing was discarded")));
+    assert!(!g.busy() && dir.join("new.txt").exists());
+    g.stage(&[]);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(false).len() == 2);
+    assert!(g.error().is_some_and(|e| e.contains("a.txt still has conflict markers")), "{:?}", g.error());
+    assert!(git(&["status", "--porcelain"]).unwrap().contains("UU a.txt"));
+    write("both\n");
+    g.stage(&["a.txt".to_owned()]);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(true).len() == 1);
+    assert_eq!(g.error(), None);
+    assert!(g.commit("merge"));
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(true).is_empty());
+    assert_eq!(git(&["show", "HEAD:a.txt"]).unwrap(), "both\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn finds_the_folder_that_a_program_runs_from() {
+    let dir = std::env::temp_dir().join(format!("halo-path-{}", std::process::id()));
+    let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+    [&a, &b, &c].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+    [&b, &c].iter().for_each(|d| std::fs::write(d.join("git"), "").unwrap());
+    let path = std::env::join_paths([&a, &b, &c]).unwrap();
+    assert_eq!(first_with(&path, "git"), Some(b));
+    assert_eq!(first_with(&path, "none"), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

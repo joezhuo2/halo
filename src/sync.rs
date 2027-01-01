@@ -1,8 +1,9 @@
 use crate::profiles::{self, FILES};
+use crate::util::background;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
 const DESCRIPTION: &str = "Halo Settings Sync";
 const ACTIVE: &str = "active-profile";
@@ -210,14 +211,10 @@ impl Sync {
         if self.busy() {
             return crate::ui::notify_info("Settings Sync is already running.");
         }
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        self.rx = Some(background(ctx, move || {
             let base = crate::settings::dir();
-            let _ = tx.send((pull, if pull { download(&base) } else { upload(&base) }));
-            ctx.request_repaint();
-        });
-        self.rx = Some(rx);
+            (pull, if pull { download(&base) } else { upload(&base) })
+        }));
     }
 
     pub fn poll(&mut self) -> Option<bool> {
