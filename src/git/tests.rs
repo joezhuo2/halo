@@ -382,7 +382,7 @@ fn pushes_pulls_switches_and_discards() {
     assert_eq!(exec(&remote, &["log", "--format=%s", "trunk"]).unwrap(), "second\ninit\n");
 
     g.switch("feature", true);
-    g.wait(|g| g.branch() == Some("feature") && !g.loading());
+    g.wait(|g| g.branch() == Some("feature") && !g.busy() && !g.loading());
     assert_eq!(g.branches(), ["feature", "trunk"]);
     g.switch("trunk", false);
     g.wait(|g| g.branch() == Some("trunk"));
