@@ -458,8 +458,10 @@ Each of these can be switched off under **Settings > Text Editor**.
   them, drag them to another folder, and drop files in from the operating
   system.
 - **Open Editors** lists the open tabs above the tree. Type, or press
-  `Ctrl+Alt+F`, to filter the tree. `files_exclude` hides files, and folder
-  chains with a single child are shown on one row.
+  `Ctrl+Alt+F`, to filter the tree. The filter also finds files in folders
+  you have not opened, except ignored and excluded ones, and the tree is as it
+  was once you close it. It stops at 1,000 matches. `files_exclude` hides
+  files, and folder chains with a single child are shown on one row.
 - **File nesting** (off by default) tucks related files under a parent, such
   as `Cargo.lock` under `Cargo.toml`, with VS Code's pattern syntax.
 - **Multi-root workspaces:** File > Add Folder to Workspace puts several
@@ -956,6 +958,12 @@ what it searches:
   and Jump to Cursor, function and data breakpoints, disassembly and memory
   views, several sessions at once with compound configurations, and a
   process picker for `${command:pickProcess}`.
+- **Values for a launch:** a configuration with `${input:...}` asks for the
+  value when it starts, once for each input. `promptString` (with
+  `description`, `default` and a masked `password`) and `pickString` work as
+  in VS Code; inputs of the type `command` are not run. `${config:...}` uses
+  the setting's value, and asks for one when the setting has none. What you
+  type is never saved and stays one argument, whatever characters it has.
 - **Array view:** while a program is paused, right-click a variable, or use
   the button on a watch or in the value hover, to see an array or matrix as a
   table or heatmap. It reads C and C++ arrays, `std::vector` and nested
