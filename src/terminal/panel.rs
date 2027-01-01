@@ -510,7 +510,7 @@ impl BottomPanel {
 
     fn lose(&mut self, saved: &Saved, why: &str) {
         ui::notify_error(format!("{why} Its history is kept and is tried again the next time this folder opens."));
-        self.lost.push(saved.clone());
+        self.lost.push(Saved { id: 0, ..saved.clone() });
     }
 
     fn revive_one(&mut self, saved: &Saved, settings: &Settings, root: Option<&Path>, ctx: &egui::Context) -> Option<Terminal> {

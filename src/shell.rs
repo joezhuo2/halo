@@ -3,7 +3,7 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shell {
     Posix,
-    PowerShell,
+    Pwsh,
     Cmd,
 }
 
@@ -12,7 +12,7 @@ impl Shell {
         let name = program.trim_matches('"').rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
         match name.strip_suffix(".exe").unwrap_or(&name) {
             "cmd" => Self::Cmd,
-            "powershell" | "pwsh" | "pwsh-preview" => Self::PowerShell,
+            "powershell" | "pwsh" | "pwsh-preview" => Self::Pwsh,
             _ => Self::Posix,
         }
     }
@@ -24,7 +24,7 @@ impl Shell {
     pub fn quote(self, text: &str) -> String {
         match self {
             Self::Posix => crate::util::shell_quote(text),
-            Self::PowerShell => {
+            Self::Pwsh => {
                 let doubled: String = text.chars().flat_map(|c| std::iter::repeat_n(c, if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') { 2 } else { 1 })).collect();
                 format!("'{doubled}'")
             }
@@ -76,11 +76,11 @@ mod tests {
 
     #[test]
     fn names_are_quoted_for_the_shell_that_reads_them() {
-        assert_eq!([Shell::of(r"C:\Program Files\PowerShell\7\pwsh.exe"), Shell::of("CMD.EXE"), Shell::of("/bin/zsh"), Shell::of("wsl.exe")], [Shell::PowerShell, Shell::Cmd, Shell::Posix, Shell::Posix]);
+        assert_eq!([Shell::of(r"C:\Program Files\PowerShell\7\pwsh.exe"), Shell::of("CMD.EXE"), Shell::of("/bin/zsh"), Shell::of("wsl.exe")], [Shell::Pwsh, Shell::Cmd, Shell::Posix, Shell::Posix]);
         let fill = |shell: Shell, name: &str| shell.fill(r#"python "{file}""#, "{file}", name);
         assert_eq!(fill(Shell::Posix, "/w/a b.py").unwrap(), r#"python "/w/a b.py""#);
         assert_eq!(fill(Shell::Posix, "/w/a$(x).py").unwrap(), "python '/w/a$(x).py'");
-        assert_eq!(fill(Shell::PowerShell, r"C:\w\it’s $(x).py").unwrap(), r"python 'C:\w\it’’s $(x).py'");
+        assert_eq!(fill(Shell::Pwsh, r"C:\w\it’s $(x).py").unwrap(), r"python 'C:\w\it’’s $(x).py'");
         assert_eq!(fill(Shell::Cmd, r"C:\w\a & b.py").unwrap(), r#"python "C:\w\a & b.py""#);
         assert!(fill(Shell::Posix, "/w/a\nb.py").is_err());
         assert!(Shell::Posix.fill(r#"sh -c "run {file}""#, "{file}", "/w/$(x)").is_err());

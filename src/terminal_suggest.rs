@@ -151,7 +151,7 @@ fn last_word(typed: &str, shell: Shell) -> (usize, String) {
         let reopened = std::mem::take(&mut closed);
         let escape = match shell {
             Shell::Posix => c == '\\' && quote != Some('\''),
-            Shell::PowerShell => c == '`' && quote != Some('\''),
+            Shell::Pwsh => c == '`' && quote != Some('\''),
             Shell::Cmd => false,
         };
         if escape {
@@ -163,7 +163,7 @@ fn last_word(typed: &str, shell: Shell) -> (usize, String) {
         } else if quote == Some(c) {
             (quote, closed) = (None, true);
         } else if quote.is_none() && (c == '"' || c == '\'' && shell != Shell::Cmd) {
-            if reopened && shell == Shell::PowerShell && typed[..at].ends_with(c) {
+            if reopened && shell == Shell::Pwsh && typed[..at].ends_with(c) {
                 word.push(c);
             }
             quote = Some(c);
@@ -227,7 +227,7 @@ pub fn complete(typed: &str, history: &[String], cwd: Option<&Path>, shell: Shel
             names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
             items.extend(names.iter().map(|n| word(n, Kind::Command)));
             if token.contains(['/', '\\']) || token.starts_with('.') {
-                let call = |item: Item| match shell == Shell::PowerShell && item.insert.starts_with('\'') {
+                let call = |item: Item| match shell == Shell::Pwsh && item.insert.starts_with('\'') {
                     true => Item { insert: format!("& {}", item.insert), ..item },
                     false => item,
                 };
@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(files[0].insert, "src\\ dir/");
         if cfg!(windows) {
             let quoted = |shell| complete("cd s", &none, Some(&dir), shell, false)[0].insert.clone();
-            assert_eq!((quoted(Shell::Cmd), quoted(Shell::PowerShell)), ("\"src dir\\\"".into(), "'src dir\\'".into()));
+            assert_eq!((quoted(Shell::Cmd), quoted(Shell::Pwsh)), ("\"src dir\\\"".into(), "'src dir\\'".into()));
         }
         assert_eq!(labels(&complete("cat ./C", &none, Some(&dir), Shell::Posix, false)), ["Cargo.toml"]);
         let history = ["git status -s".to_owned(), "ls".to_owned()];
@@ -297,21 +297,21 @@ mod tests {
 
     #[test]
     fn odd_file_names_are_quoted_for_the_shell_in_use() {
-        let quoted = |text: &str| [Shell::Posix, Shell::PowerShell, Shell::Cmd].map(|shell| quote(text, shell).unwrap());
+        let quoted = |text: &str| [Shell::Posix, Shell::Pwsh, Shell::Cmd].map(|shell| quote(text, shell).unwrap());
         assert_eq!(quoted("a.txt"), ["a.txt"; 3]);
         assert_eq!(quoted("$(x);y&z'.txt"), ["\\$\\(x\\)\\;y\\&z\\'.txt", "'$(x);y&z''.txt'", "\"$(x);y&z'.txt\""]);
         assert_eq!(quoted("~/a b"), ["~/a\\ b", "'~/a b'", "\"~/a b\""]);
         assert_eq!(quoted("~a"), ["\\~a", "'~a'", "\"~a\""]);
         assert_eq!(quoted("src\\a b"), ["src\\\\a\\ b", "'src\\a b'", "\"src\\a b\""]);
-        assert!(quote("a\nb", Shell::Posix).is_none() && quote("a\x1bb", Shell::PowerShell).is_none() && quote("a\"b", Shell::Cmd).is_none());
+        assert!(quote("a\nb", Shell::Posix).is_none() && quote("a\x1bb", Shell::Pwsh).is_none() && quote("a\"b", Shell::Cmd).is_none());
 
         let dir = std::env::temp_dir().join(format!("halo-suggest-odd-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("$(x) a.txt"), "").unwrap();
         let insert = |typed: &str, shell| complete(typed, &[], Some(&dir), shell, false)[0].insert.clone();
-        assert_eq!(insert("cat $", Shell::PowerShell), "'$(x) a.txt'");
-        assert_eq!(insert("cat ./$", Shell::PowerShell), "'./$(x) a.txt'");
-        assert_eq!(insert("./$", Shell::PowerShell), "& './$(x) a.txt'");
+        assert_eq!(insert("cat $", Shell::Pwsh), "'$(x) a.txt'");
+        assert_eq!(insert("cat ./$", Shell::Pwsh), "'./$(x) a.txt'");
+        assert_eq!(insert("./$", Shell::Pwsh), "& './$(x) a.txt'");
         assert_eq!(insert("./$", Shell::Posix), "./\\$\\(x\\)\\ a.txt");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -329,8 +329,8 @@ mod tests {
         for (shell, typed, want) in [
             (Shell::Posix, "cat it\\'s\\ a\\ dir/a", "cat it\\'s\\ a\\ dir/a\\ b.txt"),
             (Shell::Posix, "cat \"it's a dir/a", "cat it\\'s\\ a\\ dir/a\\ b.txt"),
-            (Shell::PowerShell, "cat 'it''s a dir/'a", "cat 'it''s a dir/a b.txt'"),
-            (Shell::PowerShell, "cat it`'s` a` dir/a", "cat 'it''s a dir/a b.txt'"),
+            (Shell::Pwsh, "cat 'it''s a dir/'a", "cat 'it''s a dir/a b.txt'"),
+            (Shell::Pwsh, "cat it`'s` a` dir/a", "cat 'it''s a dir/a b.txt'"),
             (Shell::Cmd, "type \"it's a dir/\"a", "type \"it's a dir/a b.txt\""),
             (Shell::Cmd, "type \"it's a", if cfg!(windows) { "type \"it's a dir\\\"" } else { "type \"it's a dir/\"" }),
         ] {
