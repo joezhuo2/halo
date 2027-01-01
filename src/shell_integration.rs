@@ -220,6 +220,7 @@ pub struct Pump {
     scanner: Scanner,
     images: crate::terminal_images::Scanner,
     dropped: i64,
+    decoding: crate::terminal_images::Allowance,
 }
 
 impl Pump {
@@ -252,7 +253,13 @@ impl Pump {
 
     fn place<T: EventListener>(&mut self, term: &mut Term<T>, integration: &Mutex<Integration>, found: Found, (line, column): (i64, usize)) {
         let Some(cell) = integration.lock().unwrap().cell.filter(|_| !term.mode().contains(TermMode::ALT_SCREEN)) else { return };
-        let Some((image, size)) = crate::terminal_images::decode(found, cell, (term.columns(), term.screen_lines())) else { return };
+        let started = Instant::now();
+        if !self.decoding.left(started) {
+            return;
+        }
+        let decoded = crate::terminal_images::decode(found, cell, (term.columns(), term.screen_lines()));
+        self.decoding.spend(started.elapsed());
+        let Some((image, size)) = decoded else { return };
         let rows = ((size.1 / cell.1).ceil() as usize).max(1);
         self.advance(term, "\r\n".repeat(rows).as_bytes());
         let mut integration = integration.lock().unwrap();
