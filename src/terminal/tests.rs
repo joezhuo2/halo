@@ -1,4 +1,4 @@
-use super::panel::{ProblemFilter, default_profile, parse_lsof, parse_netstat};
+use super::panel::{PORTS_EVERY, PortRow, ProblemFilter, default_profile, one_per_process, parse_lsof, parse_netstat, parse_ss};
 use super::*;
 
 #[test]
@@ -74,6 +74,8 @@ fn encodes_keys() {
     assert_eq!(encode_key(Key::Tab, Modifiers::SHIFT, false, false).unwrap(), b"\x1b[Z");
     assert_eq!(encode_key(Key::Backspace, none, false, false).unwrap(), [0x7f]);
     assert!(encode_key(Key::A, none, false, false).is_none());
+    let ctrl_shift = Modifiers { ctrl: true, shift: true, ..Default::default() };
+    assert_eq!([(Key::Slash, Modifiers::CTRL), (Key::Minus, ctrl_shift), (Key::Num6, Modifiers::CTRL)].map(|(key, m)| encode_key(key, m, false, false).unwrap()), [[0x1f], [0x1f], [0x1e]]);
     assert_eq!(encode_wheel(true, 4, 9, true), b"\x1b[<64;5;10M");
     assert_eq!(encode_wheel(false, 0, 0, false), b"\x1b[Ma!!");
 }
@@ -107,6 +109,7 @@ fn a_letter_with_alt_or_altgr_is_sent_once() {
     };
     assert_eq!(sent(pair(Key::B, Modifiers::ALT, "b"), false), b"\x1bb");
     assert_eq!(sent(pair(Key::Num1, Modifiers::ALT, "1"), false), b"1");
+    assert_eq!(sent(pair(Key::Period, Modifiers::ALT, "."), false), b"\x1b.");
     assert_eq!(sent(pair(Key::L, Modifiers::ALT, "@"), true), b"@");
     for (key, text) in [(Key::Q, "@"), (Key::Num7, "{"), (Key::OpenBracket, "["), (Key::Backslash, "\\")] {
         assert_eq!(sent(pair(key, Modifiers::NONE, text), false), text.as_bytes());
@@ -129,6 +132,85 @@ fn maps_colours_and_netstat() {
     let mac = "COMMAND     PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\nnode       4242  joe   23u  IPv6 0x1234567890abcdef      0t0  TCP *:3000 (LISTEN)\nCode\\x20Helper 77 joe 5u IPv4 0x1 0t0 TCP 127.0.0.1:80 (LISTEN)\n";
     let mac: Vec<_> = parse_lsof(mac).into_iter().map(|r| (r.port, r.address, r.pid, r.process)).collect();
     assert_eq!(mac, vec![(80, "127.0.0.1".into(), "77".into(), "Code Helper".into()), (3000, "*".into(), "4242".into(), "node".into())]);
+}
+
+#[test]
+fn lists_each_process_on_a_port_and_names_the_one_a_fix_ends() {
+    let row = |port, address: &str, pid: &str, process: &str| PortRow { port, address: address.into(), pid: pid.into(), process: process.into() };
+    let rows = one_per_process(vec![row(80, "0.0.0.0", "9", "web"), row(3000, "127.0.0.1", "77", "node"), row(3000, "0.0.0.0", "8", "proxy"), row(80, "[::]", "9", "web")]);
+    assert_eq!(rows, [row(80, "0.0.0.0", "9", "web"), row(3000, "127.0.0.1", "77", "node"), row(3000, "0.0.0.0", "8", "proxy")]);
+    let ss = "LISTEN 0 511 *:3000 *:* users:((\"Web Content (1)\",pid=42,fd=3),(\"node\",pid=43,fd=3))\nLISTEN 0 128 127.0.0.1:631 0.0.0.0:*\nLISTEN 0 5 [::1]:5432 [::]:* users:((\"postgres\",pid=7,fd=5))\n";
+    let found = parse_ss(ss);
+    assert_eq!(found, [row(631, "127.0.0.1", "", ""), row(3000, "*", "42", "Web Content (1)"), row(3000, "*", "43", "node"), row(5432, "[::1]", "7", "postgres")]);
+    let labels = |port, rows: &[PortRow]| owners(port, rows).into_iter().map(|o| o.0).collect::<Vec<_>>();
+    assert_eq!(labels(3000, &found), ["Free port 3000: stop Web Content (1) (PID 42)", "Free port 3000: stop node (PID 43)"]);
+    assert_eq!(owners(5432, &found)[0].1, Fix::Stop { port: 5432, pid: "7".into(), process: "postgres".into() });
+    assert!(labels(631, &found)[0].contains("another user") && labels(1, &found)[0].contains("No process"));
+}
+
+#[test]
+fn a_server_on_the_ipv6_loopback_is_listed_and_named() {
+    let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else { return };
+    let port = listener.local_addr().unwrap().port();
+    let rows = list_ports();
+    if rows.is_empty() && !cfg!(windows) {
+        return;
+    }
+    let row = rows.iter().find(|r| r.port == port).expect("the port is listed");
+    assert_eq!(row.pid, std::process::id().to_string());
+    assert!(!row.process.is_empty());
+}
+
+#[test]
+fn the_ports_list_follows_servers_that_start() {
+    if list_ports().is_empty() {
+        return;
+    }
+    let (ctx, theme) = (egui::Context::default(), Theme::dark());
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0));
+    let mut panel = BottomPanel::new();
+    let mut listed = |port: u16, age: Duration| {
+        panel.ports_at = Instant::now().checked_sub(age);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(20) {
+            let input = egui::RawInput { screen_rect: Some(area), focused: true, ..Default::default() };
+            ctx.run_ui(input, |ui| panel.ports_ui(ui, area, &theme, &mut vec![])).textures_delta.clear();
+            if panel.ports.iter().any(|r| r.port == port) {
+                return true;
+            }
+            if age.is_zero() && !panel.ports.is_empty() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    };
+    assert!(!listed(0, Duration::ZERO));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert!(!listed(port, Duration::ZERO), "a fresh list is kept");
+    assert!(listed(port, PORTS_EVERY), "an old one is read again");
+}
+
+#[test]
+fn a_port_is_freed_only_after_its_process_is_named() {
+    let ctx = egui::Context::default();
+    let (program, args): (&str, Vec<String>) = if cfg!(windows) { ("cmd.exe", vec![]) } else { ("sh", vec![]) };
+    let mut terminal = Terminal::spawn(1, "test", program, &args, None, ctx.clone()).unwrap();
+    terminal.fixes = (0, vec![("Free port 1".into(), Fix::FreePort(1))]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    terminal.open_fixes(None, &ctx);
+    terminal.looking = Some(rx);
+    terminal.accept(0);
+    terminal.name_port_owners();
+    assert!(terminal.pick.as_ref().unwrap().rows[0].0.contains("looking"), "nothing is ended while its name is unknown");
+    tx.send(vec![PortRow { port: 1, address: "*".into(), pid: "4294967294".into(), process: "web".into() }]).unwrap();
+    terminal.name_port_owners();
+    assert_eq!(terminal.pick.as_ref().unwrap().rows[0].0, "Free port 1: stop web (PID 4294967294)");
+    terminal.open_fixes(None, &ctx);
+    terminal.pick = None;
+    terminal.name_port_owners();
+    assert!(terminal.looking.is_none());
 }
 
 #[test]
@@ -376,6 +458,49 @@ fn real_shells_report_commands_exit_codes_and_folders() {
     if cfg!(windows) && git_bash.is_file() {
         check_shell(&git_bash.to_string_lossy(), &["--login", "-i"], "false", 1);
     }
+}
+
+#[test]
+fn a_shell_hides_its_secret_and_keeps_the_status_for_custom_prompts() {
+    let output = |t: &Terminal, word: &str| wait_for(|| t.text().lines().any(|l| l.contains(word) && !l.contains("echo") && !l.contains('{')));
+    if cfg!(windows) {
+        let lines = ["cmd /c echo %HALO_NONCE%halo-env", "$__HaloState.Prompt = { if ($?) { 'good> ' } else { 'halo-bad> ' } }", "Get-Item halo-missing"];
+        let (terminal, _, dir) = integrated("powershell.exe", &["-NoLogo", "-NoProfile"], &lines);
+        assert!(output(&terminal, "%HALO_NONCE%halo-env") && output(&terminal, "halo-bad>"), "{}", terminal.text());
+        drop(terminal);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let bash = if cfg!(windows) { r"C:\Program Files\Git\bin\bash.exe" } else { "bash" };
+    if cfg!(windows) && !Path::new(bash).is_file() {
+        return;
+    }
+    let forged = "printf '\\e]633;E;halo-forged\\a\\e]633;P;Cwd=/halo-forged\\a'";
+    let lines = [
+        "sh -c 'echo \"[$HALO_NONCE]halo-env\"'", "PROMPT_COMMAND='__halo_save_status; LAST=$?; __halo_precmd'", "false", "echo \"halo-last-$LAST\"", forged,
+        "HISTCONTROL=ignoreboth", "echo one; true", " echo hidden", "echo one; true", "echo one; true", "echo 'a;b'",
+    ];
+    let (terminal, done, dir) = integrated(bash, &["--login", "-i"], &lines);
+    assert!(output(&terminal, "[]halo-env") && output(&terminal, "halo-last-1"), "{}", terminal.text());
+    let seen: Vec<&str> = done.iter().skip(4).map(|r| r.line.as_str()).collect();
+    assert_eq!(seen, [forged, "HISTCONTROL=ignoreboth", "echo one; true", "", "echo one; true", "echo one; true", "echo 'a;b'"]);
+    assert!(!terminal.recent().iter().any(|l| l == "halo-forged") && !terminal.cwd().unwrap().ends_with("halo-forged"));
+
+    let line = "printf '%s-' halo\nprintf '%s-' multi".to_owned();
+    assert!(wait_for(|| terminal.bracketed()), "the shell takes a pasted block as a whole");
+    let mut terminal = terminal;
+    terminal.integration.lock().unwrap().restored = vec![line.clone()];
+    terminal.write("printf '%s-' halo");
+    assert!(wait_for(|| terminal.typed().as_deref() == Some("printf '%s-' halo")), "{}", terminal.text());
+    terminal.refresh_suggest();
+    let count = terminal.integration.lock().unwrap().commands.len();
+    terminal.accept(0);
+    assert!(wait_for(|| terminal.text().ends_with("multi")), "{}", terminal.text());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(terminal.integration.lock().unwrap().commands.len() == count && terminal.input().is_some(), "accepting a line does not run it\n{}", terminal.text());
+    terminal.write("\r");
+    assert!(wait_for(|| terminal.text().contains("halo-multi-")), "{}", terminal.text());
+    drop(terminal);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn edit_keys(program: &str, base: &[&str]) {

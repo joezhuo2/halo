@@ -5,7 +5,8 @@ mod tests;
 use crate::command::Command;
 use crate::lsp::{Diagnostic, Lsp};
 use crate::settings::{Settings, ShellProfile};
-use crate::shell_integration::{Integration, Record, Tap};
+use crate::shell::Shell;
+use crate::shell_integration::{Integration, NONCE, Record, Tap};
 use crate::terminal_find::FindBar;
 use crate::terminal_links::{Link, Target};
 use crate::terminal_quickfix::Fix;
@@ -35,7 +36,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 pub use panel::{BottomPanel, PanelTab};
-use panel::list_ports;
+use panel::{PortRow, list_ports};
 
 const SHOWN_GAP: Duration = Duration::from_millis(16);
 const HIDDEN_GAP: Duration = Duration::from_millis(500);
@@ -150,16 +151,30 @@ fn kind_look(kind: Kind) -> (&'static str, &'static str) {
     }
 }
 
-fn free_port(port: u16) {
+fn owners(port: u16, rows: &[PortRow]) -> Vec<(String, Fix)> {
+    let used = || rows.iter().filter(|r| r.port == port);
+    let stop = |r: &PortRow| {
+        let fix = Fix::Stop { port, pid: r.pid.clone(), process: r.process.clone() };
+        r.pid.parse::<u32>().is_ok_and(|pid| pid > 0).then(|| (format!("Free port {port}: stop {} (PID {})", r.process, r.pid), fix))
+    };
+    let stops: Vec<_> = used().filter_map(stop).collect();
+    match (stops.is_empty(), used().next()) {
+        (false, _) => stops,
+        (_, Some(_)) => vec![(format!("Port {port} is used by a process of another user, which Halo cannot stop"), Fix::FreePort(port))],
+        _ => vec![(format!("No process that you can stop is listening on port {port}"), Fix::FreePort(port))],
+    }
+}
+
+fn free_port(port: u16, pid: String, process: String) {
     std::thread::spawn(move || {
-        let Some(row) = list_ports().into_iter().find(|r| r.port == port && !r.pid.is_empty()) else {
-            return ui::notify(format!("No process was found listening on port {port}."));
-        };
-        let (program, args) = if cfg!(windows) { ("taskkill", vec!["/PID", row.pid.as_str(), "/F"]) } else { ("kill", vec![row.pid.as_str()]) };
+        if !list_ports().iter().any(|r| (r.port, &r.pid, &r.process) == (port, &pid, &process)) {
+            return ui::notify(format!("{process} (PID {pid}) is no longer listening on port {port}."));
+        }
+        let (program, args) = if cfg!(windows) { ("taskkill", vec!["/PID", pid.as_str(), "/F"]) } else { ("kill", vec![pid.as_str()]) };
         let stopped = hidden_command(program).args(args).status().is_ok_and(|s| s.success());
         ui::notify(match stopped {
-            true => format!("Stopped {} (PID {}) to free port {port}.", row.process, row.pid),
-            false => format!("Could not stop PID {} on port {port}.", row.pid),
+            true => format!("Stopped {process} (PID {pid}) to free port {port}."),
+            false => format!("Could not stop {process} (PID {pid}) on port {port}."),
         });
     });
 }
@@ -237,9 +252,7 @@ fn word_step(line: &[char], col: usize, forward: bool, word: bool) -> usize {
 }
 
 fn windows_word_erase(program: &str) -> bool {
-    let name = Path::new(program).file_name().and_then(|s| s.to_str()).unwrap_or_default();
-    let name = name.to_ascii_lowercase();
-    cfg!(windows) && matches!(name.strip_suffix(".exe").unwrap_or(&name), "cmd" | "powershell" | "pwsh")
+    cfg!(windows) && Shell::of(program) != Shell::Posix
 }
 
 fn encode_wheel(up: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
@@ -263,6 +276,10 @@ fn one_for_alt(events: &mut Vec<Event>, mac: bool) {
                 events.remove(at);
             } else if encode_key(*key, *modifiers, false, false).is_some() {
                 events.remove(at + 1);
+            } else if let Event::Text(text) = &mut events[at + 1]
+                && matches!(text.as_bytes(), [b] if b.is_ascii_punctuation() && *b != b'[')
+            {
+                text.insert(0, '\x1b');
             }
         }
         at += 1;
@@ -319,6 +336,9 @@ fn encode_key(key: Key, m: Modifiers, app_cursor: bool, windows_word_erase: bool
                     Key::OpenBracket => b'[',
                     Key::Backslash => b'\\',
                     Key::CloseBracket => b']',
+                    Key::Slash if m.ctrl && !m.alt => b'_',
+                    Key::Minus if m.ctrl && m.shift && !m.alt => b'_',
+                    Key::Num6 if m.ctrl && !m.alt => b'^',
                     _ => return None,
                 },
             };
@@ -412,7 +432,9 @@ pub struct Terminal {
     restored: bool,
     key_sel: Option<Point>,
     windows_word_erase: bool,
+    shell: Shell,
     pick: Option<Pick>,
+    looking: Option<Receiver<Vec<PortRow>>>,
     suggest_for: Option<String>,
     force_suggest: bool,
     fixes: (i64, Vec<(String, Fix)>),
@@ -474,10 +496,9 @@ impl Terminal {
     #[allow(clippy::too_many_arguments)]
     fn spawn_shell(id: u64, profile: &ShellProfile, cwd: Option<&Path>, integrate: bool, prelude: &str, extra: &[(String, String)], link: Backend, ctx: egui::Context) -> std::io::Result<Self> {
         let (args, env) = match integrate {
-            true => crate::shell_integration::prepare(&profile.program, &profile.args),
-            false => (profile.args.clone(), vec![]),
+            true => crate::shell_integration::prepare(&profile.program, &profile.args, extra),
+            false => (profile.args.clone(), extra.iter().cloned().collect()),
         };
-        let env = extra.iter().cloned().chain(env).collect();
         let mut terminal = Self::start(id, &profile.name, &profile.program, &args, &env, cwd, None, prelude, link, ctx)?;
         terminal.profile = Some(profile.clone());
         Ok(terminal)
@@ -505,7 +526,7 @@ impl Terminal {
             options.env.entry("PATH".to_owned()).or_insert_with(crate::login_path::text);
         }
         let paths = options.env.iter().find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value.into()).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
-        let program = &crate::shell::runnable(program, &paths)?;
+        let (shell, program) = (Shell::of(program), &crate::shell::runnable(program, &paths)?);
         options.shell = Some(tty::Shell::new(program.clone(), args.to_vec()));
         options.env.insert("TERM".to_owned(), "xterm-256color".to_owned());
         options.env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
@@ -539,6 +560,10 @@ impl Terminal {
                 }
             },
             link => link,
+        };
+        integration.lock().unwrap().nonce = match &link {
+            Backend::Attach(_, hosted) => hosted.nonce.clone(),
+            _ => options.env.get(NONCE).cloned().unwrap_or_default(),
         };
         let (sender, pid, host) = match link {
             Backend::Attach(remote, hosted) => (run(remote, &term, proxy, integration.clone(), false)?, None, Some(hosted)),
@@ -578,7 +603,9 @@ impl Terminal {
             restored: !prelude.is_empty(),
             key_sel: None,
             windows_word_erase: windows_word_erase(program),
+            shell,
             pick: None,
+            looking: None,
             suggest_for: None,
             force_suggest: false,
             fixes: (i64::MIN, vec![]),
@@ -677,7 +704,10 @@ impl Terminal {
                 None => ui::notify("No finished command output was found. It needs shell integration in the active terminal."),
             },
             Command::RunCommandLine(line) => {
-                self.write(format!("{line}\r"));
+                match crate::terminal_suggest::typing(line, self.bracketed()) {
+                    Some(text) => self.write(format!("{text}\r")),
+                    None => ui::notify("This command has more than one line, and this shell would run each line on its own. Paste it into the terminal instead."),
+                }
                 self.focus();
             }
             Command::SetTerminalColor(color) => self.color = *color,
@@ -805,8 +835,10 @@ impl Terminal {
     }
 
     pub fn cwd(&self) -> Option<PathBuf> {
-        let reported = self.integration.lock().unwrap().cwd.clone();
-        reported.map(|dir| crate::shell_integration::native_dir(&dir, self.start_dir.as_deref())).or_else(|| self.start_dir.clone())
+        let integration = self.integration.lock().unwrap();
+        let (reported, distro) = (integration.cwd.clone(), integration.distro.clone());
+        drop(integration);
+        reported.map(|dir| crate::shell_integration::native_dir(&dir, self.start_dir.as_deref(), distro.as_deref())).or_else(|| self.start_dir.clone())
     }
 
     pub fn failed(&self) -> bool {
@@ -957,14 +989,6 @@ impl Terminal {
         Some(text)
     }
 
-    fn path_sep(&self) -> char {
-        let program = self.profile.as_ref().map(|p| p.program.to_lowercase()).unwrap_or_default();
-        match ["wsl", "bash", "zsh", "sh.exe", "fish"].iter().any(|s| program.contains(s)) {
-            true => '/',
-            false => std::path::MAIN_SEPARATOR,
-        }
-    }
-
     fn refresh_suggest(&mut self) {
         let typed = self.typed();
         if typed == self.suggest_for && !self.force_suggest {
@@ -972,7 +996,11 @@ impl Terminal {
         }
         let force = std::mem::take(&mut self.force_suggest);
         let items = match typed.as_deref() {
-            Some(text) => crate::terminal_suggest::complete(text, &self.recent(), self.cwd().as_deref(), self.path_sep(), force),
+            Some(text) => {
+                let (mut recent, bracketed) = (self.recent(), self.bracketed());
+                recent.retain(|line| crate::terminal_suggest::typing(line, bracketed).is_some());
+                crate::terminal_suggest::complete(text, &recent, self.cwd().as_deref(), self.shell, force)
+            }
             None => vec![],
         };
         let rows: Vec<_> = items
@@ -986,18 +1014,47 @@ impl Terminal {
         self.suggest_for = typed;
     }
 
-    fn open_fixes(&mut self, at: Option<Pos2>) {
-        let rows = self.fixes.1.iter().map(|(label, fix)| (label.clone(), icons::LIGHTBULB, "", Choice::Fix(fix.clone()))).collect();
+    fn open_fixes(&mut self, at: Option<Pos2>, ctx: &egui::Context) {
+        let row = |(label, fix): &(String, Fix)| match fix {
+            Fix::FreePort(port) => (format!("Free port {port}: looking for its process..."), icons::LIGHTBULB, "", Choice::Fix(fix.clone())),
+            _ => (label.clone(), icons::LIGHTBULB, "", Choice::Fix(fix.clone())),
+        };
+        let rows = self.fixes.1.iter().map(row).collect();
+        self.looking = self.fixes.1.iter().any(|(_, fix)| matches!(fix, Fix::FreePort(_))).then(|| background(ctx, list_ports));
         self.pick = Some(Pick { rows, selected: Some(0), reveal: true, fixes: true, at });
     }
 
+    fn name_port_owners(&mut self) {
+        if !self.pick.as_ref().is_some_and(|p| p.fixes) {
+            self.looking = None;
+        }
+        let Some(ports) = self.looking.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.looking = None;
+        if let Some(pick) = self.pick.as_mut() {
+            let rows = std::mem::take(&mut pick.rows).into_iter().flat_map(|row| match row.3 {
+                Choice::Fix(Fix::FreePort(port)) => owners(port, &ports).into_iter().map(|(label, fix)| (label, icons::LIGHTBULB, "", Choice::Fix(fix))).collect(),
+                _ => vec![row],
+            });
+            pick.rows = rows.collect();
+        }
+    }
+
     fn accept(&mut self, index: usize) {
+        let named = |p: &Pick| !matches!(p.rows.get(index), Some((_, _, _, Choice::Fix(Fix::FreePort(_)))));
+        if self.looking.is_some() && !self.pick.as_ref().is_some_and(named) {
+            return;
+        }
         let Some(pick) = self.pick.take() else { return };
-        match pick.rows.into_iter().nth(index).map(|row| row.3) {
-            Some(Choice::Complete(item)) => self.write(format!("{}{}", "\x7f".repeat(item.replace), item.insert)),
-            Some(Choice::Fix(Fix::Run(line))) => self.write(format!("{line}\r")),
-            Some(Choice::Fix(Fix::Open(url))) => ui::open_url(&url),
-            Some(Choice::Fix(Fix::FreePort(port))) => free_port(port),
+        match pick.rows.into_iter().nth(index).map(|row| (row.0, row.3)) {
+            Some((_, Choice::Complete(item))) => {
+                if let Some(text) = crate::terminal_suggest::typing(&item.insert, self.bracketed()) {
+                    self.write(format!("{}{text}", "\x7f".repeat(item.replace)));
+                }
+            }
+            Some((_, Choice::Fix(Fix::Run(line)))) => self.write(format!("{line}\r")),
+            Some((_, Choice::Fix(Fix::Open(url)))) => ui::open_url(&url),
+            Some((label, Choice::Fix(Fix::FreePort(_)))) => ui::notify(format!("{label}.")),
+            Some((_, Choice::Fix(Fix::Stop { port, pid, process }))) => free_port(port, pid, process),
             None => {}
         }
         self.want_focus = true;
@@ -1062,7 +1119,9 @@ impl Terminal {
         if (cols, rows) != self.size {
             self.size = (cols, rows);
             self.clear_key_selection();
-            self.term.lock().resize(Size { cols, rows });
+            let mut term = self.term.lock();
+            self.integration.lock().unwrap().resize(&mut term, Size { cols, rows });
+            drop(term);
             let window = WindowSize { num_lines: rows as u16, num_cols: cols as u16, cell_width: cell.x as u16, cell_height: cell.y as u16 };
             *self.shared.window.lock().unwrap() = window;
             let _ = self.sender.send(Msg::Resize(window));
@@ -1125,7 +1184,7 @@ impl Terminal {
                         continue;
                     }
                     if *key == Key::Period && modifiers.command && !self.fixes.1.is_empty() {
-                        self.open_fixes(None);
+                        self.open_fixes(None, &ctx);
                         continue;
                     }
                     let (mut chosen, mut close) = (None, false);
@@ -1179,7 +1238,7 @@ impl Terminal {
                         continue;
                     }
                     Event::Key { key: key @ (Key::ArrowUp | Key::ArrowDown), pressed: true, modifiers, .. }
-                        if modifiers.command && !modifiers.shift && !modifiers.alt && self.integration.lock().unwrap().seen =>
+                        if modifiers.command && !modifiers.shift && !modifiers.alt && !mode.contains(TermMode::ALT_SCREEN) && self.integration.lock().unwrap().seen =>
                     {
                         self.scroll_to_command(key == Key::ArrowDown);
                         continue;
@@ -1228,6 +1287,7 @@ impl Terminal {
             self.recalled = 0;
         }
 
+        self.name_port_owners();
         if look.suggest && self.focused && !self.pick.as_ref().is_some_and(|p| p.fixes) {
             self.refresh_suggest();
         } else if !self.focused && self.pick.as_ref().is_some_and(|p| !p.fixes) {
@@ -1522,7 +1582,7 @@ impl Terminal {
                 let hit = ui.interact(bulb, id.with("bulb"), Sense::click()).on_hover_text("Quick fixes (Ctrl+.)");
                 ui.painter().text(bulb.center(), Align2::CENTER_CENTER, icons::LIGHTBULB, FontId::proportional(ui::BODY), theme.warning);
                 if hit.clicked() {
-                    self.open_fixes(Some(pos2((bulb.right() - 462.0).max(rect.left()), bulb.bottom())));
+                    self.open_fixes(Some(pos2((bulb.right() - 462.0).max(rect.left()), bulb.bottom())), &ctx);
                 }
             }
             let mark = Rect::from_min_max(pos2(rect.left() - 8.0, y + 2.0), pos2(rect.left() - 5.0, y + cell.y - 2.0));

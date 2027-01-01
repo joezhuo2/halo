@@ -550,7 +550,7 @@ impl Halo {
                     Some(terminal) => terminal.recent(),
                     None => self.bottom.recent(),
                 };
-                let items: Vec<_> = lines.into_iter().map(|line| (line.clone(), String::new(), RunCommandLine(line))).collect();
+                let items: Vec<_> = lines.into_iter().map(|line| (crate::terminal_suggest::one_line(&line), String::new(), RunCommandLine(line))).collect();
                 match items.is_empty() {
                     true => ui::notify("No commands were seen in the active terminal yet. It needs shell integration."),
                     false => self.search.pick("Select a command to run", items),

@@ -45,11 +45,9 @@ pub fn tree(all: &[Raw], root: u32) -> Vec<(usize, &Raw)> {
 }
 
 #[cfg(windows)]
-fn sample(root: u32) -> Vec<Raw> {
-    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+pub fn running() -> Vec<Raw> {
+    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     let mut all = vec![];
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return all };
@@ -62,6 +60,15 @@ fn sample(root: u32) -> Vec<Raw> {
         }
         let _ = CloseHandle(snap);
     }
+    all
+}
+
+#[cfg(windows)]
+fn sample(root: u32) -> Vec<Raw> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut all = running();
     let mine: Vec<u32> = tree(&all, root).into_iter().map(|(_, p)| p.pid).collect();
     let seconds = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f64 / 1e7;
     for p in all.iter_mut().filter(|p| mine.contains(&p.pid)) {
