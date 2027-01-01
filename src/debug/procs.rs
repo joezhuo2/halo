@@ -19,6 +19,10 @@ pub fn wants(value: &Value) -> bool {
     }
 }
 
+pub fn pick(text: &str) -> bool {
+    PICKS.iter().any(|p| text.starts_with(p))
+}
+
 pub fn fill(value: &mut Value, pid: u32) {
     match value {
         Value::String(text) if PICKS.contains(&text.as_str()) => *value = pid.into(),

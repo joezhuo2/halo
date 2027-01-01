@@ -911,7 +911,7 @@ fn lacks_component(line: &str) -> bool {
     line.contains("'rust-analyzer") && (line.contains("Unknown binary") || line.contains("is not installed for the"))
 }
 
-fn split_command(command: &str) -> Vec<String> {
+pub(crate) fn split_command(command: &str) -> Vec<String> {
     let command = command.trim();
     let ends = command.match_indices(char::is_whitespace).map(|(i, _)| i).chain([command.len()]);
     let program = ends.map(|i| &command[..i]).find(|p| Path::new(p).is_absolute() && Path::new(p).is_file());

@@ -70,6 +70,11 @@ fn substitutes_variables() {
     assert_eq!(PathBuf::from(ok("${workspaceFolder:api}")), PathBuf::from("/other/api"));
     assert_eq!(ok("${workspaceFolder:nope}"), "${workspaceFolder:nope}");
     assert!(substitute("${file}", &Vars::default()).is_err());
+    assert_eq!(ok("${workspaceFolderBasename}|${fileExtname}|${fileDirnameBasename}|${relativeFileDirname}|${cwd}${/}x"), "w|.rs|src|src|/w/x");
+    assert_eq!(ok("${fileWorkspaceFolder}"), "/w");
+    let here = Vars { workspace: std::env::temp_dir(), file: Some(std::env::temp_dir().join("a")), all: Workspace::default() };
+    let home = dirs::home_dir().unwrap().to_string_lossy().into_owned();
+    assert_eq!(substitute("${userHome}${pathSeparator}|${relativeFileDirname}|${fileExtname}", &here).unwrap(), format!("{home}{}|.|", std::path::MAIN_SEPARATOR));
 }
 
 #[test]

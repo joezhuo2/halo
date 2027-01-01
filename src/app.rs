@@ -372,6 +372,9 @@ impl Halo {
     fn set_workspace(&mut self, workspace: Workspace, ctx: &egui::Context) {
         let moved = self.session.folder != workspace.first();
         self.store_folder_state();
+        if let Some(folder) = workspace.first().filter(|_| moved) {
+            crate::debug::carry(&mut self.session, &mut self.editors.marks, &mut self.debug.watches, folder);
+        }
         self.configure_workspace(workspace, ctx);
         self.session.save();
         if moved {
@@ -387,7 +390,7 @@ impl Halo {
             crate::terminal_restore::save(&self.bottom, &self.editors, &self.settings, self.session.folder.as_deref());
             self.bottom.leave_folder();
         }
-        crate::debug::store(&mut self.session, &self.editors.marks);
+        crate::debug::store(&mut self.session, &self.editors.marks, &self.debug.watches);
         self.session.style_marks.clone_from(&self.editors.style_marks);
         self.editors.bookmarks.store(&mut self.session.bookmarks);
         self.editors.hotkey_files.store(&mut self.session.hotkey_files);
@@ -409,7 +412,7 @@ impl Halo {
         self.git.set_roots(workspace.roots(), ctx);
         self.session.folder = folder;
         self.session.workspace = workspace;
-        crate::debug::restore(&self.session, &mut self.editors.marks);
+        crate::debug::restore(&self.session, &mut self.editors.marks, &mut self.debug.watches);
         self.editors.bookmarks.restore(&self.session.bookmarks, self.session.folder.clone());
         self.editors.hotkey_files.restore(&self.session.hotkey_files, self.session.folder.clone());
         self.editors.layouts.restore(&self.session.layouts, self.session.folder.clone());
@@ -535,7 +538,7 @@ impl Halo {
         if !self.settings.hot_exit {
             let _ = std::fs::remove_dir_all(backups);
         }
-        crate::debug::store(&mut self.session, &self.editors.marks);
+        crate::debug::store(&mut self.session, &self.editors.marks, &self.debug.watches);
         self.session.style_marks.clone_from(&self.editors.style_marks);
         self.editors.layouts.store(&mut self.session.layouts);
         self.session.save();

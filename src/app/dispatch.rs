@@ -162,7 +162,7 @@ impl Halo {
                 if matches!(cmd, AddWatch | AddFunctionBreakpoint | BreakOnValueChange) {
                     self.reveal(View::RunAndDebug);
                 }
-                if matches!(cmd, RunWithoutDebugging | StartDebuggingWith(_)) || (cmd == StartDebugging && !self.debug.paused()) {
+                if matches!(cmd, RunWithoutDebugging | StartDebuggingWith(_) | RestartDebugging) || (cmd == StartDebugging && !self.debug.paused()) {
                     self.editors.exec(&SaveAll, &self.settings, ctx);
                 }
                 self.debug_exec(&cmd, ctx);

@@ -85,7 +85,8 @@ use crate::settings::{Backup, Settings};
 use crate::terminal_links::{Link, Target};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use buffer::{After, Kind, Motion, Sel, Take, hidden, is_word, merge_sels};
+pub(crate) use buffer::Sel;
+use buffer::{After, Kind, Motion, Take, hidden, is_word, merge_sels};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, Event, EventFilter, FontId, Id, Key, Layout, PointerButton,
@@ -624,7 +625,10 @@ impl Editors {
             self.vim.forget(doc);
         }
         if self.references(doc) == 0
-            && let Some(path) = self.docs.remove(&doc).inspect(|d| if self.config.persistent_undo { d.buf.write_undo() }).and_then(|d| d.buf.path)
+            && let Some(path) = self.docs.remove(&doc).inspect(|d| {
+                self.marks.discard(doc, &d.buf);
+                if self.config.persistent_undo { d.buf.write_undo() }
+            }).and_then(|d| d.buf.path)
         {
             self.lsp.close(&path);
             self.closed.retain(|p| *p != path);
@@ -1460,6 +1464,7 @@ impl Editors {
             cmds.push(Command::RefreshExplorer);
         }
         self.guess_language();
+        self.docs.iter().filter(|(_, d)| d.content.is_text()).for_each(|(id, d)| self.marks.follow(*id, &d.buf));
         self.process(settings, ui.ctx());
         self.ai_poll(settings, ui.ctx());
         let mut pending = vec![];
