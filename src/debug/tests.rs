@@ -74,7 +74,7 @@ fn adds_configurations_to_new_and_existing_files() {
 }
 
 #[test]
-fn breakpoints_follow_edits_and_carry_conditions() {
+fn breakpoints_toggle_and_carry_conditions() {
     let path = PathBuf::from("/w/a.rs");
     let mut marks = Marks::default();
     for line in [2, 5, 9] {
@@ -82,12 +82,9 @@ fn breakpoints_follow_edits_and_carry_conditions() {
     }
     marks.toggle(&path, 5);
     assert_eq!(marks.of(&path).iter().map(|b| b.line).collect::<Vec<_>>(), [2, 9]);
-    marks.shift(&path, 3, 2);
-    assert_eq!(marks.of(&path).iter().map(|b| b.line).collect::<Vec<_>>(), [2, 11]);
-    marks.shift(&path, 0, -1);
-    assert_eq!(marks.of(&path).iter().map(|b| b.line).collect::<Vec<_>>(), [1, 10]);
-    marks.shift(&path, 1, -20);
-    assert_eq!(marks.of(&path).iter().map(|b| b.line).collect::<Vec<_>>(), [1]);
+    marks.toggle(&path, 9);
+    marks.toggle(&path, 2);
+    marks.toggle(&path, 1);
     marks.toggle(&path, 4);
     marks.set(&path, 4, ["x > 1".into(), String::new(), String::new()]);
     marks.set(&path, 7, [String::new(), ">= 3".into(), "x is {x}".into()]);
@@ -95,11 +92,15 @@ fn breakpoints_follow_edits_and_carry_conditions() {
     let sent = source_breakpoints(&path, marks.of(&path));
     assert_eq!(sent["breakpoints"], json!([{"line": 5, "condition": "x > 1"}, {"line": 8, "hitCondition": ">= 3", "logMessage": "x is {x}"}]));
     assert_eq!(sent["source"]["name"], json!("a.rs"));
-    marks.verify(&path, &json!({"breakpoints": [{"id": 3, "verified": true}, {"id": 4, "verified": false}]}));
+    marks.verify(7, &path, &json!({"breakpoints": [{"id": 3, "verified": true}, {"id": 4, "verified": false}]}));
     let list = marks.of(&path);
-    assert_eq!(list.iter().map(|b| (b.line, b.verified, b.id)).collect::<Vec<_>>(), [(1, false, None), (4, true, Some(3)), (7, false, Some(4))]);
-    marks.update(&json!({"id": 4, "verified": true}));
-    assert!(marks.of(&path)[2].verified);
+    assert_eq!(list.iter().map(|b| (b.line, b.verified, b.seen.clone())).collect::<Vec<_>>(), [(1, false, vec![]), (4, true, vec![(7, true, Some(3))]), (7, false, vec![(7, false, Some(4))])]);
+    marks.verify(8, &path, &json!({"breakpoints": [{"id": 4, "verified": false}, {"id": 3, "verified": false}]}));
+    assert_eq!(marks.of(&path).iter().map(|b| b.verified).collect::<Vec<_>>(), [false, true, false]);
+    marks.update(7, &json!({"id": 4, "verified": true}));
+    assert_eq!(marks.of(&path).iter().map(|b| b.verified).collect::<Vec<_>>(), [false, true, true]);
+    marks.leave(7);
+    assert!(marks.of(&path).iter().all(|b| !b.verified));
     marks.apply(&path, Gutter::Ask(4, Ask::Log));
     assert_eq!(marks.ask, Some((path.clone(), 4, Ask::Log)));
     let mut session = crate::settings::Session { folder: Some(PathBuf::from("/w")), ..Default::default() };

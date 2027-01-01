@@ -1,4 +1,5 @@
 mod cursor;
+mod follow;
 pub use cursor::CursorCommands;
 
 use crate::app::{Halo, note};
@@ -46,7 +47,15 @@ pub struct Breakpoint {
     #[serde(skip)]
     pub verified: bool,
     #[serde(skip)]
-    pub id: Option<i64>,
+    seen: Vec<(u64, bool, Option<i64>)>,
+}
+
+impl Breakpoint {
+    fn report(&mut self, session: u64, state: Option<(bool, Option<i64>)>) {
+        self.seen.retain(|s| s.0 != session);
+        self.seen.extend(state.map(|(verified, id)| (session, verified, id)));
+        self.verified = self.seen.iter().any(|s| s.1);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,6 +89,7 @@ pub struct Marks {
     functions: Vec<FunctionBreakpoint>,
     functions_changed: bool,
     changed: Vec<PathBuf>,
+    texts: HashMap<u64, (u64, ropey::Rope)>,
     folder: Option<PathBuf>,
     pub live: bool,
     pub stopped: Option<(PathBuf, usize)>,
@@ -169,39 +179,25 @@ impl Marks {
         }
     }
 
-    pub fn shift(&mut self, path: &Path, edited: usize, delta: isize) {
-        let Some(at) = self.files.iter().position(|f| same(&f.0, path)) else { return };
-        let mut moved = false;
-        for b in self.files[at].1.iter_mut().filter(|b| b.line > edited) {
-            let line = (b.line as isize + delta).max(edited as isize) as usize;
-            moved |= line != b.line;
-            b.line = line;
-        }
-        if moved {
-            self.list(path);
-            self.tidy();
-        }
-    }
-
-    fn verify(&mut self, path: &Path, body: &Value) {
+    fn verify(&mut self, session: u64, path: &Path, body: &Value) {
         let Some(at) = self.files.iter().position(|f| same(&f.0, path)) else { return };
         let reported = body["breakpoints"].as_array().map_or(&[] as &[Value], Vec::as_slice);
         let mut reported = reported.iter();
         for b in self.files[at].1.iter_mut() {
-            b.verified = false;
-            b.id = None;
-            if let Some(found) = b.enabled.then(|| reported.next()).flatten() {
-                b.verified = found["verified"] == true;
-                b.id = found["id"].as_i64();
-            }
+            let found = b.enabled.then(|| reported.next()).flatten();
+            b.report(session, found.map(|f| (f["verified"] == true, f["id"].as_i64())));
         }
     }
 
-    fn update(&mut self, found: &Value) {
+    fn update(&mut self, session: u64, found: &Value) {
         let Some(id) = found["id"].as_i64() else { return };
-        for b in self.files.iter_mut().flat_map(|f| f.1.iter_mut()).filter(|b| b.id == Some(id)) {
-            b.verified = found["verified"] == true;
+        for b in self.files.iter_mut().flat_map(|f| f.1.iter_mut()).filter(|b| b.seen.iter().any(|s| (s.0, s.2) == (session, Some(id)))) {
+            b.report(session, Some((found["verified"] == true, Some(id))));
         }
+    }
+
+    fn leave(&mut self, session: u64) {
+        self.files.iter_mut().flat_map(|f| f.1.iter_mut()).for_each(|b| b.report(session, None));
     }
 
     fn reset(&mut self, live: bool) {
@@ -212,7 +208,8 @@ impl Marks {
         self.paused.clear();
         self.hover = None;
         for b in self.files.iter_mut().flat_map(|f| f.1.iter_mut()) {
-            (b.verified, b.id) = (false, None);
+            b.verified = false;
+            b.seen.clear();
         }
     }
 }
@@ -1050,6 +1047,7 @@ impl Debug {
         let was_focused = self.focus == index;
         let mut live = self.live.remove(index);
         live.clear_temporary(env.marks);
+        env.marks.leave(live.id);
         if live.stopping < 2 {
             live.client.request("disconnect", json!({"restart": false, "terminateDebuggee": live.config.request == "launch"}));
         }
@@ -1340,7 +1338,7 @@ impl Debug {
                 }
             }
             Want::DataInfo(_) | Want::Data(_) => ui::notify(message),
-            Want::Breakpoints(path) if success => env.marks.verify(&path, &body),
+            Want::Breakpoints(path) if success => env.marks.verify(live.id, &path, &body),
             Want::Threads if success => {
                 live.threads = body["threads"].as_array().into_iter().flatten().map(|t| (t["id"].as_i64().unwrap_or(0), t["name"].as_str().unwrap_or_default().to_owned())).collect();
                 if live.state == State::Stopped && live.thread.is_none() && let Some(&(thread, _)) = live.threads.first() {
@@ -1472,7 +1470,7 @@ impl Debug {
             }
             "breakpoint" => {
                 if !live.update_breakpoint(&body["breakpoint"]) {
-                    env.marks.update(&body["breakpoint"]);
+                    env.marks.update(live.id, &body["breakpoint"]);
                 }
             }
             "thread" => live.ask("threads", json!({}), Want::Threads),

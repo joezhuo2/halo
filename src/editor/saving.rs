@@ -236,7 +236,8 @@ impl Editors {
     }
 
     pub fn discard_all(&mut self) {
-        for doc in self.docs.values_mut() {
+        for (id, doc) in &mut self.docs {
+            self.marks.discard(*id, &doc.buf);
             doc.buf.mark_clean();
             if let load::Content::Hex(hex) = &mut doc.content {
                 hex.dirty = false;
@@ -291,6 +292,7 @@ impl Editors {
         self.bookmarks.path_changed(old, new);
         self.hotkey_files.path_changed(old, new);
         if let Some(new) = new {
+            self.marks.path_changed(old, new);
             for id in self.lsp.will_rename(old, new) {
                 self.intel.wants.push((id, intel::Want::FileRename { old: old.to_path_buf(), new: new.to_path_buf() }));
             }

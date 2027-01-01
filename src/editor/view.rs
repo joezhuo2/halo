@@ -318,11 +318,11 @@ impl Editors {
             }
         }
         if let (Some((line, delta)), Some(path)) = (settle(buf, hl, lang, &mut self.lsp, folds, ranges), &buf.path) {
-            self.marks.shift(path, line, delta);
             self.profile.shift(path, line, delta, buf);
             self.bookmarks.shift(path, line, delta);
             self.tests.edited(path, line, delta);
         }
+        self.marks.follow(doc_id, buf);
         buf.clamp(&mut tab.sels);
         let mut shown = tab.diff.take();
         let mut merging = tab.merge.take();
@@ -446,11 +446,11 @@ impl Editors {
                 }
             }
             if let (Some((line, delta)), Some(path)) = (settle(buf, hl, lang, &mut self.lsp, folds, ranges), &buf.path) {
-                self.marks.shift(path, line, delta);
                 self.profile.shift(path, line, delta, buf);
                 self.bookmarks.shift(path, line, delta);
             self.tests.edited(path, line, delta);
             }
+            self.marks.follow(doc_id, buf);
             intel::sync(&mut self.lsp, buf, lang, &ctx);
             if let Some(c) = typed {
                 let prose = matches!(hl.language.as_str(), "Plain Text" | "Markdown");
