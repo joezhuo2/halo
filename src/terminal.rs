@@ -355,6 +355,9 @@ pub struct Look {
 
 static LOOK: Mutex<Option<Look>> = Mutex::new(None);
 
+#[cfg(test)]
+thread_local!(static HERE: std::cell::RefCell<Option<Look>> = const { std::cell::RefCell::new(None) });
+
 pub fn configure(s: &Settings) {
     *LOOK.lock().unwrap() = Some(Look {
         font: !s.terminal_font_family.is_empty(),
@@ -372,6 +375,10 @@ pub fn configure(s: &Settings) {
 }
 
 fn look() -> Look {
+    #[cfg(test)]
+    if let Some(look) = HERE.with_borrow(Clone::clone) {
+        return look;
+    }
     let fallback = Look { line_height: 1.15, blink: true, scrollback: 5000, suggest: true, sticky: true, images: true, ..Default::default() };
     LOOK.lock().unwrap().clone().unwrap_or(fallback)
 }
@@ -821,7 +828,7 @@ impl Terminal {
         let x = ((pos.x - rect.left()) / cell.x).max(0.0);
         let column = (x as usize).min(self.size.0.saturating_sub(1));
         let row = (((pos.y - rect.top()) / cell.y).max(0.0) as usize).min(self.size.1.saturating_sub(1));
-        let side = if x.fract() < 0.5 { Side::Left } else { Side::Right };
+        let side = if x.fract() < 0.5 && (x as usize) < self.size.0 { Side::Left } else { Side::Right };
         (Point::new(Line(row as i32 - offset as i32), Column(column)), side)
     }
 
@@ -1138,7 +1145,7 @@ impl Terminal {
         let program_keys = mode.intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE);
         let mut step = 0;
 
-        if ui.input(|i| i.pointer.any_pressed()) {
+        if ui.input(|i| i.pointer.any_pressed() && !i.pointer.secondary_pressed()) {
             self.clear_key_selection();
         }
         let mut composing = String::new();
@@ -1403,6 +1410,10 @@ impl Terminal {
                 term.selection = None;
             }
             if resp.secondary_clicked() {
+                let by_key = self.key_sel.take().is_some() | self.all.take().is_some();
+                if by_key && look.right_click != "copyPaste" {
+                    term.selection = None;
+                }
                 match look.right_click.as_str() {
                     "selectWord" => term.selection = Some(Selection::new(SelectionType::Semantic, point, side)),
                     "copyPaste" if term.selection.is_some() => {
@@ -1417,7 +1428,7 @@ impl Terminal {
                 }
             }
         }
-        if look.copy_on_select && resp.drag_stopped() && let Some(text) = self.selection() {
+        if look.copy_on_select && !self.reporting && (resp.drag_stopped() || resp.clicked() && self.presses > 1) && let Some(text) = self.selection() {
             ctx.copy_text(text);
         }
         if resp.hovered() {

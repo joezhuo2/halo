@@ -827,3 +827,46 @@ fn programs_that_ask_for_the_mouse_get_clicks_and_drags() {
     assert!(screen.terminal.selection().is_some());
     assert_eq!(encode_mouse(0, false, 0, 1, false), b"\x1b[M#!\"");
 }
+
+#[test]
+fn a_drag_past_the_right_edge_takes_the_last_column() {
+    let screen = Screen::new();
+    let (resp, cell) = screen.terminal.hit.clone().unwrap();
+    let last = screen.terminal.size.0 - 1;
+    for (x, side) in [(last as f32 + 0.2, Side::Left), (last as f32 + 0.7, Side::Right), (last as f32 + 1.2, Side::Right), (last as f32 + 3.0, Side::Right)] {
+        let (point, found) = screen.terminal.point_at(resp.rect, resp.rect.min + vec2(x * cell.x, 1.0), cell, 0);
+        assert_eq!((point.column.0, found), (last, side), "{x}");
+    }
+}
+
+fn with_look<T>(change: impl FnOnce(&mut Look), run: impl FnOnce() -> T) -> T {
+    let before = look();
+    let mut look = before.clone();
+    change(&mut look);
+    HERE.with_borrow_mut(|here| *here = Some(look));
+    let out = run();
+    HERE.with_borrow_mut(|here| *here = None);
+    out
+}
+
+#[test]
+fn right_click_copies_a_keyboard_selection_and_a_double_click_is_copied_on_selection() {
+    let mut screen = Screen::new();
+    screen.print("\x1b[2J\x1b[Halpha beta\r\n");
+    let copied = |out: egui::PlatformOutput| out.commands.into_iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t) } else { None });
+    let at = screen.at(7.5, 0.5);
+    let click = |button| [true, false].map(|pressed| vec![Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE }]);
+    screen.frame(vec![Event::PointerMoved(at)]);
+    with_look(|l| l.copy_on_select = true, || {
+        let twice = [click(egui::PointerButton::Primary), click(egui::PointerButton::Primary)].concat();
+        assert_eq!(twice.into_iter().map(|events| copied(screen.frame(events))).collect::<Vec<_>>(), [None, None, None, Some("beta".into())]);
+    });
+    screen.terminal.term.lock().selection = None;
+    screen.prompt("echo hi");
+    screen.frame(vec![press(Key::A, CTRL)]);
+    with_look(|l| l.right_click = "copyPaste".into(), || {
+        let out = click(egui::PointerButton::Secondary).map(|events| copied(screen.frame(events)));
+        assert_eq!(out, [None, Some("echo hi".into())]);
+    });
+    assert_eq!(screen.sends(vec![press(Key::Backspace, Modifiers::NONE)]), "\x7f", "the line is no longer selected");
+}
