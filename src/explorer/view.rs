@@ -346,11 +346,8 @@ impl Explorer {
         if resp.clicked() {
             self.collapsed ^= true;
         }
-        let root = match self.root.is_some() {
-            true => root.to_path_buf(),
-            false => self.dir_for_new(self.sel.cursor.as_deref()),
-        };
         if h > 0.0 {
+            let dir = self.dir_for_new(self.sel.cursor.as_deref());
             ui.scope_builder(UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 1.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
                 ui.set_opacity(h);
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -361,10 +358,10 @@ impl Explorer {
                     *action = Some(Action::Refresh);
                 }
                 if ui::icon_button(ui, theme, icons::FOLDER_PLUS, 22.0, false, "New Folder").clicked() {
-                    *action = Some(Action::New(EditKind::NewFolder, root.to_path_buf()));
+                    *action = Some(Action::New(EditKind::NewFolder, dir.clone()));
                 }
                 if ui::icon_button(ui, theme, icons::FILE_PLUS, 22.0, false, "New File").clicked() {
-                    *action = Some(Action::New(EditKind::NewFile, root.to_path_buf()));
+                    *action = Some(Action::New(EditKind::NewFile, dir));
                 }
             });
         }
@@ -449,7 +446,7 @@ impl Explorer {
         }
         let cut: Vec<PathBuf> = self.clipboard.as_ref().filter(|(_, cut)| *cut).map(|(p, _)| p.clone()).unwrap_or_default();
         let mut commit = false;
-        let mut cancel = false;
+        let mut cancel = self.edit.as_ref().is_some_and(|edit| !edit.focus);
         let mut over_row = false;
         let mut over_dir: Option<PathBuf> = None;
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
@@ -552,14 +549,16 @@ impl Explorer {
                                 let out = ui.put(
                                     field,
                                     egui::TextEdit::singleline(&mut edit.text)
+                                        .id(Id::new("explorer_edit"))
                                         .font(FontId::proportional(ui::BODY))
                                         .margin(egui::Margin::symmetric(4, 1)),
                                 );
+                                cancel = !edit.focus && !out.has_focus();
                                 if edit.focus {
                                     out.request_focus();
                                     edit.focus = false;
                                 } else if out.lost_focus() {
-                                    if ui.input(|i| i.key_pressed(Key::Enter)) { commit = true } else { cancel = true }
+                                    commit = ui.input(|i| i.key_pressed(Key::Enter));
                                 }
                             }
                             continue;
@@ -649,6 +648,7 @@ impl Explorer {
             self.commit_edit(cmds);
         } else if cancel {
             self.edit = None;
+            self.error = None;
             self.dirty = true;
         }
         if self.filter.open && !self.collapsed {

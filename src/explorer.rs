@@ -313,7 +313,8 @@ fn validate(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("A name is required.".into());
     }
-    if name == "." || name == ".." || name.chars().any(|c| "/\\:*?\"<>|".contains(c)) {
+    let banned = if cfg!(windows) { "/\\:*?\"<>|" } else { "/" };
+    if name == "." || name == ".." || name.chars().any(|c| c == '\0' || banned.contains(c)) || cfg!(windows) && name.ends_with('.') {
         return Err(format!("\"{name}\" is not a valid name."));
     }
     Ok(())
@@ -876,6 +877,9 @@ impl Explorer {
         }
         self.rows = rows;
         self.prune_selection();
+        if self.edit.as_ref().is_some_and(|e| !self.rows.iter().any(|r| r.editing) && !self.waiting(&e.target)) {
+            self.edit = None;
+        }
     }
 
     fn apply_filter(&mut self, rows: &mut Vec<Row>) {
@@ -1061,6 +1065,8 @@ impl Explorer {
                 String::new()
             }
         };
+        self.collapsed = false;
+        self.scroll_to = Some(if kind == EditKind::Rename { target.clone() } else { target.join("\u{0}") });
         self.edit = Some(Edit { kind, target, text, focus: true });
         self.error = None;
         self.dirty = true;
@@ -1073,7 +1079,7 @@ impl Explorer {
         let result = validate(&name).and_then(|_| match edit.kind {
             EditKind::NewFile | EditKind::NewFolder => {
                 let path = edit.target.join(&name);
-                if path.exists() {
+                if path.symlink_metadata().is_ok() {
                     return Err(format!("\"{name}\" already exists here."));
                 }
                 if edit.kind == EditKind::NewFile {
@@ -1084,6 +1090,7 @@ impl Explorer {
                 }
                 cmds.push(Command::RefreshExplorer);
                 self.sel.set(path);
+                self.relist(&edit.target);
                 Ok(())
             }
             EditKind::Rename => {
@@ -1109,14 +1116,22 @@ impl Explorer {
                     }
                 }
                 self.sel.set(new.clone());
+                new.parent().into_iter().for_each(|dir| self.relist(dir));
                 cmds.push(Command::PathChanged(edit.target.clone(), Some(new)));
                 Ok(())
             }
         });
-        if let Err(error) = result {
-            self.error = Some(error);
+        self.error = result.err();
+        if self.error.is_some() {
             edit.focus = true;
             self.edit = Some(edit);
+        }
+    }
+
+    fn relist(&mut self, dir: &Path) {
+        self.refresh();
+        if self.background {
+            self.want(dir);
         }
     }
 
@@ -1147,9 +1162,6 @@ impl Explorer {
             self.expanded.clear();
         }
         self.build();
-        if self.edit.is_some() && !self.rows.iter().any(|r| r.editing) {
-            self.edit = None;
-        }
         self.opened = dir.clone().filter(|d| opening && self.loading.contains(d));
         self.animate(dir, opening, now - elapsed, outgoing);
     }
