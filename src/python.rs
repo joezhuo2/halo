@@ -141,6 +141,9 @@ pub fn is_python(path: Option<&Path>) -> bool {
 
 impl Halo {
     fn python_folder(&self) -> Option<PathBuf> {
+        if let Some(folder) = self.editors.interactive_folder() {
+            return Some(folder);
+        }
         let active = self.editors.active_path();
         active.as_deref().and_then(|p| self.session.workspace.owner_path(p)).or_else(|| self.session.workspace.first()).or_else(|| self.session.folder.clone())
     }

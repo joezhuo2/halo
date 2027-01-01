@@ -1300,7 +1300,7 @@ impl Editors {
             ("suggestWidgetVisible", self.intel.suggesting().into()),
             ("inDiffEditor", (tab.diff.is_some() || tab.merge.is_some() || (doc.buf.read_only && doc.hl.language == "Diff")).into()),
             ("inSearchEditor", search_editor::is(&doc.buf).into()),
-            ("notebookEditorFocus", matches!(&doc.nb, notebook_view::Slot::On(view) if view.interactive.is_none()).into()),
+            ("notebookEditorFocus", notebook_view::is_shown(doc, tab).into()),
             ("jupyter.hascodecells", (doc.cells.0 == doc.buf.version && !doc.cells.1.is_empty()).into()),
         ];
         keys.extend(entries.map(|(k, v): (&str, serde_json::Value)| (k.to_owned(), v)));
@@ -1501,7 +1501,7 @@ impl Editors {
                     view.ui(ui, theme, body, settings, Id::new(("file_history", g, doc_id)), focus, pending);
                 } else if let Content::Remote(view) = &mut doc.content {
                     view.ui(ui, theme, body, settings.font_size, pending);
-                } else if !(tab.md.is_none() && tab.table.is_none() && self.notebook_ui(ui, g, body, theme, settings, doc_id, &mut doc, pending)) && !self.special(ui, g, &mut body, theme, settings, &mut doc, &mut tab) {
+                } else if !self.notebook_ui(ui, g, body, theme, settings, doc_id, &mut doc, &mut tab, pending) && !self.special(ui, g, &mut body, theme, settings, &mut doc, &mut tab) {
                     let area = self.diff_frame(ui, body, theme, &doc, &mut tab, pending);
                     let area = self.merge_frame(ui, area, theme, &doc, &mut tab, pending);
                     self.view(ui, g, area, theme, settings, git, pending, &mut doc, &mut tab);

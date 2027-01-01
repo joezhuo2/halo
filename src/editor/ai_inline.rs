@@ -529,6 +529,9 @@ impl Editors {
     }
 
     pub fn chat_insert(&mut self, text: &str) -> bool {
+        if self.notebook_insert(text) {
+            return true;
+        }
         let Some((doc, tab)) = self.active_doc().filter(|(d, _)| d.content.is_text()) else { return false };
         let edits = tab.sels.iter().map(|s| (s.start(), s.end(), text.to_owned())).collect();
         doc.buf.apply(&mut tab.sels, edits, Kind::Other, After::Carets);
@@ -551,6 +554,9 @@ impl Editors {
                     self.load_now(self.groups[g].tabs[t].doc);
                 }
             }
+        }
+        if self.shown_notebook().is_some() {
+            return Err("Reopen the notebook as text to apply a code block to it.".into());
         }
         let Some((doc, tab)) = self.active_doc().filter(|(d, _)| d.content.is_text()) else { return Err("Open a file to apply the code block to.".into()) };
         let buf = &doc.buf;

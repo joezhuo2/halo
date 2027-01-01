@@ -917,10 +917,11 @@ impl Paint<'_> {
             let size = galley.size();
             (Pic::Label(galley, target), size)
         };
-        let Link::File(path) = resolve(self.dir, url) else {
+        let attached = url.strip_prefix("attachment:").map(|name| PathBuf::from(format!("attachment:{}", percent_decode(name)))).filter(|key| self.images.contains_key(key));
+        let Link::File(path) = attached.clone().map_or_else(|| resolve(self.dir, url), Link::File) else {
             return Some(text(self, link.clone().or_else(|| Some(url.clone()))));
         };
-        if !on_this_computer(&path, self.dir) {
+        if attached.is_none() && !on_this_computer(&path, self.dir) {
             return Some(text(self, link.clone()));
         }
         let entry = self.images.entry(path.clone()).or_insert_with(|| {
@@ -1278,6 +1279,10 @@ impl MdTab {
 
     pub(super) fn compact(blocks: Vec<Block>) -> Self {
         Self { blocks, ..Default::default() }
+    }
+
+    pub(super) fn attach(&mut self, name: &str, image: Receiver<Result<image_view::Decoded, String>>) {
+        self.images.insert(PathBuf::from(format!("attachment:{name}")), Img::Loading(image));
     }
 
     pub(super) fn is_empty(&self) -> bool {
