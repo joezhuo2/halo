@@ -1157,3 +1157,14 @@ fn a_restored_shell_does_not_pose_as_the_program_that_ran_before() {
     assert!(first.text().contains("SSH prod ended") && !second.text().contains("ended"), "{}", first.text());
     assert!([first, second].iter().all(|p| !p.title().contains("prod")));
 }
+
+#[test]
+fn the_debug_tab_mirrors_a_task() {
+    let (mut panel, settings, ctx) = panel_of(&[]);
+    let (program, flag) = if cfg!(windows) { ("cmd.exe", "/c") } else { ("sh", "-c") };
+    let id = panel.run_task("build", (program, &[flag.to_owned(), "echo halo-built".to_owned()]), &Default::default(), None, true, &ctx).unwrap();
+    assert!(wait_for(|| panel.task_pane(id).unwrap().exit_code().is_some()));
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 400.0));
+    ctx.run_ui(Default::default(), |ui| panel.body(ui, area, PanelTab::Debug, &Theme::dark(), &settings, None, &Lsp::default(), &[], None, &mut vec![])).textures_delta.clear();
+    assert!(panel.run_line == "build" && panel.debug.contains("halo-built"), "{}", panel.debug);
+}

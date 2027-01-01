@@ -112,8 +112,9 @@ pub struct BottomPanel {
     ports_loaded: bool,
     pub inside: Option<crate::devcontainer::Inside>,
     run_id: Option<u64>,
+    mirrored: Option<u64>,
     pub(super) run_line: String,
-    debug: String,
+    pub(super) debug: String,
     pub console: crate::debug::Console,
     pub test_output: String,
     integrate: bool,
@@ -159,6 +160,7 @@ impl BottomPanel {
             ports_loaded: false,
             inside: None,
             run_id: None,
+            mirrored: None,
             run_line: String::new(),
             debug: String::new(),
             console: Default::default(),
@@ -308,8 +310,12 @@ impl BottomPanel {
         self.groups[index].active = pane;
         self.groups[index].panes[pane].write(format!("{line}\r"));
         self.groups[index].panes[pane].focus();
-        self.run_line = line.to_owned();
+        self.mirror(self.groups[index].panes[pane].id, line);
         self.console.shown = false;
+    }
+
+    fn mirror(&mut self, id: u64, line: &str) {
+        (self.mirrored, self.run_line, self.debug) = (Some(id), line.to_owned(), String::new());
     }
 
     fn task_position(&self, matches: impl Fn(&Terminal) -> bool) -> Option<(usize, usize)> {
@@ -335,6 +341,7 @@ impl BottomPanel {
         let group = self.place(terminal, old);
         if reveal {
             (self.active, self.tab) = (group, PanelTab::Terminal);
+            self.mirror(id, label);
         }
         Ok(id)
     }
@@ -400,7 +407,7 @@ impl BottomPanel {
         if self.console.shown {
             return self.console.ui(ui, body, theme, font_size);
         }
-        if let Some(pane) = self.groups.iter().flat_map(|g| &g.panes).find(|p| Some(p.id) == self.run_id) {
+        if let Some(pane) = self.groups.iter().flat_map(|g| &g.panes).find(|p| Some(p.id) == self.mirrored) {
             self.debug = pane.text();
         }
         if self.run_line.is_empty() {
