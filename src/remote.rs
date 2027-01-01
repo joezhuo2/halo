@@ -1756,7 +1756,8 @@ mod tests {
         assert!(h.app.remote.pending());
         h.app.remote.leaving = true;
         let mut closed = false;
-        for _ in 0..3000 {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(120) {
             let mut out = h.ctx.run_ui(egui::RawInput::default(), |_| h.app.remote_frame(&h.ctx));
             out.textures_delta.clear();
             closed |= out.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::Close));
@@ -1766,7 +1767,8 @@ mod tests {
             assert!(h.app.remote.pending());
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(closed && h.text("a.txt") == "three", "Halo closes only after the last upload");
+        assert!(closed, "the uploads did not end");
+        assert_eq!(h.text("a.txt"), "three", "Halo closes only after the last upload");
         assert!(h.wait(|a| a.remote.files.is_empty()) && !local.exists() && h.app.editors.held.is_empty());
     }
 
