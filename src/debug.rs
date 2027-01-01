@@ -9,6 +9,7 @@ use crate::tasks::{Outcome, Tasks};
 use crate::terminal::BottomPanel;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::toggle;
 use crate::workspace::Workspace;
 use eframe::egui::{
     self, Align2, Color32, FontId, Id, Key, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
@@ -1482,8 +1483,7 @@ impl Debug {
 }
 
 fn row(ui: &mut Ui, theme: &Theme, selected: bool) -> (Rect, Response) {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-    ui::row_bg(ui, theme, r, resp.id, resp.hovered(), selected);
+    let (r, resp) = ui::row(ui, theme, 22.0, Sense::click(), selected);
     (r, resp)
 }
 
@@ -1714,9 +1714,7 @@ impl Debug {
         self.editing = editing;
         match action {
             Some(TreeAction::Toggle(path)) => {
-                if !self.expanded.remove(&path) {
-                    self.expanded.insert(path);
-                }
+                toggle(&mut self.expanded, path);
             }
             Some(TreeAction::BreakOnChange(reference, name)) => {
                 self.editing = None;

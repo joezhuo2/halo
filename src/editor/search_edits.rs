@@ -618,7 +618,7 @@ impl Editors {
         let clean = !doc.buf.is_dirty();
         let edits = edits_for(&doc.buf, &splices);
         let mut none = vec![Sel::caret(0)];
-        let sels = self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id).map_or(&mut none, |tab| &mut tab.sels);
+        let sels = super::sels_of(&mut self.groups, id, &mut none);
         doc.buf.apply(sels, edits, Kind::Other, After::Map);
         let _ = file.taken.set(());
         let waits = !clean || !self.save_doc(id, false);
@@ -695,7 +695,7 @@ impl Editors {
             }
         }
         let mut none = vec![Sel::caret(0)];
-        let sels = self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id).map_or(&mut none, |tab| &mut tab.sels);
+        let sels = super::sels_of(&mut self.groups, id, &mut none);
         let place = |pos: usize| (buf.line_of(pos), buf.line_end(buf.line_of(pos)) - pos);
         let places: Vec<_> = sels.iter().map(|sel| (place(sel.anchor), place(sel.head))).collect();
         if buf.apply(sels, edits, Kind::Other, After::Map) {

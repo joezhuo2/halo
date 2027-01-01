@@ -1,9 +1,9 @@
 use crate::command::Command;
-use crate::explorer::{file_icon, state_color};
+use crate::explorer::{paint_file_icon, state_color};
 use crate::git::{Change, FileState};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use crate::util::background;
+use crate::util::{background, toggle};
 use eframe::egui::{self, Align2, CornerRadius, FontId, Id, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -557,16 +557,11 @@ impl Review {
                 }
                 let painter = ui.painter().with_clip_rect(rect.with_max_x(right));
                 let x = rect.left() + 22.0;
-                if !crate::icon_theme::paint(&painter, pos2(x + 7.5, y), 15.0, name, crate::icon_theme::Kind::File, 1.0) {
-                    let (icon, color) = file_icon(name, theme);
-                    painter.text(pos2(x, y), Align2::LEFT_CENTER, icon, FontId::proportional(ui::LARGE), color);
-                }
+                paint_file_icon(&painter, theme, pos2(x, y), name);
                 let drawn = ui::fit(ui, pos2(x + 21.0, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, right - x - 21.0);
                 ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, small, theme.text_dim, right - drawn.right() - 8.0);
                 if hunks.is_some() && resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| p.x < x) {
-                    if !self.open.remove(&change.path) {
-                        self.open.insert(change.path.clone());
-                    }
+                    toggle(&mut self.open, change.path.clone());
                 } else if resp.clicked() {
                     let args = ["diff", &snapshot.tree, "--", &change.path].map(str::to_owned).to_vec();
                     let title = format!("{name} (Agent Changes)");

@@ -5,7 +5,7 @@ use crate::git::{FileState, Git};
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use crate::util::{background, file_name};
+use crate::util::{background, file_name, toggle};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Id, Key, Layout, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
     UiBuilder, pos2, text::CCursor, vec2,
@@ -294,6 +294,13 @@ pub fn file_icon(name: &str, theme: &Theme) -> (&'static str, Color32) {
         _ if theme.dark => color,
         _ => ui::mix(color, theme.text, 0.35),
     })
+}
+
+pub fn paint_file_icon(painter: &egui::Painter, theme: &Theme, at: egui::Pos2, name: &str) {
+    if !crate::icon_theme::paint(painter, at + vec2(7.5, 0.0), 15.0, name, crate::icon_theme::Kind::File, 1.0) {
+        let (icon, color) = file_icon(name, theme);
+        painter.text(at, Align2::LEFT_CENTER, icon, FontId::proportional(ui::LARGE), color);
+    }
 }
 
 fn lowered<'a>(text: &str, buf: &'a mut [u8; 48]) -> &'a str {
@@ -1082,9 +1089,7 @@ impl Explorer {
         if let Some(path) = &dir {
             self.sel.set(path.clone());
             if group {
-                if !self.flipped.remove(path) {
-                    self.flipped.insert(path.clone());
-                }
+                toggle(&mut self.flipped, path.clone());
             } else if opening {
                 self.expand(path);
             } else {

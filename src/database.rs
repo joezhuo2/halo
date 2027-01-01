@@ -8,7 +8,7 @@ use crate::editor::NULL;
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use crate::util::background;
+use crate::util::{background, toggle};
 use eframe::egui::{self, Align2, FontId, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2};
 use engine::{Conn, Kind, Outcome};
 use serde::{Deserialize, Serialize};
@@ -667,16 +667,9 @@ enum DialogResult {
     Save(Option<String>, Saved, bool),
 }
 
-fn toggle(set: &mut HashSet<String>, key: String) {
-    if !set.remove(&key) {
-        set.insert(key);
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn row(ui: &mut Ui, theme: &Theme, depth: usize, open: Option<bool>, icon: &str, label: &str, detail: &str, strong: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-    ui::row_bg(ui, theme, r, resp.id, resp.hovered(), false);
+    let (r, resp) = ui::row(ui, theme, 22.0, Sense::click(), false);
     ui::tree_item(ui, &resp, label, false, depth, open);
     let painter = ui.painter().with_clip_rect(r);
     let x = r.left() + 10.0 + depth as f32 * 14.0;

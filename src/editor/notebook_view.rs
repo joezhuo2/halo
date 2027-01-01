@@ -992,8 +992,7 @@ impl View {
     }
 
     fn toolbar(&mut self, ui: &mut Ui, bar: Rect, theme: &Theme, cmds: &mut Vec<Command>) {
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, theme.panel);
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
+        ui::bar_bg(ui.painter(), theme, bar);
         let buttons = match self.interactive.is_some() {
             true => vec![
                 (icons::STOP, Command::NotebookInterrupt),
@@ -1042,8 +1041,7 @@ impl View {
     }
 
     fn find_ui(&mut self, ui: &mut Ui, row: Rect, theme: &Theme, ids: &Ids) {
-        ui.painter().rect_filled(row, CornerRadius::ZERO, theme.panel);
-        ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, theme.border));
+        ui::bar_bg(ui.painter(), theme, row);
         self.hits();
         let count = self.search.hits.len();
         ui.scope_builder(UiBuilder::new().max_rect(row.shrink2(vec2(10.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {

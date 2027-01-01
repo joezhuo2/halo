@@ -1,7 +1,7 @@
 use crate::command::Command;
 pub use crate::notifications::Severity;
 use crate::theme::Theme;
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Rect, Response, Sense, Ui, Vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Rect, Response, Sense, Stroke, Ui, Vec2};
 
 pub use egui_phosphor::regular as icons;
 pub use eframe::egui::accesskit::Role;
@@ -394,6 +394,33 @@ pub fn row_bg(ui: &Ui, theme: &Theme, rect: Rect, id: Id, hovered: bool, selecte
     }
     state_border(ui.painter(), theme, rect, hovered, selected);
     focus_ring(ui, theme, rect, id);
+}
+
+pub fn row(ui: &mut Ui, theme: &Theme, height: f32, sense: Sense, selected: bool) -> (Rect, Response) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+    row_bg(ui, theme, rect, resp.id, resp.hovered(), selected);
+    (rect, resp)
+}
+
+pub fn bar_bg(painter: &egui::Painter, theme: &Theme, bar: Rect) {
+    painter.rect_filled(bar, CornerRadius::ZERO, theme.panel);
+    painter.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
+}
+
+pub fn rule(ui: &mut Ui, theme: &Theme) {
+    let width = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
+    let (line, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), Sense::hover());
+    ui.painter().rect_filled(line, CornerRadius::ZERO, theme.border);
+}
+
+pub fn match_count(theme: &Theme, empty: bool, failed: bool, count: usize, current: Option<usize>) -> (String, Color32) {
+    match (empty, count, current) {
+        (true, ..) => (String::new(), theme.text_dim),
+        _ if failed => ("Bad pattern".to_owned(), theme.error),
+        (_, 0, _) => ("No results".to_owned(), theme.error),
+        (_, n, Some(i)) => (format!("{} of {n}", i + 1), theme.text_dim),
+        (_, n, None) => (format!("{n} found"), theme.text_dim),
+    }
 }
 
 pub fn focus_ring(ui: &Ui, theme: &Theme, rect: Rect, id: Id) {

@@ -172,7 +172,7 @@ pub(super) fn format(original: &str, [r, g, b, a]: [f32; 4]) -> Option<String> {
     Some(format!("{}({body})", &original[..original.find('(')?]))
 }
 
-fn from_hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
+pub(crate) fn from_hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let h = h.rem_euclid(360.0) / 60.0;
     let x = c * (1.0 - (h % 2.0 - 1.0).abs());

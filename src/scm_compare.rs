@@ -84,7 +84,7 @@ impl Scm {
             if ui.memory(|m| m.focused().is_none()) {
                 resp.request_focus();
             }
-            let commits = git.log().iter().map(|c| (c.hash.clone(), format!("{}  {}", c.hash.get(..8).unwrap_or(&c.hash), c.subject)));
+            let commits = git.log().iter().map(|c| (c.hash.clone(), format!("{}  {}", crate::util::short_hash(&c.hash), c.subject)));
             let items: Vec<(String, String)> = pick.refs.iter().flatten().map(|r| (r.clone(), r.clone())).chain(commits)
                 .filter(|(value, _)| Some(value) != pick.left.as_ref()).collect();
             let shown = matching(&items, &pick.query);

@@ -248,13 +248,7 @@ impl Editors {
     }
 
     pub fn open_search(&mut self, mut query: Query, selection: bool, ctx: &egui::Context) {
-        let selected = self
-            .with_active(|buf, tab| {
-                let s = tab.sels[0];
-                (!s.is_empty() && buf.line_of(s.start()) == buf.line_of(s.end())).then(|| buf.text_of(s.start(), s.end()))
-            })
-            .flatten();
-        if let Some(text) = selected.filter(|_| selection) {
+        if let Some(text) = self.one_line_selection().filter(|_| selection) {
             query.text = text;
         }
         let header = Header { query, context: 0 };
@@ -293,7 +287,7 @@ impl Editors {
             let lead = if from == buf.len() && from > 0 && buf.rope.char(from - 1) != '\n' { "\n" } else { "" };
             let clean = buf.path.is_none() && !buf.is_dirty();
             let mut none = vec![Sel::caret(0)];
-            let sels = self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id).map_or(&mut none, |tab| &mut tab.sels);
+            let sels = super::sels_of(&mut self.groups, id, &mut none);
             buf.apply(sels, vec![(from, buf.len(), format!("{lead}{text}"))], Kind::Other, After::Map);
             buf.set_results(Arc::new(found));
             if clean {

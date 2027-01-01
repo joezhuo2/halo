@@ -715,8 +715,7 @@ impl Docker {
 
     fn row(&mut self, ui: &mut Ui, theme: &Theme, row: &Row, cmds: &mut Vec<Command>) {
         let selected = self.selected.as_ref() == Some(&row.target);
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-        ui::row_bg(ui, theme, r, resp.id, resp.hovered(), selected);
+        let (r, resp) = ui::row(ui, theme, 22.0, Sense::click(), selected);
         ui::tree_item(ui, &resp, &format!("{}, {}", row.label, if row.state.is_empty() { &row.detail } else { &row.state }), selected, row.depth, row.fold);
         let x = r.left() + 12.0 + row.depth as f32 * 14.0;
         let painter = ui.painter().with_clip_rect(r);

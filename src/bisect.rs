@@ -74,7 +74,7 @@ pub struct Commit {
 
 impl Commit {
     pub fn short(&self) -> &str {
-        self.hash.get(..8).unwrap_or(&self.hash)
+        crate::util::short_hash(&self.hash)
     }
 }
 
@@ -554,7 +554,7 @@ impl Run<'_> {
             return Ok(None);
         }
         let vote = verdict(code)?;
-        output::log(CHANNEL, format!("{} is {}", hash.get(..8).unwrap_or(hash), match vote {
+        output::log(CHANNEL, format!("{} is {}", crate::util::short_hash(hash), match vote {
             Vote::Good => "good",
             Vote::Bad => "bad",
             Vote::Skip => "skipped",

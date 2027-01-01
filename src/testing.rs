@@ -4,7 +4,7 @@ use crate::debug::Config;
 use crate::test_parse::{self as tp, GoRun, Hits, Kind, Outcome, State, Test};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use crate::util::path_key;
+use crate::util::{path_key, toggle};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
@@ -738,8 +738,7 @@ impl Testing {
     }
 
     fn row(ui: &mut Ui, theme: &Theme, depth: usize, state: State, label: &str, detail: &str, selected: bool) -> (Rect, egui::Response) {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-        ui::row_bg(ui, theme, r, resp.id, resp.hovered(), selected);
+        let (r, resp) = ui::row(ui, theme, 22.0, Sense::click(), selected);
         let x = r.left() + 12.0 + depth as f32 * 14.0;
         let painter = ui.painter().with_clip_rect(r);
         let icon_at = pos2(x + 20.0, r.center().y);
@@ -777,7 +776,7 @@ impl Testing {
                 let ids: Vec<(Kind, String)> = groups.iter().flat_map(|g| &g.1).map(|i| (kind, self.tests[*i].id.clone())).collect();
                 self.actions.push(Action::Run(if filtered { self.jobs_for(&ids, false) } else { vec![Job { kind, ids: None, coverage: false }] }));
             } else if resp.clicked() {
-                self.toggle(pkey);
+                toggle(&mut self.collapsed, pkey);
             }
             if !open {
                 continue;
@@ -805,7 +804,7 @@ impl Testing {
                     }
                 }
                 if resp.clicked() && !used {
-                    self.toggle(gkey);
+                    toggle(&mut self.collapsed, gkey);
                 }
                 if !open {
                     continue;
@@ -866,12 +865,6 @@ impl Testing {
         });
     }
 
-    fn toggle(&mut self, node: String) {
-        if !self.collapsed.remove(&node) {
-            self.collapsed.insert(node);
-        }
-    }
-
     fn coverage_ui(&mut self, ui: &mut Ui, theme: &Theme, cmds: &mut Vec<Command>) {
         if self.coverage.is_empty() {
             return;
@@ -896,8 +889,7 @@ impl Testing {
             .collect();
         files.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
         for (share, path, covered, total) in files {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-            ui::row_bg(ui, theme, r, resp.id, resp.hovered(), false);
+            let (r, resp) = ui::row(ui, theme, 22.0, Sense::click(), false);
             ui::item(ui, &resp, ui::Role::ListItem, &format!("{}, {covered} of {total} lines", path.display()), false);
             let painter = ui.painter().with_clip_rect(r);
             let color = match share {

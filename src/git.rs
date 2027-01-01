@@ -1,6 +1,7 @@
 #[path = "git_ops.rs"]
 pub mod ops;
 
+use crate::util::drain;
 use eframe::egui;
 use ropey::Rope;
 use std::cell::RefCell;
@@ -218,18 +219,10 @@ pub fn command(program: &str, dir: &Path, args: &[&str]) -> Result<String, Strin
 }
 
 fn output_within(mut command: std::process::Command, limit: Duration) -> std::io::Result<Option<std::process::Output>> {
-    use std::io::Read;
     use std::process::Stdio;
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut bytes = vec![];
-            pipe.map(|mut p| p.read_to_end(&mut bytes));
-            bytes
-        })
-    };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
     let deadline = std::time::Instant::now() + limit;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -246,6 +239,16 @@ fn output_within(mut command: std::process::Command, limit: Duration) -> std::io
 
 pub fn exec_env(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Result<String, String> {
     command_within("git", dir, args, None, env)
+}
+
+pub fn locate(path: &Path) -> Result<(PathBuf, String, String), String> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let out = exec(dir, &["rev-parse", "--show-toplevel", "--show-prefix"]).map_err(|_| format!("{name} is not in a Git repository."))?;
+    let mut lines = out.lines();
+    let top = crate::wsl::local(dir, lines.next().unwrap_or_default().trim());
+    let rel = format!("{}{name}", lines.next().unwrap_or_default().trim());
+    Ok((top, rel, name))
 }
 
 fn first_with(path: &std::ffi::OsStr, program: &str) -> Option<PathBuf> {

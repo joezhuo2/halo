@@ -508,9 +508,7 @@ impl Editors {
     }
 
     pub fn chat_ref(&self, selection: bool) -> Option<crate::ai::Ref> {
-        let (g, t) = self.active_tab()?;
-        let tab = &self.groups[g].tabs[t];
-        let doc = self.docs.get(&tab.doc).filter(|d| d.content.is_text())?;
+        let (tab, doc) = self.active_text()?;
         let (buf, sel) = (&doc.buf, tab.sels.first()?);
         let ranged = selection && !sel.is_empty();
         let (from, to) = match ranged {

@@ -2,7 +2,7 @@ use super::gpu::{self, Gpu};
 use crate::util::size_label;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -231,8 +231,7 @@ impl ProcessView {
         let columns = columns(rect.width(), self.gpu.is_some());
         let right = |index: usize| header.right() - 40.0 - columns[index + 1..].iter().map(|c| COLUMNS[*c].1).sum::<f32>();
         let names = header.right() - 40.0 - columns.iter().map(|c| COLUMNS[*c].1).sum::<f32>();
-        ui.painter().rect_filled(header, CornerRadius::ZERO, theme.panel);
-        ui.painter().hline(header.x_range(), header.bottom() - 0.5, Stroke::new(1.0, theme.border));
+        ui::bar_bg(ui.painter(), theme, header);
         ui.painter().text(header.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "Name", font.clone(), theme.text_dim);
         for (index, column) in columns.iter().enumerate() {
             ui.painter().text(pos2(right(index) - 8.0, header.center().y), Align2::RIGHT_CENTER, COLUMNS[*column].0, font.clone(), theme.text_dim);
@@ -243,8 +242,7 @@ impl ProcessView {
             ui.spacing_mut().item_spacing.y = 0.0;
             ScrollArea::vertical().id_salt("process_view").auto_shrink(false).show_rows(ui, row_h, self.rows.len(), |ui, range| {
                 for (index, row) in self.rows[range.clone()].iter().enumerate() {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
-                    ui::row_bg(ui, theme, r, resp.id, resp.hovered(), false);
+                    let (r, _) = ui::row(ui, theme, row_h, Sense::hover(), false);
                     let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
                     let name = if range.start + index == 0 { format!("{} (Halo)", row.name) } else { row.name.clone() };
                     let x = r.left() + 12.0 + row.depth as f32 * 16.0;

@@ -2273,8 +2273,7 @@ impl BottomPanel {
                     for (index, group) in self.groups.iter_mut().enumerate() {
                         let count = group.panes.len();
                         for at in 0..count {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-                            ui::row_bg(ui, theme, r, resp.id, resp.hovered(), index == self.active && at == group.active);
+                            let (r, resp) = ui::row(ui, theme, 24.0, Sense::click(), index == self.active && at == group.active);
                             ui::item(ui, &resp, ui::Role::ListItem, &group.panes[at].title(), index == self.active && at == group.active);
                             let (icon, font) = match at {
                                 _ if count == 1 => (icons::TERMINAL_WINDOW, FontId::proportional(ui::LARGE)),
@@ -2403,8 +2402,7 @@ impl BottomPanel {
             }
             ScrollArea::vertical().auto_shrink(false).show_rows(ui, 22.0, self.ports.len(), |ui, range| {
                 for row in &self.ports[range] {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                    ui::row_bg(ui, theme, r, resp.id, resp.hovered(), false);
+                    let (r, resp) = ui::row(ui, theme, 22.0, Sense::hover(), false);
                     let values = [row.port.to_string(), row.address.clone(), row.pid.clone(), row.process.clone()];
                     ui::item(ui, &resp, ui::Role::ListItem, &format!("Port {} {}", row.port, row.process), false);
                     for ((x, _), value) in columns.iter().zip(values) {
@@ -2473,8 +2471,7 @@ fn problems_ui(
             let end = ui::fit(ui, r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, &title, FontId::proportional(ui::BODY), theme.text, max - r.left() - 12.0);
             ui::fit(ui, pos2(end.right() + 10.0, r.center().y), Align2::LEFT_CENTER, &folder, FontId::proportional(ui::NOTE), theme.text_dim, max - end.right() - 10.0);
             for problem in items {
-                let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                ui::row_bg(ui, theme, r, row.id, row.hovered(), false);
+                let (r, row) = ui::row(ui, theme, 22.0, Sense::click(), false);
                 ui::tree_item(ui, &row, &format!("{}: {}, line {}", ["Error", "Warning", "Info"][(problem.severity as usize).clamp(1, 3) - 1], problem.message.lines().next().unwrap_or_default(), problem.start.0 + 1), false, 1, None);
                 let (icon, color) = match problem.severity {
                     1 => (icons::X_CIRCLE, theme.error),

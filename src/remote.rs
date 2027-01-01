@@ -695,8 +695,7 @@ impl Remote {
             return;
         }
         let selected = self.selected.as_ref() == Some(&row.node);
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-        ui::row_bg(ui, theme, r, resp.id, resp.hovered(), selected);
+        let (r, resp) = ui::row(ui, theme, 22.0, Sense::click(), selected);
         ui::tree_item(ui, &resp, &format!("{}, {}", row.label, if row.detail.is_empty() { row.problem.unwrap_or_default() } else { &row.detail }), selected, row.depth, row.open);
         let painter = ui.painter().with_clip_rect(r);
         let x = r.left() + x0;
@@ -803,8 +802,7 @@ impl Remote {
         ui.add_space(6.0);
         ui::section_header(ui, theme, if self.search.is_some() { "Searching..." } else { "Search results" });
         for (index, hit) in self.hits.iter().enumerate() {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-            ui::row_bg(ui, theme, r, resp.id, resp.hovered(), false);
+            let (r, resp) = ui::row(ui, theme, 22.0, Sense::click(), false);
             ui::list_item(ui, &resp, &format!("{} line {}: {}", hit.path, hit.line, hit.text), false, (index, self.hits.len()));
             let shown = hit.path.strip_prefix(&dir).unwrap_or(&hit.path).trim_start_matches('/');
             let end = ui::fit(ui, pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &format!("{shown}:{}", hit.line), FontId::proportional(ui::NOTE), theme.accent, r.width() * 0.5).right();
@@ -916,8 +914,7 @@ impl Halo {
                 self.cmds.push(Command::Remote(Op::Forward));
             }
             for f in &self.remote.forwards {
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                ui::row_bg(ui, &theme, r, resp.id, resp.hovered(), false);
+                let (r, resp) = ui::row(ui, &theme, 22.0, Sense::hover(), false);
                 let label = format!("127.0.0.1:{}  {}  {}:{}", f.local, icons::ARROW_RIGHT, f.host, f.remote);
                 ui::item(ui, &resp, ui::Role::ListItem, &format!("Local port {} forwards to port {} on {}", f.local, f.remote, f.host), false);
                 ui::fit(ui, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &label, FontId::proportional(ui::BODY), theme.text, r.width() - 40.0);
@@ -931,8 +928,7 @@ impl Halo {
                 self.cmds.push(Command::Remote(Op::Share));
             }
             for t in &self.remote.tunnels.items {
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                ui::row_bg(ui, &theme, r, resp.id, resp.hovered(), false);
+                let (r, resp) = ui::row(ui, &theme, 22.0, Sense::hover(), false);
                 let (label, name) = match &t.url {
                     Some(url) => (format!("{url}  {}  localhost:{}", icons::ARROW_LEFT, t.port), format!("Port {} is public at {url}", t.port)),
                     None => (format!("Starting {} for port {}...", t.client.program(), t.port), format!("Starting a tunnel for port {}", t.port)),

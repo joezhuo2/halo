@@ -8,7 +8,7 @@ use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, Event, FontId, Id, Key, Layout, Painter, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
+    self, Align, Align2, CornerRadius, Event, FontId, Id, Key, Layout, Painter, Rect, RichText, Sense, Stroke, Ui,
     UiBuilder, pos2, vec2,
 };
 use ropey::Rope;
@@ -460,18 +460,13 @@ impl Diffs {
         self.bases.entry(doc).or_insert(None);
         let (tx, ctx, path) = (self.tx.clone(), ctx.clone(), path.to_path_buf());
         std::thread::spawn(move || {
-            let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let result = crate::git::exec(&dir, &["rev-parse", "--show-toplevel", "--show-prefix"]).map(|out| {
-                let mut lines = out.lines();
-                let top = crate::wsl::local(&dir, lines.next().unwrap_or_default().trim());
-                let rel = format!("{}{name}", lines.next().unwrap_or_default().trim());
+            let result = crate::git::locate(&path).map(|(top, rel, _)| {
                 let text = crate::git::exec(&top, &["show", &format!("HEAD:{rel}")]).unwrap_or_default();
                 let crlf = text.contains("\r\n");
                 let text = Arc::new(text.trim_start_matches('\u{feff}').replace("\r\n", "\n"));
                 Base { top, rel, text, crlf, model: Model::default(), version: 0, at: Instant::now() }
             });
-            let _ = tx.send(Msg::Base(doc, result.map_err(|_| format!("{name} is not in a Git repository."))));
+            let _ = tx.send(Msg::Base(doc, result));
             ctx.request_repaint();
         });
     }
@@ -864,8 +859,7 @@ impl Editors {
         let area = body.with_min_y(bar.bottom()).with_max_y(body.bottom() - docked);
         let right_col = if d.inline { area } else { area.with_min_x(area.center().x + GAP / 2.0) };
         let painter = ui.painter();
-        painter.rect_filled(bar, CornerRadius::ZERO, theme.panel);
-        painter.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
+        ui::bar_bg(painter, theme, bar);
         let (left_label, right_label) = (Spec::label(Some(&d.spec.left)), Spec::label(d.spec.right.as_deref()));
         let font = FontId::proportional(ui::NOTE);
         // the status text and the buttons take about 280 px at the right end of the bar
@@ -1175,12 +1169,7 @@ impl Editors {
             return;
         };
         let row_h = (font.size * 1.35).round();
-        let rect = Rect::from_min_max(zone.min + vec2(6.0, 2.0), zone.max - vec2(8.0, 2.0));
-        ui.interact(rect, Id::new(("change_peek", doc)), Sense::click());
-        let painter = ui.painter().with_clip_rect(rect);
-        painter.rect(rect, CornerRadius::same(3), theme.panel, Stroke::new(1.0, theme.accent), StrokeKind::Inside);
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), 26.0)).shrink(1.0);
-        painter.rect_filled(header, CornerRadius::ZERO, ui::mix(theme.panel, theme.accent, 0.14));
+        let (painter, rect, header) = super::peek_frame(ui, theme, zone, Id::new(("change_peek", doc)));
         let ctx = ui.ctx().clone();
         let mut chosen = None;
         ui.scope_builder(UiBuilder::new().max_rect(header.shrink2(vec2(8.0, 0.0))).layout(Layout::right_to_left(Align::Center)), |ui| {

@@ -131,9 +131,8 @@ impl Editors {
     }
 
     pub fn share_active(&self) -> Option<(u64, Vec<(usize, usize)>)> {
-        let (g, t) = self.active_tab()?;
-        let tab = &self.groups[g].tabs[t];
-        let mark = self.docs.get(&tab.doc)?.share?;
+        let (tab, doc) = self.active_view()?;
+        let mark = doc.share?;
         Some((mark.doc, tab.sels.iter().map(|s| (s.anchor, s.head)).collect()))
     }
 

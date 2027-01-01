@@ -11,7 +11,7 @@ use crate::util::file_name;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Align2, Area, Color32, CornerRadius, Event, FontId, Frame, Galley, Id, Key, Layout, Order, Pos2, Rect, RichText,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2, scroll_area::ScrollBarVisibility, vec2,
+    ScrollArea, Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, pos2, scroll_area::ScrollBarVisibility, vec2,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -522,12 +522,6 @@ fn hover_markdown(parts: &[(u8, String)]) -> Vec<Block> {
     blocks
 }
 
-fn thin_rule(ui: &mut Ui, theme: &Theme) {
-    let width = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
-    let (line, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
-    ui.painter().rect_filled(line, CornerRadius::ZERO, theme.border);
-}
-
 fn hierarchy_title(call: bool, outgoing: bool) -> &'static str {
     match (call, outgoing) {
         (true, false) => "Incoming Calls",
@@ -766,9 +760,7 @@ impl Editors {
     }
 
     pub fn outline(&self) -> Option<(&[Symbol], usize)> {
-        let (g, t) = self.active_tab()?;
-        let tab = &self.groups[g].tabs[t];
-        let doc = self.docs.get(&tab.doc)?;
+        let (tab, doc) = self.active_view()?;
         let line = doc.buf.line_of(tab.sels.first().map_or(0, |s| s.head));
         (!doc.lang.symbols.is_empty()).then_some((doc.lang.symbols.as_slice(), line))
     }
@@ -1414,10 +1406,7 @@ impl Editors {
     fn edit_doc(&mut self, id: u64, edits: &[lsp::Edit]) {
         let Some(doc) = self.docs.get_mut(&id) else { return };
         let list = placed(&doc.buf, edits).collect();
-        match self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id) {
-            Some(tab) => doc.buf.apply(&mut tab.sels, list, Kind::Other, After::Map),
-            None => doc.buf.apply(&mut vec![Sel::caret(0)], list, Kind::Other, After::Map),
-        };
+        doc.buf.apply(super::sels_of(&mut self.groups, id, &mut vec![Sel::caret(0)]), list, Kind::Other, After::Map);
     }
 
     fn run_action(&mut self, doc: u64, action: Value) {
@@ -1988,7 +1977,7 @@ impl Editors {
                     }
                     if any && !hover.info.is_empty() {
                         ui.add_space(6.0);
-                        thin_rule(ui, theme);
+                        ui::rule(ui, theme);
                         ui.add_space(6.0);
                     }
                     hover.info.compact_ui(ui, theme, font);
@@ -2131,12 +2120,7 @@ impl Editors {
         let context = self.config.peek_context_lines.max(1);
         let Some(peek) = self.intel.peek.as_mut().filter(|p| p.doc == id) else { return };
         let row_h = (font.size * 1.35).round();
-        let rect = Rect::from_min_max(zone.min + vec2(6.0, 2.0), zone.max - vec2(8.0, 2.0));
-        ui.interact(rect, Id::new(("peek", id)), Sense::click());
-        let painter = ui.painter().with_clip_rect(rect);
-        painter.rect(rect, CornerRadius::same(3), theme.panel, Stroke::new(1.0, theme.accent), StrokeKind::Inside);
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), 26.0)).shrink(1.0);
-        painter.rect_filled(header, CornerRadius::ZERO, ui::mix(theme.panel, theme.accent, 0.14));
+        let (painter, rect, header) = super::peek_frame(ui, theme, zone, Id::new(("peek", id)));
         let (mut close, mut flip, mut jump, mut select) = (false, false, None, None);
         let current = peek.items.get(peek.selected).cloned();
         let hide = self.config.hide_secrets;
@@ -2199,8 +2183,7 @@ impl Editors {
                     ui.label(RichText::new("   No results").color(theme.text_dim));
                 }
                 for (index, item) in peek.items.iter().enumerate() {
-                    let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                    ui::row_bg(ui, theme, r, row.id, row.hovered(), index == peek.selected);
+                    let (r, row) = ui::row(ui, theme, 22.0, Sense::click(), index == peek.selected);
                     let source = peek.files.get(&lsp::key(&item.path)).and_then(|f| f.display(item.start.0, hide)).unwrap_or_default();
                     let label = if item.label.is_empty() || matches!(source, std::borrow::Cow::Owned(_)) { source.trim().to_owned() } else { format!("{}   {}", item.label, source.trim()) };
                     ui::list_item(ui, &row, &label, index == peek.selected, (index, peek.items.len()));

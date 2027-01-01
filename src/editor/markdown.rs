@@ -529,9 +529,7 @@ impl Paint<'_> {
                 if self.compact.is_none() {
                     ui.add_space(6.0);
                 }
-                let width = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
-                let (line, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
-                ui.painter().rect_filled(line, CornerRadius::ZERO, theme.border);
+                ui::rule(ui, theme);
             }
             Kind::Table(aligns, head, rows) => self.table(ui, aligns, head, rows, block.line),
             Kind::Note(label, blocks) => {

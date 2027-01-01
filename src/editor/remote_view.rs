@@ -1,7 +1,7 @@
 use crate::command::Command;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use eframe::egui::{self, Align, Align2, CornerRadius, FontId, Key, Layout, Rect, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Align2, CornerRadius, FontId, Key, Layout, Rect, ScrollArea, Sense, TextEdit, Ui, UiBuilder, pos2, vec2};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -158,8 +158,7 @@ impl RemoteView {
             }
         }
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 34.0));
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, theme.panel);
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
+        ui::bar_bg(ui.painter(), theme, bar);
         ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 5.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
             let resp = ui.add(TextEdit::singleline(&mut self.input).margin(crate::ui::FIELD).hint_text("owner/name, owner/name@branch or a GitHub URL").desired_width((ui.available_width() - 260.0).max(160.0)));
             if std::mem::take(&mut self.focus) {
@@ -203,8 +202,7 @@ impl RemoteView {
             ui.spacing_mut().item_spacing.y = 0.0;
             ScrollArea::vertical().id_salt(("remote_view", &repo)).auto_shrink(false).show_rows(ui, row_h, shown.len(), |ui, range| {
                 for entry in &shown[range] {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
-                    ui::row_bg(ui, theme, r, resp.id, resp.hovered(), false);
+                    let (r, resp) = ui::row(ui, theme, row_h, Sense::click(), false);
                     let depth = if needle.is_empty() { entry.path.matches('/').count() } else { 0 };
                     let x = r.left() + 12.0 + depth as f32 * 14.0;
                     let icon = match (entry.dir, self.open.contains(&entry.path)) {

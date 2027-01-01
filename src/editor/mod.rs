@@ -50,6 +50,7 @@ mod process_view;
 pub mod profile;
 mod remote_view;
 mod open_tabs;
+pub(crate) use decor::from_hsl;
 pub use open_tabs::OpenTab;
 mod review;
 mod rewrap;
@@ -425,6 +426,20 @@ pub struct Editors {
 
 pub fn clip_history() -> Vec<String> {
     clipboard::history()
+}
+
+fn sels_of<'a>(groups: &'a mut [Group], doc: u64, none: &'a mut Vec<Sel>) -> &'a mut Vec<Sel> {
+    groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == doc).map_or(none, |tab| &mut tab.sels)
+}
+
+fn peek_frame(ui: &Ui, theme: &Theme, zone: Rect, id: Id) -> (egui::Painter, Rect, Rect) {
+    let rect = Rect::from_min_max(zone.min + vec2(6.0, 2.0), zone.max - vec2(8.0, 2.0));
+    ui.interact(rect, id, Sense::click());
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect(rect, CornerRadius::same(3), theme.panel, Stroke::new(1.0, theme.accent), StrokeKind::Inside);
+    let header = Rect::from_min_size(rect.min, vec2(rect.width(), 26.0)).shrink(1.0);
+    painter.rect_filled(header, CornerRadius::ZERO, ui::mix(theme.panel, theme.accent, 0.14));
+    (painter, rect, header)
 }
 
 fn comment_tokens(path: Option<&Path>) -> (&'static str, Option<&'static str>) {
@@ -893,6 +908,16 @@ impl Editors {
         (!group.tabs.is_empty()).then(|| (g, group.active.min(group.tabs.len() - 1)))
     }
 
+    fn active_view(&self) -> Option<(&Tab, &Doc)> {
+        let (g, t) = self.active_tab()?;
+        let tab = &self.groups[g].tabs[t];
+        Some((tab, self.docs.get(&tab.doc)?))
+    }
+
+    fn active_text(&self) -> Option<(&Tab, &Doc)> {
+        self.active_view().filter(|(_, doc)| doc.content.is_text())
+    }
+
     pub fn undo_choices(&mut self) -> Vec<crate::search::Choice> {
         let states = self.with_active(|buf, _| buf.undo_states()).unwrap_or_default();
         let item = |s: buffer::UndoState| {
@@ -1045,10 +1070,7 @@ impl Editors {
             return Err(format!("{} was left as it is: Halo cannot edit it safely.", doc.buf.title));
         }
         let clean = !doc.buf.is_dirty();
-        let count = match self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id) {
-            Some(tab) => replace(&mut doc.buf, &mut tab.sels),
-            None => replace(&mut doc.buf, &mut vec![Sel::caret(0)]),
-        };
+        let count = replace(&mut doc.buf, sels_of(&mut self.groups, id, &mut vec![Sel::caret(0)]));
         if clean && count > 0 {
             self.save_doc(id, false);
         }
@@ -1093,9 +1115,7 @@ impl Editors {
     }
 
     pub fn sql_source(&self) -> Option<(Option<PathBuf>, String, String, usize, usize)> {
-        let (g, t) = self.active_tab()?;
-        let tab = &self.groups[g].tabs[t];
-        let doc = self.docs.get(&tab.doc).filter(|d| d.content.is_text() && tab.table.is_none())?;
+        let (tab, doc) = self.active_text().filter(|(tab, _)| tab.table.is_none())?;
         let sql = doc.buf.path.as_deref().and_then(Path::extension).is_some_and(|e| e.eq_ignore_ascii_case("sql")) || doc.hl.language == "SQL";
         let sel = tab.sels.first().filter(|_| sql)?;
         let byte = |c: usize| doc.buf.rope.char_to_byte(c.min(doc.buf.len()));
@@ -1317,7 +1337,7 @@ impl Editors {
         let ec = &doc.buf.editorconfig;
         let (trim, newline, final_newlines) = (ec.trim.unwrap_or(tidy.trim_trailing_whitespace), ec.final_newline.unwrap_or(tidy.insert_final_newline), tidy.trim_final_newlines);
         let mut none = vec![];
-        let sels = self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id).map_or(&mut none, |tab| &mut tab.sels);
+        let sels = sels_of(&mut self.groups, id, &mut none);
         if tidy.markdown_toc_update_on_save && doc.hl.language == "Markdown" && !doc.buf.read_only {
             markdown_edit::update_toc(&mut doc.buf, sels, &tidy.markdown_toc_levels);
         }
@@ -1375,14 +1395,15 @@ impl Editors {
         }
     }
 
+    fn one_line_selection(&mut self) -> Option<String> {
+        self.with_active(|buf, tab| {
+            let s = tab.sels[0];
+            (!s.is_empty() && buf.line_of(s.start()) == buf.line_of(s.end())).then(|| buf.text_of(s.start(), s.end()))
+        })?
+    }
+
     fn open_find(&mut self, replace: bool) {
-        let selected = self
-            .with_active(|buf, tab| {
-                let s = tab.sels[0];
-                (!s.is_empty() && buf.line_of(s.start()) == buf.line_of(s.end())).then(|| buf.text_of(s.start(), s.end()))
-            })
-            .flatten();
-        if let Some(text) = selected {
+        if let Some(text) = self.one_line_selection() {
             self.find.query = text;
         }
         self.find.replace = replace || (self.find.open && self.find.replace);
@@ -1791,9 +1812,7 @@ impl Editors {
     }
 
     pub fn selected_lines(&self) -> Option<(PathBuf, usize, usize)> {
-        let (g, t) = self.active_tab()?;
-        let tab = &self.groups[g].tabs[t];
-        let doc = self.docs.get(&tab.doc).filter(|d| d.content.is_text())?;
+        let (tab, doc) = self.active_text()?;
         let sel = tab.sels.first()?;
         let last = if sel.end() > sel.start() && doc.buf.line_start(doc.buf.line_of(sel.end())) == sel.end() { sel.end() - 1 } else { sel.end() };
         Some((doc.buf.path.clone()?, doc.buf.line_of(sel.start()) + 1, doc.buf.line_of(last) + 1))
@@ -1855,9 +1874,7 @@ impl Editors {
     }
 
     pub fn source_cursor(&self) -> Option<(&Path, usize)> {
-        let (g, t) = self.active_tab()?;
-        let tab = &self.groups[g].tabs[t];
-        let doc = self.docs.get(&tab.doc)?;
+        let (tab, doc) = self.active_view()?;
         if !doc.content.is_text() || tab.diff.is_some() || tab.merge.is_some() || tab.md.is_some() {
             return None;
         }
@@ -1865,9 +1882,7 @@ impl Editors {
     }
 
     pub fn status(&self) -> Option<EditorStatus> {
-        let (g, t) = self.active_tab()?;
-        let tab = &self.groups[g].tabs[t];
-        let doc = self.docs.get(&tab.doc).filter(|d| d.content.is_text())?;
+        let (tab, doc) = self.active_text()?;
         let head = tab.sels.first()?.head.min(doc.buf.len());
         let line = doc.buf.line_of(head);
         Some(EditorStatus {
@@ -1890,9 +1905,7 @@ impl Editors {
     }
 
     pub fn when_keys(&self, keys: &mut serde_json::Map<String, serde_json::Value>) {
-        let Some((g, t)) = self.active_tab() else { return };
-        let tab = &self.groups[g].tabs[t];
-        let Some(doc) = self.docs.get(&tab.doc) else { return };
+        let Some((tab, doc)) = self.active_view() else { return };
         let path = doc.buf.path.as_deref();
         let name = path.and_then(Path::file_name).map_or(doc.buf.title.clone(), |n| n.to_string_lossy().into_owned());
         let ext = path.and_then(Path::extension).map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
@@ -2423,8 +2436,7 @@ impl Editors {
         let wrap = if self.config.wrap_tabs { right - strip.left() } else { f32::INFINITY };
         let rows = tab_rows(&widths, &tab_layout(&widths, None, None).1, None, wrap).1.len();
         let area = Rect::from_min_size(strip.min, vec2(strip.width(), rows as f32 * TAB_H));
-        ui.painter().rect_filled(area, CornerRadius::ZERO, theme.panel);
-        ui.painter().hline(area.x_range(), area.bottom() - 0.5, Stroke::new(1.0, theme.border));
+        ui::bar_bg(ui.painter(), theme, area);
         let tabs_rect = Rect::from_min_max(area.min, pos2(right, area.bottom()));
         let maximize = ui.interact(tabs_rect, Id::new(("editor_strip", g)), Sense::click()).double_clicked();
         ui.scope_builder(UiBuilder::new().max_rect(tabs_rect), |ui| {
@@ -4480,13 +4492,7 @@ impl Editors {
                     }
                 }
                 ui.add_space(4.0);
-                let (label, color) = match (self.find.query.is_empty(), self.find.matches.len(), current) {
-                    (true, ..) => (String::new(), theme.text_dim),
-                    _ if self.find.error.is_some() => ("Bad pattern".to_owned(), theme.error),
-                    (_, 0, _) => ("No results".to_owned(), theme.error),
-                    (_, n, Some(i)) => (format!("{} of {n}", i + 1), theme.text_dim),
-                    (_, n, None) => (format!("{n} found"), theme.text_dim),
-                };
+                let (label, color) = ui::match_count(theme, self.find.query.is_empty(), self.find.error.is_some(), self.find.matches.len(), current);
                 crate::a11y::watch("find", &label);
                 ui.label(RichText::new(label).size(ui::NOTE).color(color)).on_hover_text(self.find.error.clone().unwrap_or_default());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

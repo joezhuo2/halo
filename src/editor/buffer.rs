@@ -1113,9 +1113,13 @@ impl Document {
                 (s.start(), s.end(), if pair { format!("{c}{close}") } else { c.to_string() })
             })
             .collect();
-        let changed = self.apply(sels, edits, Kind::Type, After::Carets);
+        self.apply_and_step_back(sels, edits, Kind::Type, &back)
+    }
+
+    fn apply_and_step_back(&mut self, sels: &mut Vec<Sel>, edits: EditList, kind: Kind, back: &[usize]) -> bool {
+        let changed = self.apply(sels, edits, kind, After::Carets);
         if changed && sels.len() == back.len() {
-            for (s, b) in sels.iter_mut().zip(&back) {
+            for (s, b) in sels.iter_mut().zip(back) {
                 *s = Sel::caret(s.head - b);
             }
             self.fix_after(sels);
@@ -1150,14 +1154,7 @@ impl Document {
                 (start, end, text)
             })
             .collect();
-        let changed = self.apply(sels, edits, Kind::Other, After::Carets);
-        if changed && sels.len() == back.len() {
-            for (s, b) in sels.iter_mut().zip(&back) {
-                *s = Sel::caret(s.head - b);
-            }
-            self.fix_after(sels);
-        }
-        changed
+        self.apply_and_step_back(sels, edits, Kind::Other, &back)
     }
 
     pub fn backspace(&mut self, sels: &mut Vec<Sel>, word: bool, pairs: bool) -> bool {

@@ -1847,8 +1847,7 @@ pub(crate) fn outline(
             ui.scroll_to_rect(egui::Rect::from_min_size(pos2(ui.cursor().left(), top), vec2(1.0, 22.0)), None);
         }
         for (index, symbol) in order[range.clone()].iter().map(|&i| (i, &symbols[i])) {
-            let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-            ui::row_bg(ui, theme, r, row.id, row.hovered(), current == Some(index));
+            let (r, row) = ui::row(ui, theme, 22.0, Sense::click(), current == Some(index));
             ui::tree_item(ui, &row, &symbol.name, current == Some(index), symbol.depth, None);
             let x = r.left() + 12.0 + symbol.depth as f32 * 12.0;
             ui.painter().with_clip_rect(r).text(pos2(x, r.center().y), Align2::LEFT_CENTER, lsp::symbol_icon(symbol.kind), FontId::proportional(ui::BODY), theme.accent);

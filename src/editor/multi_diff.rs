@@ -129,8 +129,7 @@ impl MultiDiff {
             }
         }
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 28.0));
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, theme.panel);
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
+        ui::bar_bg(ui.painter(), theme, bar);
         let (added, removed) = self.files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
         let summary = format!("{} files changed  +{added}  \u{2212}{removed}", self.files.len());
         ui.painter().text(bar.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, summary, FontId::proportional(ui::NOTE), theme.text_dim);

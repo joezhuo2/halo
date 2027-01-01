@@ -221,8 +221,7 @@ impl Timeline {
         let mut end = false;
         ScrollArea::vertical().id_salt("timeline").auto_shrink(false).show(ui, |ui| {
             for item in items {
-                let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                ui::row_bg(ui, theme, r, row.id, row.hovered(), false);
+                let (r, row) = ui::row(ui, theme, 22.0, Sense::click(), false);
                 let painter = ui.painter().with_clip_rect(r);
                 let (icon, title, meta, tip) = match item {
                     Item::Commit(entry) => {

@@ -2,7 +2,7 @@ use crate::util::size_label;
 use super::model_file::{self, Model};
 use crate::theme::Theme;
 use crate::ui;
-use eframe::egui::{Align, Align2, CornerRadius, FontId, Layout, Rect, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{Align, Align2, CornerRadius, FontId, Layout, Rect, ScrollArea, Sense, TextEdit, Ui, UiBuilder, pos2, vec2};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -152,8 +152,7 @@ impl ModelView {
         let edges: Vec<f32> = shares.iter().scan(rect.left() + PAD, |x, share| Some(std::mem::replace(x, *x + share * (rect.width() - 2.0 * PAD)))).collect();
         let width = |c: usize| edges.get(c + 1).map_or(rect.right() - PAD, |next| next - PAD) - edges[c];
         let head = Rect::from_min_size(rect.min, vec2(rect.width(), ROW + 4.0));
-        ui.painter().rect_filled(head, CornerRadius::ZERO, theme.panel);
-        ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, theme.border));
+        ui::bar_bg(ui.painter(), theme, head);
         let mut clicked = None;
         for (c, label) in labels.iter().enumerate() {
             let r = Rect::from_min_size(pos2(edges[c] - PAD / 2.0, head.top()), vec2(width(c) + PAD, head.height()));
@@ -179,8 +178,7 @@ impl ModelView {
             ui.spacing_mut().item_spacing.y = 0.0;
             ScrollArea::vertical().id_salt(("model_view", self.page)).auto_shrink(false).show_rows(ui, ROW, order.len(), |ui, range| {
                 for &row in &order[range] {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-                    ui::row_bg(ui, theme, r, resp.id, resp.hovered(), false);
+                    let (r, resp) = ui::row(ui, theme, ROW, Sense::click(), false);
                     if resp.secondary_clicked() {
                         self.menu = row;
                     }
@@ -210,11 +208,7 @@ impl ModelView {
         self.order = Some(order);
         if let Some(c) = clicked {
             let sort = &mut self.sort[self.page];
-            *sort = match *sort {
-                Some((s, false)) if s == c => Some((c, true)),
-                Some((s, true)) if s == c => None,
-                _ => Some((c, false)),
-            };
+            *sort = super::table_view::next_sort(*sort, c);
             self.order = None;
             ui.ctx().request_repaint();
         }

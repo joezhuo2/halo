@@ -455,10 +455,7 @@ impl Editors {
             .filter(|r| r.0 <= r.1 && r.1 <= doc.buf.len())
             .map(|r| (r.0, r.1, word.to_owned()))
             .collect();
-        match self.groups.iter_mut().flat_map(|group| &mut group.tabs).find(|tab| tab.doc == id) {
-            Some(tab) => doc.buf.apply(&mut tab.sels, edits, Kind::Other, After::Map),
-            None => doc.buf.apply(&mut vec![super::Sel::caret(0)], edits, Kind::Other, After::Map),
-        };
+        doc.buf.apply(super::sels_of(&mut self.groups, id, &mut vec![super::Sel::caret(0)]), edits, Kind::Other, After::Map);
     }
 }
 

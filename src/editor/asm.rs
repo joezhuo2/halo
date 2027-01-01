@@ -4,10 +4,10 @@ use super::{Doc, Editors, Tab, layout};
 use crate::bisect::{Control, Job};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, Stroke, Ui, UiBuilder, pos2, vec2};
+use crate::util::drain;
+use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, Ui, UiBuilder, pos2, vec2};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -539,17 +539,8 @@ fn run(plan: &Plan, lang: Lang, source: &Path, control: &Control) -> Option<Resu
     };
     control.hold(Some(Job::new(&child, None)));
     let stdin = child.stdin.take().filter(|_| wsl);
-    let reader = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut bytes = vec![];
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
-    };
-    let printed = reader(child.stdout.take().map(|p| Box::new(p) as _));
-    let errors = reader(child.stderr.take().map(|p| Box::new(p) as _));
+    let printed = drain(child.stdout.take());
+    let errors = drain(child.stderr.take());
     let status = loop {
         if control.cancelled() || CLOSING.load(Ordering::SeqCst) {
             drop(stdin);
@@ -564,7 +555,7 @@ fn run(plan: &Plan, lang: Lang, source: &Path, control: &Control) -> Option<Resu
     };
     drop(stdin);
     control.hold(None);
-    let (printed, errors) = (printed.join().unwrap_or_default(), errors.join().unwrap_or_default());
+    let [printed, errors] = [printed, errors].map(|text| String::from_utf8_lossy(&text.join().unwrap_or_default()).into_owned());
     let text = if wsl { Ok(printed.clone()) } else { std::fs::read(&out).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) };
     Some(match text {
         _ if wsl && status.code() == Some(127) && errors.trim().is_empty() => Err(absent(plan, lang)),
@@ -768,8 +759,7 @@ impl Editors {
         }
         let bar = Rect::from_min_size(body.min, vec2(body.width(), BAR));
         body.min.y = bar.bottom();
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, theme.panel);
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme.border));
+        ui::bar_bg(ui.painter(), theme, bar);
         let button = Rect::from_center_size(pos2(bar.right() - 20.0, bar.center().y), vec2(24.0, 24.0));
         if view.rx.is_some() {
             ui::spinner(ui, button.center(), 6.0, theme.text_dim);

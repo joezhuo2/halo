@@ -21,7 +21,7 @@ pub(super) struct Panel {
 
 fn show_commit(hash: &str, subject: &str) -> Command {
     let args = ["show", "--format=", "--diff-merges=first-parent", hash].map(str::to_owned).to_vec();
-    Command::OpenDiff(format!("{subject} ({})", hash.get(..8).unwrap_or(hash)), args)
+    Command::OpenDiff(format!("{subject} ({})", crate::util::short_hash(hash)), args)
 }
 
 fn heading(run: &Bisect) -> (&'static str, String) {
@@ -139,7 +139,7 @@ impl Scm {
                     continue;
                 }
                 let query = if panel.picking == 0 { panel.good.clone() } else { panel.bad.clone() };
-                let commits = log.iter().map(|c| (c.hash.clone(), format!("{}  {}", c.hash.get(..8).unwrap_or(&c.hash), c.subject)));
+                let commits = log.iter().map(|c| (c.hash.clone(), format!("{}  {}", crate::util::short_hash(&c.hash), c.subject)));
                 let items: Vec<(String, String)> = git.branches().iter().map(|b| (b.clone(), b.clone())).chain(commits).collect();
                 let exact = query == "HEAD" || items.iter().any(|(value, _)| *value == query);
                 let shown = matching(&items, if exact { "" } else { &query });

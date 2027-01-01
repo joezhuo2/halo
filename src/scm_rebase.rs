@@ -2,7 +2,7 @@ use super::Scm;
 use crate::git::{Git, exec, ops, run};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
-use crate::util::{background, shell_quote};
+use crate::util::{background, shell_quote, short_hash};
 use eframe::egui::{self, Color32, CursorIcon, Frame, Key, Margin, Modifiers, RichText, ScrollArea, Sense, Stroke, Ui};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -62,10 +62,6 @@ pub(super) struct Editor {
     selected: usize,
     dragging: Option<usize>,
     error: Option<String>,
-}
-
-fn short(rev: &str) -> &str {
-    rev.get(..8).unwrap_or(rev)
 }
 
 fn parse(text: &str) -> Vec<Row> {
@@ -209,7 +205,7 @@ fn rows(ui: &mut Ui, theme: &Theme, rows: &mut Vec<Row>, selected: &mut usize, d
                         row.set(act);
                         *selected = i;
                     }
-                    ui.label(RichText::new(short(&row.hash)).monospace().color(theme.text_dim));
+                    ui.label(RichText::new(short_hash(&row.hash)).monospace().color(theme.text_dim));
                     let dropped = row.act == Act::Drop;
                     let subject = RichText::new(row.message.lines().next().unwrap_or_default());
                     let subject = if dropped { subject.strikethrough().color(theme.text_dim) } else { subject.color(theme.text) };
@@ -271,7 +267,7 @@ impl Scm {
                 }
                 Some(Ok(plan)) => {
                     let note = format!("{} commits from {} to HEAD, oldest first. Drag the grip or press Alt+Up/Down to reorder; P, R, E, S, F, D set the action.",
-                        plan.rows.len(), short(&editor.base));
+                        plan.rows.len(), short_hash(&editor.base));
                     ui.label(RichText::new(note).color(theme.text_dim));
                     ui.add_space(6.0);
                     rows(ui, theme, &mut plan.rows, &mut editor.selected, &mut editor.dragging);

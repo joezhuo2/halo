@@ -2,7 +2,7 @@ use crate::secrets;
 use crate::sync::SESSION_PREFIX;
 use crate::theme::Theme;
 use crate::ui;
-use crate::util::{background, unix_now};
+use crate::util::{background, short_hash, unix_now};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -172,10 +172,6 @@ fn listed(skipped: &[String]) -> String {
     format!(" Skipped: {}{}.", skipped[..skipped.len() - more].join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
 }
 
-fn short(hash: &str) -> &str {
-    &hash[..hash.len().min(8)]
-}
-
 pub fn store(dir: &Path, gist: &dyn Gist) -> Result<String, String> {
     let git = |args: &[&str]| crate::git::exec(dir, args).map(|text| text.trim().to_owned());
     let head = git(&["rev-parse", "HEAD"]).map_err(|_| "This folder is not a Git repository with at least one commit.".to_owned())?;
@@ -273,7 +269,7 @@ pub fn prepare(dir: &Path, gist: &dyn Gist) -> Result<Option<(Session, String)>,
     let mut text = format!("Resume the changes {} stored on {} (branch {}, {} files, {} untracked)?", session.machine, when(session.time), session.branch, session.files(), session.untracked.len());
     let head = crate::git::exec(dir, &["rev-parse", "HEAD"]).map(|h| h.trim().to_owned()).unwrap_or_default();
     if head != session.head {
-        text += &format!("\nThis repository is at commit {}, the session was stored at {}.", short(&head), short(&session.head));
+        text += &format!("\nThis repository is at commit {}, the session was stored at {}.", short_hash(&head), short_hash(&session.head));
     }
     if !crate::git::exec(dir, &["status", "--porcelain"])?.trim().is_empty() {
         text += "\nThe working tree has uncommitted changes.";

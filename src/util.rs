@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, MutexGuard};
+use std::thread::JoinHandle;
 
 pub fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
@@ -59,6 +62,24 @@ pub fn size_label(bytes: u64) -> String {
 pub fn variant_id(variant: impl std::fmt::Debug) -> String {
     let name = format!("{variant:?}");
     name[..1].to_lowercase() + &name[1..]
+}
+
+pub fn short_hash(hash: &str) -> &str {
+    hash.get(..8).unwrap_or(hash)
+}
+
+pub fn toggle<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, item: T) {
+    if !set.remove(&item) {
+        set.insert(item);
+    }
+}
+
+pub fn drain(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = vec![];
+        pipe.map(|mut p| p.read_to_end(&mut bytes));
+        bytes
+    })
 }
 
 pub fn hex(bytes: &[u8]) -> String {
