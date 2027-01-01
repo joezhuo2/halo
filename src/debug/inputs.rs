@@ -191,9 +191,9 @@ impl Asking {
                         match &input.kind {
                             Kind::Pick { options, .. } if options.is_empty() => return Err(failed(format!("the input \"{id}\" has no options to pick from"))),
                             Kind::Other(kind) if kind == "command" => {
-                                return Err(failed(format!("the input \"{id}\" runs an editor command, which Halo does not do. Use promptString or pickString instead")));
+                                return Err(failed(format!("the input \"{id}\" runs an editor command, which Halo does not do. Use promptString or pickString instead.")));
                             }
-                            Kind::Other(kind) => return Err(failed(format!("the input \"{id}\" has the type \"{kind}\", which Halo does not know. Use promptString or pickString"))),
+                            Kind::Other(kind) => return Err(failed(format!("the input \"{id}\" has the type \"{kind}\", which Halo does not know. Use promptString or pickString."))),
                             kind => (if input.description.is_empty() { id.to_owned() } else { input.description.clone() }, kind.clone()),
                         }
                     }
@@ -247,7 +247,7 @@ impl Asking {
             ui::outline(ui);
             ui.set_width(380.0);
             ui.heading(&question.title);
-            let label = ui.label(RichText::new(&question.description).color(theme.text_dim));
+            let label = ScrollArea::vertical().id_salt("debug_input_text").max_height(84.0).show(ui, |ui| ui.label(RichText::new(&question.description).color(theme.text_dim))).inner;
             ui.add_space(6.0);
             match &mut question.kind {
                 Kind::Pick { options, at } => {
@@ -288,7 +288,8 @@ impl Asking {
 
 fn pick(ui: &mut Ui, theme: &Theme, id: Id, options: &[(String, String)], at: &mut usize, focus: bool, reveal: &mut bool) -> bool {
     let (mut chosen, count) = (false, options.len());
-    let size = vec2(ui.available_width(), (count as f32).min(SHOWN) * ROW);
+    let room = (ui.ctx().content_rect().height() - ui.min_rect().height() - 120.0) / ROW;
+    let size = vec2(ui.available_width(), (count as f32).min(SHOWN).min(room.floor().max(2.0)) * ROW);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::focusable_noninteractive());
     let resp = resp.with_new_rect(rect);
     let list = ui.interact(rect, id, Sense::focusable_noninteractive()).union(resp);

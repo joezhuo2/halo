@@ -395,7 +395,7 @@ fn substitute(value: &mut Value, vars: &Vars, answers: &inputs::Answers) -> Resu
             }
             let Some((text, name)) = item.as_str().and_then(|text| Some((text, inputs::first(text)?))) else { return substitute(item, vars, answers) };
             if key == "command" || key == "miDebuggerArgs" {
-                return Err(format!("${{{name}}} is part of \"{key}\", which is read as a command line. Put it in \"args\" instead"));
+                return Err(format!("${{{name}}} is part of \"{key}\", which is read as a command line. Put it in \"args\" instead."));
             }
             if !inputs::list_key(key) {
                 return substitute(item, vars, answers);
