@@ -15,6 +15,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+mod finder;
 pub mod links;
 mod nesting;
 mod panels;
@@ -278,6 +279,7 @@ pub struct Explorer {
     dropped: Option<(Vec<PathBuf>, Pos2)>,
     drop_area: Option<(egui::ViewportId, u64, Rect)>,
     filter: Filter,
+    finder: finder::Finder,
     focus_tree: bool,
     open_editors: bool,
     open_focus: bool,
@@ -557,6 +559,7 @@ impl Explorer {
             dropped: None,
             drop_area: None,
             filter: Filter { open: false, text: String::new(), hide: true, focus: false, matches: 0 },
+            finder: Default::default(),
             focus_tree: false,
             open_editors: true,
             open_focus: false,
@@ -593,6 +596,7 @@ impl Explorer {
             added.iter().for_each(|r| self.expand(r));
         }
         self.title = title;
+        self.finder.stale = true;
         self.dirty = true;
     }
 
@@ -732,6 +736,7 @@ impl Explorer {
     }
 
     pub fn refresh(&mut self) {
+        self.finder.stale = true;
         (self.scan, self.rescan) = (None, self.background);
         if self.background {
             self.fetches.clear();
@@ -749,6 +754,7 @@ impl Explorer {
     }
 
     fn scanned(&mut self) {
+        self.finder.stale = true;
         self.flipped.retain(|p| p.parent().and_then(|dir| self.children.get(dir)).is_none_or(|entries| entries.iter().any(|e| e.path == *p)));
         self.dirty = true;
     }
@@ -870,8 +876,26 @@ impl Explorer {
         self.filter.active() && self.filter.hide
     }
 
+    fn seek(&mut self, ctx: &egui::Context) {
+        let changed = if self.filtering() {
+            let mut finder = std::mem::take(&mut self.finder);
+            let changed = finder.tick(self.filter.text.trim(), || self.lister(), || self.children.keys().cloned().collect(), ctx);
+            self.finder = finder;
+            changed
+        } else if self.filter.open && self.filter.hide {
+            self.finder.rest()
+        } else {
+            self.finder.clear()
+        };
+        self.dirty |= changed;
+    }
+
     fn is_open(&self, dir: &Path) -> bool {
-        self.expanded.contains(dir) || (self.filtering() && self.children.contains_key(dir))
+        self.expanded.contains(dir) || (self.filtering() && (self.children.contains_key(dir) || self.finder.hits.folders.contains_key(dir)))
+    }
+
+    fn entries(&self, dir: &Path) -> Option<&Vec<Entry>> {
+        self.children.get(dir).or_else(|| self.finder.hits.folders.get(dir).filter(|_| self.filtering()).map(|f| &f.entries))
     }
 
     fn chain_of(&self, dir: &Path) -> Vec<PathBuf> {
@@ -921,7 +945,9 @@ impl Explorer {
 
     fn prune_selection(&mut self) {
         let rows = std::mem::take(&mut self.rows);
-        let shown: HashSet<&Path> = rows.iter().flat_map(|r| r.chain.iter().chain([&r.path])).map(PathBuf::as_path).collect();
+        let picked: Vec<PathBuf> = self.sel.paths.iter().chain(&self.sel.cursor).chain(&self.sel.anchor).cloned().collect();
+        let names: HashSet<_> = picked.iter().map(|p| p.file_name()).collect();
+        let shown: HashSet<&Path> = rows.iter().flat_map(|r| r.chain.iter().chain([&r.path])).map(PathBuf::as_path).filter(|p| names.contains(&p.file_name())).collect();
         let loading = &self.loading;
         let visible = |p: &Path| shown.contains(p) || !loading.is_empty() && p.ancestors().skip(1).any(|dir| loading.contains(dir));
         self.sel.paths.retain(|p| visible(p));
@@ -945,7 +971,7 @@ impl Explorer {
         {
             rows.push(Row { path: dir.join("\u{0}"), depth, is_dir: edit.kind == EditKind::NewFolder, editing: true, ..Row::default() });
         }
-        let Some(entries) = self.children.get(dir).cloned() else { return };
+        let Some(entries) = self.entries(dir).cloned() else { return };
         let owners = self.owners(dir, &entries);
         let mut nested = vec![vec![]; entries.len()];
         for (child, parent) in owners.iter().enumerate() {
@@ -985,11 +1011,12 @@ impl Explorer {
         let editing = self.edit.as_ref().is_some_and(|e| e.kind == EditKind::Rename && e.target == entry.path);
         let (mut last, mut name, mut chain) = (entry.path.clone(), entry.name.clone(), vec![]);
         if self.compact && entry.is_dir {
+            let found = self.filtering() && entry.path.parent().is_some_and(|dir| !self.children.contains_key(dir));
             loop {
                 if self.edit.as_ref().is_some_and(|e| e.kind != EditKind::Rename && e.target == last) {
                     break;
                 }
-                if !self.children.contains_key(&last) && !self.peeked.contains_key(&last) {
+                if !self.children.contains_key(&last) && !self.peeked.contains_key(&last) && !found {
                     if self.background {
                         if self.peeking.insert(last.clone()) {
                             self.wanted.push((last.clone(), PEEK));
@@ -999,8 +1026,9 @@ impl Explorer {
                     let entries = self.lister().read_dir(&last, PEEK).unwrap_or_default();
                     self.peeked.insert(last.clone(), entries);
                 }
-                let only = match self.children.get(&last).unwrap_or_else(|| &self.peeked[&last]).as_slice() {
-                    [only] if only.is_dir => only.clone(),
+                let only = match self.children.get(&last).or_else(|| self.peeked.get(&last)).map(Vec::as_slice) {
+                    Some([only]) if only.is_dir => only.clone(),
+                    None if let Some(only) = self.finder.only(&last) => only.clone(),
                     _ => break,
                 };
                 if self.edit.as_ref().is_some_and(|e| e.kind == EditKind::Rename && e.target == only.path) {
@@ -1022,7 +1050,9 @@ impl Explorer {
         let open = !kids.is_empty() && (self.filtering() || self.group_open(&entry.path));
         rows.push(Row { path: last.clone(), name, depth, is_dir: entry.is_dir, editing, chain, kids, ..Row::default() });
         if entry.is_dir && self.is_open(&last) {
-            self.load(&last);
+            if self.expanded.contains(&last) {
+                self.load(&last);
+            }
             self.push_rows(&last, depth + 1, rows);
         }
         if open {

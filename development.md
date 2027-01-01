@@ -64,7 +64,7 @@ src/
   titlebar.rs       menus, search box and window buttons
   statusbar.rs      problems, branch, sync, position and theme switch
   explorer.rs       file tree with git colors and file operations
-  explorer/         drawing and keys, open editors, file nesting
+  explorer/         drawing and keys, open editors, file nesting, filter search
   kernel.rs         the Python process behind notebook cells
   editor/           mod.rs holds documents, groups and commands; tabs.rs,
                     view.rs, find_bar.rs, bars.rs and saving.rs the rest of the
@@ -76,7 +76,8 @@ src/
   accounts.rs       GitHub accounts menu
   terminal.rs       terminal emulator
   terminal/         bottom panel, problems and ports
-  debug.rs          debugger sessions; debug/panel.rs draws them
+  debug.rs          debugger sessions; debug/panel.rs draws them,
+                    debug/inputs.rs asks for launch values
   remote.rs         SSH hosts; remote/view.rs draws them
   ai.rs             Claude and Codex CLI panel
   wsl.rs            WSL distros and path mapping

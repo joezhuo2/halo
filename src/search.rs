@@ -7,6 +7,7 @@ use crate::ui::{self, icons};
 use crate::util::background;
 use eframe::egui::{self, Align2, CornerRadius, FontId, Frame, Id, Key, Modifiers, Order, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, vec2};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 const ROW: f32 = 26.0;
@@ -122,6 +123,10 @@ fn rank<T>(query: &str, items: impl Iterator<Item = T>, text: impl Fn(&T) -> Opt
 }
 
 pub(crate) fn list_files(folder: &Path) -> Vec<String> {
+    list_files_until(folder, &AtomicBool::new(false))
+}
+
+pub(crate) fn list_files_until(folder: &Path, stop: &AtomicBool) -> Vec<String> {
     if let Some(text) = git::run(folder, &["ls-files", "-co", "--exclude-standard", "-z"]) {
         return text.split_terminator('\0').map(str::to_owned).collect();
     }
@@ -142,7 +147,7 @@ pub(crate) fn list_files(folder: &Path) -> Vec<String> {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }
         }
-        if out.len() > 50_000 {
+        if out.len() > 50_000 || stop.load(Ordering::Relaxed) {
             break;
         }
     }

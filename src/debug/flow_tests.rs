@@ -371,14 +371,14 @@ fn reads_the_settings_for_this_system_and_the_env_file() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(".env"), "# note\nA=1 # one\nexport B=file\nC=\"x\\ny#z\"\r\nD='a b'\n\nbad\nE=p=q\n").unwrap();
     let vars = Vars { workspace: dir.clone(), file: None, all: Workspace::default() };
-    let ready = config.resolve(&vars).unwrap();
+    let ready = config.resolve(&vars, &Default::default()).unwrap();
     assert_eq!(ready.raw["env"], json!({"A": "1", "B": "mine", "C": "x\ny#z", "D": "a b", "E": "p=q"}));
     assert!(!ready.raw.contains_key("envFile"));
     let mut list = json!({"envFile": ".env", "env": ["B=mine"]}).as_object().unwrap().clone();
     read_env_files(&mut list, &dir).unwrap();
     assert_eq!(list["env"], json!(["B=mine", "A=1", "C=x\ny#z", "D=a b", "E=p=q"]));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(config.resolve(&vars).unwrap().raw["env"]["A"].is_null());
+    assert!(config.resolve(&vars, &Default::default()).unwrap().raw["env"]["A"].is_null());
 }
 
 #[test]
@@ -407,4 +407,127 @@ fn a_hover_asks_for_the_whole_member() {
     for text in ["f().|count", "a[next()].|n", "a[i++].|n", "\"s\".|len", "}.|x"] {
         assert_eq!(of(text), None, "{text}");
     }
+}
+
+fn key(key: egui::Key) -> Vec<egui::Event> {
+    [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }).to_vec()
+}
+
+fn text(text: &str) -> Vec<egui::Event> {
+    vec![egui::Event::Text(text.into())]
+}
+
+impl Rig {
+    fn ask(&mut self, events: Vec<egui::Event>) -> Vec<String> {
+        let mut shown = vec![];
+        for events in [events, vec![], vec![]] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 400.0))), events, ..Default::default() };
+            let ctx = self.ctx.clone();
+            let mut out = ctx.run_ui(input, |_| self.with(|debug, env| debug.dialogs(&ctx, &Theme::dark(), env)));
+            out.textures_delta.clear();
+            shown = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_owned()) } else { None }).collect();
+        }
+        shown
+    }
+}
+
+#[test]
+fn typed_and_picked_values_stay_one_argument_and_are_asked_once_for_the_launch() {
+    let (port, rx) = fake(caps(json!({})), |_, _| None);
+    let (other, more_rx) = fake(caps(json!({})), |_, _| None);
+    let with = |name: &str, more: Value| {
+        let mut config = config(name, if name == "A" { port } else { other });
+        config.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        config
+    };
+    let mut rig = Rig::new("inputs", json!({
+        "configurations": [
+            with("A", json!({"args": ["--name", "${input:name}", "--in=${input:name}"], "env": {"KEY": "${input:key}"}})),
+            with("B", json!({"args": "--mode ${input:mode} \"${input:name}\"", "cwd": "${config:my.folder}", "port": "${config:my.port}"})),
+        ],
+        "compounds": [{"name": "Both", "configurations": ["A", "B"]}],
+        "inputs": [
+            {"id": "name", "type": "promptString", "description": "Who is it for?", "default": "start"},
+            {"id": "key", "type": "promptString", "password": true},
+            {"id": "mode", "type": "pickString", "options": ["fast", {"label": "Slow one", "value": "slow & safe"}, "last"], "default": "fast"},
+        ],
+    }));
+    std::fs::write(rig.dir.join(".vscode/settings.json"), r#"{"my.port": 81}"#).unwrap();
+    rig.start("Both");
+    let shown = rig.ask(vec![]);
+    assert!(["A", "Who is it for?", "start", "Next"].iter().all(|t| shown.iter().any(|s| s == t)), "{shown:?}");
+    let value = "a \"b\" & c ${input:key} %PATH% $(x)";
+    rig.ask(vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }]);
+    rig.ask(text(value));
+    rig.start("Both");
+    assert!(rig.ask(vec![]).iter().any(|s| s == value));
+    let shown = rig.ask(key(egui::Key::Enter));
+    assert!(shown.iter().any(|s| s == "key") && rig.debug.masked());
+    assert!(!rig.ask(text("s3cret word")).iter().any(|s| s.contains("s3cret")));
+    let shown = rig.ask(key(egui::Key::Enter));
+    assert!(["B", "mode", "fast", "Slow one", "last"].iter().all(|t| shown.iter().any(|s| s == t)) && !rig.debug.masked(), "{shown:?}");
+    rig.ask(key(egui::Key::ArrowDown));
+    let shown = rig.ask(key(egui::Key::Enter));
+    assert!(shown.iter().any(|s| s.contains("my.folder")) && shown.iter().any(|s| s == "Start"), "{shown:?}");
+    assert!(rig.debug.live.is_empty() && sent(&rx).is_empty() && sent(&more_rx).is_empty());
+    rig.ask(text("C:/my work"));
+    rig.ask(key(egui::Key::Enter));
+    rig.paused(2);
+    let launches: Vec<Value> = sent(&rx).into_iter().chain(sent(&more_rx)).filter(|r| r.1 == "launch").map(|r| r.2).collect();
+    let of = |name: &str| launches.iter().find(|l| l["name"] == name).unwrap();
+    assert_eq!((&of("A")["args"], &of("A")["env"]["KEY"]), (&json!(["--name", value, format!("--in={value}")]), &json!("s3cret word")));
+    assert_eq!((&of("B")["args"], &of("B")["cwd"], &of("B")["port"]), (&json!(["--mode", "slow & safe", value]), &json!("C:/my work"), &json!("81")));
+    let live = rig.debug.live.iter().find(|l| l.config.name == "A").unwrap();
+    assert_eq!(live.config.hide("bad login: s3cret word".into()), "bad login: ***");
+}
+
+#[test]
+fn a_cancelled_or_impossible_prompt_starts_nothing() {
+    let (port, rx) = fake(caps(json!({})), |_, _| None);
+    let with = |name: &str, key: &str, value: &str| {
+        let mut config = config(name, port);
+        config[key] = json!(value);
+        config
+    };
+    let mut rig = Rig::new("no-inputs", json!({
+        "configurations": [
+            with("Ask", "program", "${input:name}"), with("Missing", "program", "${input:gone}"), with("Run", "program", "${input:run}"),
+            with("Empty", "program", "${input:none}"), with("Shell", "command", "run ${input:name}"), with("Order", "args", "${input:name} ${command:other}"),
+        ],
+        "inputs": [
+            {"id": "name", "type": "promptString"}, {"id": "run", "type": "command", "command": "x"}, {"id": "none", "type": "pickString", "options": []},
+        ],
+    }));
+    for leave in [key(egui::Key::Escape), vec![]] {
+        rig.start("Ask");
+        rig.ask(vec![]);
+        assert!(rig.debug.asking.is_some());
+        match leave.is_empty() {
+            true => rig.exec(Command::StopDebugging),
+            false => _ = rig.ask(leave),
+        }
+        assert!(rig.debug.asking.is_none() && rig.ask(vec![]).is_empty());
+    }
+    for name in ["Missing", "Run", "Empty", "Shell", "Order"] {
+        rig.start(name);
+        assert!(rig.debug.asking.is_none(), "{name}");
+    }
+    crate::trust::DISTRUSTED.lock().unwrap().push(rig.dir.clone());
+    rig.start("Ask");
+    crate::trust::DISTRUSTED.lock().unwrap().retain(|d| *d != rig.dir);
+    assert!(rig.debug.asking.is_none() && rig.debug.live.is_empty() && sent(&rx).is_empty());
+}
+
+#[test]
+fn a_long_list_of_choices_shows_the_chosen_one() {
+    let options: Vec<String> = (0..500).map(|i| format!("choice {i}")).collect();
+    let mut rig = Rig::new("choices", json!({
+        "configurations": [{"name": "A", "type": "fake", "request": "launch", "program": "${input:one}"}],
+        "inputs": [{"id": "one", "type": "pickString", "options": options, "default": "choice 250"}],
+    }));
+    rig.start("A");
+    let shown = rig.ask(vec![]);
+    assert!(shown.iter().any(|s| s == "choice 250") && shown.len() < 20, "{shown:?}");
+    let shown = rig.ask(key(egui::Key::End));
+    assert!(shown.iter().any(|s| s == "choice 499") && !shown.iter().any(|s| s == "choice 250"), "{shown:?}");
 }

@@ -24,6 +24,7 @@ use std::time::SystemTime;
 
 mod array;
 pub use array::ArrayView;
+mod inputs;
 mod procs;
 mod views;
 pub(crate) use views::base64;
@@ -298,10 +299,13 @@ pub struct Config {
     pub raw: Map<String, Value>,
     pub folder: Option<PathBuf>,
     pub source: PathBuf,
+    pub inputs: Vec<inputs::Input>,
+    pub secrets: Vec<String>,
 }
 
 pub fn parse_launch(text: &str) -> Result<Vec<Config>, String> {
     let value = crate::jsonc::parse(text).map_err(|e| format!("launch.json could not be read: {e}"))?;
+    let inputs = inputs::parse(&value["inputs"]);
     let configs = value["configurations"].as_array().into_iter().flatten().filter_map(|item| {
         let mut raw = item.as_object()?.clone();
         for os in ["windows", "osx", "linux"] {
@@ -318,6 +322,8 @@ pub fn parse_launch(text: &str) -> Result<Vec<Config>, String> {
             raw,
             folder: None,
             source: PathBuf::new(),
+            inputs: inputs.clone(),
+            secrets: vec![],
         })
     });
     Ok(configs.collect())
@@ -369,17 +375,34 @@ fn launch_configs(texts: &[(PathBuf, String, String, PathBuf)]) -> (Vec<Config>,
     (named.collect(), compounds, None)
 }
 
-const UNKNOWN: [&str; 7] = ["${input:", "${command:", "${config:", "${lineNumber}", "${columnNumber}", "${selectedText}", "${defaultBuildTask}"];
+const UNKNOWN: [&str; 5] = ["${command:", "${lineNumber}", "${columnNumber}", "${selectedText}", "${defaultBuildTask}"];
 
-fn substitute(value: &mut Value, vars: &Vars) -> Result<(), String> {
+fn substitute(value: &mut Value, vars: &Vars, answers: &inputs::Answers) -> Result<(), String> {
     match value {
         Value::String(text) => {
             *text = crate::tasks::substitute(text, vars)?;
             let left = text.match_indices("${").map(|(at, _)| &text[at..]).find(|rest| UNKNOWN.iter().any(|u| rest.starts_with(u)) && !procs::pick(rest));
-            left.map_or(Ok(()), |rest| Err(format!("Halo cannot fill in {}", &rest[..rest.find('}').map_or(rest.len(), |end| end + 1)])))
+            if let Some(rest) = left {
+                return Err(format!("Halo cannot fill in {}", &rest[..rest.find('}').map_or(rest.len(), |end| end + 1)]));
+            }
+            *text = inputs::fill(text, answers)?;
+            Ok(())
         }
-        Value::Array(items) => items.iter_mut().try_for_each(|item| substitute(item, vars)),
-        Value::Object(map) => map.values_mut().try_for_each(|item| substitute(item, vars)),
+        Value::Array(items) => items.iter_mut().try_for_each(|item| substitute(item, vars, answers)),
+        Value::Object(map) => map.iter_mut().try_for_each(|(key, item)| {
+            if let (true, Value::Object(env)) = (key == "env", &mut *item) {
+                return env.values_mut().try_for_each(|item| substitute(item, vars, answers));
+            }
+            let Some((text, name)) = item.as_str().and_then(|text| Some((text, inputs::first(text)?))) else { return substitute(item, vars, answers) };
+            if key == "command" || key == "miDebuggerArgs" {
+                return Err(format!("${{{name}}} is part of \"{key}\", which is read as a command line. Put it in \"args\" instead."));
+            }
+            if !inputs::list_key(key) {
+                return substitute(item, vars, answers);
+            }
+            *item = json!(inputs::words(text));
+            substitute(item, vars, answers)
+        }),
         _ => Ok(()),
     }
 }
@@ -427,13 +450,19 @@ fn read_env_files(raw: &mut Map<String, Value>, folder: &Path) -> Result<(), Str
 }
 
 impl Config {
-    fn resolve(&self, vars: &Vars) -> Result<Config, String> {
+    fn resolve(&self, vars: &Vars, answers: &inputs::Answers) -> Result<Config, String> {
         let mut raw = Value::Object(self.raw.clone());
         let failed = |error: String| format!("\"{}\" was not started: {error}", self.name);
-        substitute(&mut raw, vars).map_err(failed)?;
+        substitute(&mut raw, vars, answers).map_err(failed)?;
         let Value::Object(mut raw) = raw else { unreachable!() };
         read_env_files(&mut raw, &vars.workspace).map_err(failed)?;
-        Ok(Config { raw, ..self.clone() })
+        let pre_launch_task = raw.get("preLaunchTask").and_then(Value::as_str).map(str::to_owned);
+        let secrets = self.inputs.iter().filter(|i| i.secret()).filter_map(|i| answers.get(&i.name())).filter(|s| !s.is_empty()).cloned().collect();
+        Ok(Config { raw, pre_launch_task, secrets, ..self.clone() })
+    }
+
+    fn hide(&self, text: String) -> String {
+        self.secrets.iter().fold(text, |text, secret| text.replace(secret, "***"))
     }
 
     fn post_task(&self) -> Option<&str> {
@@ -929,6 +958,7 @@ pub struct Debug {
     confirm_clear: bool,
     views: views::Views,
     picking: Option<Picking>,
+    asking: Option<inputs::Asking>,
     choices: Option<Vec<crate::search::Choice>>,
 }
 
@@ -957,17 +987,25 @@ impl Default for Debug {
             confirm_clear: false,
             views: Default::default(),
             picking: None,
+            asking: None,
             choices: None,
         }
     }
 }
 
-fn terminal_command(args: &Value) -> Vec<String> {
-    crate::docker::native(args["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect())
+fn terminal_command(args: &Value) -> Result<Vec<String>, String> {
+    let list: Vec<String> = args["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    match list.split_first() {
+        Some((program, rest)) if cfg!(windows) && crate::shell::batch(program) => {
+            let rest = rest.iter().map(|arg| crate::shell::batch_argument(arg));
+            crate::docker::native(vec![program.clone()]).into_iter().map(Ok).chain(rest).collect()
+        }
+        _ => Ok(crate::docker::native(list)),
+    }
 }
 
 fn run_in_terminal(args: &Value, env: &mut Env) -> Result<Value, String> {
-    let list = terminal_command(args);
+    let list = terminal_command(args)?;
     let (program, rest) = list.split_first().ok_or("runInTerminal was sent without a command.")?;
     let vars: Vec<(String, String)> = args["env"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
     let cwd = args["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from).or_else(|| env.folder.map(Path::to_path_buf));
@@ -975,6 +1013,10 @@ fn run_in_terminal(args: &Value, env: &mut Env) -> Result<Value, String> {
     let pid = env.bottom.launch(title, program, rest, cwd.as_deref(), &vars, env.ctx)?;
     *env.panel = true;
     Ok(pid.map_or(json!({}), |pid| json!({"processId": pid})))
+}
+
+fn not_trusted(folder: &Path) {
+    ui::notify(format!("{} is not trusted, so nothing was started in it.", folder.display()));
 }
 
 fn adapter_command(command: &str, found: impl Fn(&str) -> bool) -> Vec<String> {
@@ -1051,6 +1093,9 @@ impl Debug {
     }
 
     fn start(&mut self, no_debug: bool, env: &mut Env) {
+        if self.asking.is_some() {
+            return;
+        }
         let now = env.ctx.input(|i| i.time);
         self.picking = None;
         self.reload(env.workspace, env.folder, now, true);
@@ -1076,17 +1121,47 @@ impl Debug {
             return ui::notify_error(format!("Compound \"{}\" names configurations that launch.json does not have: {}", compound.name, missing.join(", ")));
         }
         let group = compound.as_ref().filter(|c| c.stop_all).map(|c| c.name.clone());
-        let resolve = |c: &Config| {
+        let job = |c: &Config| {
             let vars = Vars { workspace: c.folder.clone().unwrap_or_else(|| folder.to_path_buf()), file: env.file.clone(), all: env.workspace.clone() };
-            Ok(Start { config: c.resolve(&vars)?, no_debug, group: group.clone(), built: false })
+            inputs::Job { config: c.clone(), vars }
         };
-        let starts = match names.iter().filter_map(|n| self.configs.iter().find(|c| c.name == *n)).map(resolve).collect::<Result<Vec<_>, String>>() {
+        let jobs: Vec<inputs::Job> = names.iter().filter_map(|n| self.configs.iter().find(|c| c.name == *n)).map(job).collect();
+        if let Some(job) = jobs.iter().find(|job| !crate::trust::trusted(&job.vars.workspace)) {
+            return not_trusted(&job.vars.workspace);
+        }
+        let setting = |c: &Config, name: &str| crate::layers::lookup(c.folder.as_deref().or(Some(folder)), name);
+        match inputs::Asking::new(jobs, no_debug, group, compound.and_then(|c| c.pre_launch_task), setting) {
+            Ok(asking) if asking.done() => self.answered(asking, env),
+            Ok(asking) => self.asking = Some(asking),
+            Err(error) => ui::notify(error),
+        }
+    }
+
+    fn answered(&mut self, asking: inputs::Asking, env: &mut Env) {
+        let start = |job: &inputs::Job| {
+            let config = job.config.resolve(&job.vars, &asking.answers(&job.config))?;
+            Ok(Start { config, no_debug: asking.no_debug, group: asking.group.clone(), built: false })
+        };
+        let starts = match asking.jobs.iter().map(start).collect::<Result<Vec<_>, String>>() {
             Ok(starts) => starts,
             Err(error) => return ui::notify(error),
         };
-        match compound.and_then(|c| c.pre_launch_task) {
+        match asking.task {
             Some(task) => self.run_first(task, starts, env),
             None => self.launch(starts, env),
+        }
+    }
+
+    pub fn masked(&self) -> bool {
+        self.asking.as_ref().is_some_and(inputs::Asking::masked)
+    }
+
+    fn ask_inputs(&mut self, theme: &Theme, env: &mut Env) {
+        let Some(mut asking) = self.asking.take() else { return };
+        match asking.ui(env.ctx, theme) {
+            true => {}
+            false if asking.done() => self.answered(asking, env),
+            false => self.asking = Some(asking),
         }
     }
 
@@ -1120,7 +1195,7 @@ impl Debug {
 
     pub(crate) fn begin(&mut self, config: Config, no_debug: bool, env: &mut Env) {
         if let Some(folder) = config.folder.as_deref().or(env.folder).filter(|f| !crate::trust::trusted(f)) {
-            return ui::notify(format!("{} is not trusted, so nothing was started in it.", folder.display()));
+            return not_trusted(folder);
         }
         let client = match config.raw.get("debugServer").and_then(Value::as_u64) {
             Some(port) => dap::Client::connect(port as u16, env.ctx),
@@ -1286,7 +1361,7 @@ impl Debug {
             RunWithoutDebugging => self.start(true, env),
             StopDebugging => {
                 self.pending.clear();
-                self.picking = None;
+                (self.picking, self.asking) = (None, None);
                 if let Some(live) = self.live.get_mut(self.focus) {
                     live.restart = false;
                 }
@@ -1430,6 +1505,7 @@ impl Debug {
         match message {
             Incoming::Response { request, command, success, message, body } => {
                 let want = live.wants.remove(&request).unwrap_or(Want::Plain(command.clone()));
+                let message = live.config.hide(message);
                 self.reply(index, want, success, message, body, env);
             }
             Incoming::Event(name, body) => self.event(index, &name, &body, env),
@@ -1444,10 +1520,12 @@ impl Debug {
                 live.client.respond(seq, &command, result);
             }
             Incoming::Stderr(line) => {
+                let line = live.config.hide(line);
                 crate::output::log("Debug", format!("[{}] {line}", live.config.name));
                 env.bottom.console.tagged(&tag, "console", &format!("{line}\n"))
             }
             Incoming::Closed(error) => {
+                let error = error.map(|error| live.config.hide(error));
                 crate::output::log("Debug", format!("The debug adapter for \"{}\" exited{}", live.config.name, error.as_ref().map_or(String::new(), |e| format!(": {e}"))));
                 if let Some(error) = error {
                     ui::notify(error);
@@ -1720,7 +1798,7 @@ impl Halo {
         let theme = self.theme.clone();
         let (debug, mut env) = self.debug_env(ctx);
         debug.poll(&mut env);
-        debug.dialogs(ctx, &mut env);
+        debug.dialogs(ctx, &theme, &mut env);
         debug.toolbar(ctx, &theme, top, env.marks, env.cmds);
         self.debug_views();
         self.debug_arrays(ctx);

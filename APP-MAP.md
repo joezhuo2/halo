@@ -105,7 +105,7 @@ Drawn inside the title bar when open (`self.search.ui` from `Halo::titlebar`).
 | Actions applied (new/rename/delete) | File operations | `explorer.rs` / `explorer_ops.rs` | `Explorer::apply` / module `explorer_ops` |
 | Keyboard nav in tree | Arrows, F2, Delete | `explorer/view.rs` | `Explorer::keyboard` |
 | Open Editors section | List of open tabs | `explorer/panels.rs` | `Explorer::open_editors` |
-| Type-to-filter box | Floating filter input | `explorer/panels.rs` | `Explorer::filter_box` |
+| Type-to-filter box | Floating filter input; searches unopened folders in the background | `explorer/panels.rs`, `explorer/finder.rs` | `Explorer::filter_box`, `Finder` |
 | Drag/drop highlight, overlays, delete confirm | Drop target, confirm dialog | `explorer/panels.rs` | `drag_state`, `overlays`, `confirm` |
 | File nesting rules | Grouped files | `explorer/nesting.rs` | `nest` |
 | File/folder icons | Icon theme glyphs | `icon_theme.rs` | `paint`, `builtin_icon` in `explorer.rs` |
@@ -277,6 +277,7 @@ floating: [continue][step][...] toolbar, top-centre
 | Variables tree rows | Expandable values | `debug/panel.rs` | `Tree::show`, `row` |
 | Floating toolbar (step/continue/stop) | Top-centre bar | `debug/panel.rs` | `Debug::toolbar` |
 | Debug dialogs (attach, input) | Modals | `debug/panel.rs` | `Debug::dialogs` |
+| Launch value prompt | Modal with a text field or a list, one per `${input:...}` or missing setting | `debug/inputs.rs` | `Asking::ui` |
 | Hover value tooltip in editor | Variable value popup | `debug/panel.rs` | `hover_ui` |
 | Inline values at cursor | Value decorations | `debug/cursor.rs` | module `cursor` |
 | Extra breakpoint kinds | Function/data/exception lists | `debug/breakpoints.rs` | `Debug::additional_breakpoints_ui` |

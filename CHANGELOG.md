@@ -6,6 +6,21 @@ All notable changes to Halo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.3] - 2027-01-01
+
+### Added
+
+- The Explorer filter also finds files in folders you have not opened. The
+  tree is as it was once you close the filter.
+- A debug configuration with `${input:...}` or `${config:...}` asks for the
+  value instead of stopping. Text, masked password and pick list inputs from
+  `launch.json` work, and settings Halo can read are filled in for you.
+
+### Fixed
+
+- Arguments with quotes, `&` or `%` stay whole when a debugger starts a batch
+  file in the terminal on Windows.
+
 ## [0.3.2] - 2027-01-01
 
 ### Security

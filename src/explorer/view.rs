@@ -302,6 +302,7 @@ impl Explorer {
                 self.reveal_active(active);
             }
         }
+        self.seek(ui.ctx());
         if self.dirty {
             self.build();
         }

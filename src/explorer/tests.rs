@@ -340,6 +340,56 @@ fn hidden_items_leave_the_selection_and_a_match_stays_after_the_filter_closes() 
 }
 
 #[test]
+fn the_filter_finds_files_in_folders_that_were_never_opened() {
+    let dir = temp("filter-closed");
+    for file in ["open/b.txt", "src/deep/er/lib.rs", "src/deep/er/lib.md", "src/other.txt", "top.txt"] {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    for compact in [false, true] {
+        let ctx = egui::Context::default();
+        let mut explorer = Explorer::new();
+        explorer.set_roots(vec![dir.clone()], vec!["root".into()], None);
+        explorer.compact = compact;
+        explorer.build();
+        explorer.expand(&dir.join("open"));
+        explorer.build();
+        let before = (names(&explorer).iter().map(|n| (*n).to_owned()).collect::<Vec<_>>(), explorer.expanded.clone(), explorer.children.len());
+        explorer.filter.open = true;
+        let ask = |explorer: &mut Explorer, text: &str| {
+            explorer.filter.text = text.into();
+            explorer.seek(&ctx);
+            while !explorer.finder.settled() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                explorer.seek(&ctx);
+            }
+            explorer.build();
+        };
+        ask(&mut explorer, "lib");
+        let folders: &[&str] = if compact { &["src", "deep/er"] } else { &["src", "deep", "er"] };
+        assert_eq!(names(&explorer), [folders, &["lib.md", "lib.rs"]].concat());
+        assert_eq!((explorer.filter.matches, explorer.finder.walking()), (2, false));
+        assert_eq!(explorer.rows.last().unwrap().path, dir.join("src").join("deep").join("er").join("lib.rs"));
+        ask(&mut explorer, "other");
+        assert_eq!(names(&explorer), ["src", "other.txt"]);
+        ask(&mut explorer, "nothing like it");
+        assert!(explorer.rows.is_empty());
+        explorer.filter.text.clear();
+        explorer.seek(&ctx);
+        explorer.build();
+        assert!(explorer.finder.settled() && names(&explorer).len() == before.0.len());
+        ask(&mut explorer, "b.t");
+        assert_eq!(names(&explorer), ["open", "b.txt"]);
+        ctx.run_ui(egui::RawInput::default(), |ui| explorer.apply(Action::CloseFilter, ui, &mut vec![])).textures_delta.clear();
+        explorer.seek(&ctx);
+        explorer.build();
+        assert!(explorer.finder.hits.folders.is_empty());
+        assert_eq!((names(&explorer).iter().map(|n| (*n).to_owned()).collect::<Vec<_>>(), explorer.expanded.clone(), explorer.children.len()), before);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn removing_a_workspace_folder_keeps_the_rest_open() {
     let (a, b) = (temp("keep-a"), temp("keep-b"));
     std::fs::create_dir(a.join("src")).unwrap();
