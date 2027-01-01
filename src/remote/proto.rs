@@ -170,6 +170,12 @@ pub fn escape(bytes: &[u8]) -> String {
     out
 }
 
+pub fn login_script(dir: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-".contains(&b);
+    let path: String = dir.bytes().map(|b| if plain(b) { (b as char).to_string() } else if b == b'%' { "%%".into() } else { format!("\\{b:03o}") }).collect();
+    format!("exec sh -c 'd=$(printf \"{path}x\"); cd -- \"${{d%x}}\" && exec \"${{SHELL:-sh}}\" -l'")
+}
+
 pub fn join(dir: &str, name: &str) -> String {
     format!("{}/{name}", dir.trim_end_matches('/'))
 }
@@ -779,6 +785,22 @@ pub(crate) mod tests {
         assert!(s.delete(&join(&root, "\u{fffd}")).unwrap_err().contains("no longer on the host"));
         s.delete(&join(&root, "README.md")).unwrap();
         assert!(!dir.join("README.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_name_cannot_leave_the_terminal_command() {
+        let script = login_script("/srv/it's \\'; touch x; $(y) `z` \"q\" 100%/\u{e9}\n");
+        let inner = script.strip_prefix("exec sh -c '").and_then(|s| s.strip_suffix('\'')).unwrap();
+        assert!(!inner.contains(['\'', '`', '!']) && !inner.contains("\\\\") && !inner.contains("touch x"), "{script}");
+        let Some(sh) = local_sh() else { return };
+        let dir = temp("login");
+        let odd = "it's $(x) %s `y` ; é";
+        std::fs::create_dir_all(dir.join(odd)).unwrap();
+        std::fs::write(dir.join("fake"), "#!/bin/sh\npwd\n").unwrap();
+        let fake = shell_quote(&join(&posix(&dir), "fake"));
+        let out = sh_print(&sh, &format!("chmod +x {fake}; export SHELL={fake}\n{}\n", login_script(&join(&posix(&dir), odd))));
+        assert!(String::from_utf8_lossy(&out).trim().ends_with(odd), "{}", String::from_utf8_lossy(&out));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1105,8 +1105,8 @@ impl Halo {
                     proto::parse_target(&node.host).map(|target| {
                         let mut args = vec!["-t".to_owned()];
                         args.extend(target.args());
-                        args.extend(dir.map(|d| format!("cd {} && exec $SHELL -l", crate::util::shell_quote(&d))));
-                        (format!("ssh {}", node.host), "ssh".to_owned(), args)
+                        args.extend(dir.map(|d| proto::login_script(&d)));
+                        (format!("ssh {}", node.host), "ssh".to_owned(), crate::docker::native(args))
                     })
                 };
                 let (title, program, args) = match launch {
