@@ -62,12 +62,13 @@ pub(super) struct Editor {
     selected: usize,
     dragging: Option<usize>,
     error: Option<String>,
+    started: Option<Receiver<Option<String>>>,
 }
 
 fn parse(text: &str) -> Vec<Row> {
-    text.split('\x1e').filter_map(|record| {
-        let (hash, message) = record.trim_start_matches(['\r', '\n']).split_once('\0')?;
-        Some(Row { hash: hash.to_owned(), message: message.trim_end().to_owned(), act: Act::Pick, text: String::new() })
+    let fields: Vec<&str> = text.split('\0').collect();
+    fields.as_chunks::<2>().0.iter().filter(|[hash, _]| crate::git::is_hash(hash)).map(|[hash, message]| {
+        Row { hash: (*hash).to_owned(), message: message.trim_end().to_owned(), act: Act::Pick, text: String::new() }
     }).collect()
 }
 
@@ -82,7 +83,7 @@ fn load(top: &Path, base: &str) -> Result<Plan, String> {
     }
     let parent = run(top, &["rev-parse", "--verify", "--quiet", &format!("{base}^")]).map(|p| p.trim_end().to_owned());
     let range = parent.as_ref().map_or_else(|| "HEAD".to_owned(), |p| format!("{p}..HEAD"));
-    let rows = parse(&exec(top, &["log", "--reverse", "--no-merges", "--format=%H%x00%B%x1e", &range])?);
+    let rows = parse(&exec(top, &["log", "--reverse", "--no-merges", "-z", "--format=%H%x00%B", &range])?);
     Ok(Plan { head, parent, rows })
 }
 
@@ -149,7 +150,7 @@ impl Editor {
     pub(super) fn open(top: &Path, base: String, ctx: &egui::Context) -> Self {
         let (dir, rev) = (top.to_path_buf(), base.clone());
         let rx = background(ctx, move || load(&dir, &rev));
-        Self { top: top.to_path_buf(), base, rx, plan: None, selected: 0, dragging: None, error: None }
+        Self { top: top.to_path_buf(), base, rx, plan: None, selected: 0, dragging: None, error: None, started: None }
     }
 }
 
@@ -249,6 +250,16 @@ impl Scm {
         if let Ok(plan) = editor.rx.try_recv() {
             editor.plan = Some(plan);
         }
+        if let Some(started) = &editor.started {
+            match started.try_recv() {
+                Ok(Some(error)) => (editor.error, editor.started) = (Some(error), None),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                _ => {
+                    self.rebase = None;
+                    return;
+                }
+            }
+        }
         let mut go = false;
         let mut done = false;
         let busy = git.busy();
@@ -289,8 +300,14 @@ impl Scm {
                 Err(error) => editor.error = Some(error),
                 Ok(_) => {
                     let (top, plan) = (editor.top.clone(), plan.clone());
-                    git.job(move || start(&top, &plan));
-                    done = true;
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    (editor.error, editor.started) = (None, Some(rx));
+                    git.job(move || {
+                        let result = start(&top, &plan);
+                        let refused = result.as_ref().err().filter(|_| !matches!(ops::operation(&top), Ok(Some(_)))).cloned();
+                        let _ = tx.send(refused);
+                        result
+                    });
                 }
             }
         }
@@ -328,7 +345,7 @@ mod tests {
         assert_eq!(shell_quote("/it's"), r"'/it'\''s'");
         assert!(todo(&[row("a", "x", Act::Fixup, "")], "").is_err());
         assert!(todo(&[row("a", "x", Act::Drop, ""), row("b", "y", Act::Squash, "")], "").is_err());
-        assert_eq!(parse("abc\0subject\n\nbody\n\x1e\ndef\0two\n\x1e\n").iter().map(|r| (r.hash.as_str(), r.message.as_str())).collect::<Vec<_>>(),
+        assert_eq!(parse("abc\0subject\n\nbody\n\0def\0two\n\0").iter().map(|r| (r.hash.as_str(), r.message.as_str())).collect::<Vec<_>>(),
             [("abc", "subject\n\nbody"), ("def", "two")]);
     }
 
@@ -384,6 +401,7 @@ mod tests {
     #[test]
     fn edits_the_plan_by_keyboard_and_starts_from_the_dialog() {
         let dir = repo("ui");
+        std::fs::write(dir.join("1.txt"), "not committed\n").unwrap();
         let ctx = egui::Context::default();
         let (mut scm, mut git) = (Scm::new(), Git::new());
         git.set_roots(vec![dir.clone()], &ctx);
@@ -413,8 +431,15 @@ mod tests {
         assert!(scm.rebase.as_ref().unwrap().error.is_some());
         frame(&mut scm, &mut git, key(Key::ArrowDown, Modifiers::ALT));
         frame(&mut scm, &mut git, key(Key::Enter, Modifiers::CTRL));
-        assert!(scm.rebase.is_none());
         git.wait(|g| !g.busy());
+        frame(&mut scm, &mut git, vec![]);
+        let editor = scm.rebase.as_ref().expect("a refused rebase keeps its plan");
+        assert!(editor.error.is_some() && matches!(&editor.plan, Some(Ok(plan)) if plan.rows[1].act == Act::Squash));
+        std::fs::write(dir.join("1.txt"), "x\n").unwrap();
+        frame(&mut scm, &mut git, key(Key::Enter, Modifiers::CTRL));
+        git.wait(|g| !g.busy());
+        frame(&mut scm, &mut git, vec![]);
+        assert!(scm.rebase.is_none());
         assert_eq!(git.error(), None);
         assert_eq!(subjects(&dir), "c1,c2,c3,c4");
         assert_eq!(exec(&dir, &["log", "-1", "--format=%B"]).unwrap().trim_end(), "c4\n\nc5");

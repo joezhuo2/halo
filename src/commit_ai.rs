@@ -28,6 +28,13 @@ impl Job {
         Self { rx, cancel }
     }
 
+    #[cfg(test)]
+    pub fn done(result: Result<String, String>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(result).unwrap();
+        Self { rx, cancel: Arc::default() }
+    }
+
     pub fn poll(&self) -> Option<Result<String, String>> {
         self.rx.try_recv().ok()
     }

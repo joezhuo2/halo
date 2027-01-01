@@ -48,10 +48,27 @@ enum Action {
     LoadMore,
 }
 
+struct Writing {
+    top: PathBuf,
+    before: String,
+    job: crate::commit_ai::Job,
+}
+
+enum Form {
+    Review(u64, bool, String),
+    NewPr(String, String),
+}
+
+struct Sent {
+    root: Option<PathBuf>,
+    form: Form,
+    error: Option<String>,
+}
+
 pub struct Scm {
     open: [bool; 3],
     sizes: [Option<f32>; 4],
-    message: String,
+    pub(crate) message: String,
     committing: Option<(Option<PathBuf>, String)>,
     discard: Option<Vec<String>>,
     picked: Picked,
@@ -59,11 +76,13 @@ pub struct Scm {
     commit: Option<String>,
     review: Option<(u64, bool, String)>,
     new_pr: Option<(String, String)>,
+    sent: Option<Sent>,
+    refused: Option<String>,
     ops: ops::Ops,
     rebase: Option<rebase::Editor>,
     compare: compare::Compare,
     bisect: bisect::Panel,
-    ai: Option<crate::commit_ai::Job>,
+    ai: Option<Writing>,
 }
 
 #[derive(Default)]
@@ -110,7 +129,7 @@ impl Scm {
     pub fn new() -> Self {
         Self {
             open: [true; 3], sizes: [None; 4], message: String::new(), committing: None, discard: None, picked: Picked::default(),
-            new_branch: None, commit: None, review: None, new_pr: None, ops: ops::Ops::default(), ai: None,
+            new_branch: None, commit: None, review: None, new_pr: None, sent: None, refused: None, ops: ops::Ops::default(), ai: None,
             rebase: None, compare: compare::Compare::default(), bisect: bisect::Panel::default(),
         }
     }
@@ -159,13 +178,17 @@ impl Scm {
             self.apply(action, git, ui);
             return;
         };
-        if let Some(result) = self.ai.as_ref().and_then(|job| job.poll()) {
-            self.ai = None;
+        let writing = self.ai.as_ref().is_some_and(|ai| ai.top == top);
+        if let Some(result) = self.ai.as_ref().filter(|_| writing).and_then(|ai| ai.job.poll()) {
+            let typed = self.ai.take().is_some_and(|ai| ai.before != self.message) && !self.message.trim().is_empty();
             match result {
+                Ok(_) if typed => ui::notify_warning("You changed the commit message while AI was writing one, so yours was kept."),
                 Ok(message) => self.message = message,
                 Err(error) => ui::notify_error(format!("Could not generate a commit message: {error}")),
             }
         }
+        let writing = writing && self.ai.is_some();
+        self.reopen_refused(git);
         if !git.busy()
             && let Some((root, message)) = self.committing.take()
             && git.error().is_none() && git.root() == root.as_deref() && self.message == message
@@ -183,7 +206,8 @@ impl Scm {
             let can_commit = !blocked && self.committing.is_none() && !(git.changes(true).is_empty() && git.changes(false).is_empty()) && !self.message.trim().is_empty();
             let submit = ui.memory(|m| m.has_focus(id))
                 && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-            let hint = format!("Message (Ctrl+Enter to commit on \"{}\")", git.branch().unwrap_or_default());
+            let keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter));
+            let hint = format!("Message ({keys} to commit on \"{}\")", git.branch().unwrap_or_default());
             ui.add(
                 egui::TextEdit::multiline(&mut self.message)
                     .id(id)
@@ -203,9 +227,9 @@ impl Scm {
                 if can_commit && (button.clicked() || submit) {
                     action = Some(Action::Commit);
                 }
-                let tip = if self.ai.is_some() { "Generating a commit message. Click to cancel." } else { "Generate Commit Message with AI" };
-                let sparkle = ui::icon_button(ui, theme, if self.ai.is_some() { "" } else { icons::SPARKLE }, 26.0, false, tip);
-                if self.ai.is_some() {
+                let tip = if writing { "Generating a commit message. Click to cancel." } else { "Generate Commit Message with AI" };
+                let sparkle = ui::icon_button(ui, theme, if writing { "" } else { icons::SPARKLE }, 26.0, false, tip);
+                if writing {
                     ui::spinner(ui, sparkle.rect.center(), 6.0, theme.accent);
                 }
                 if sparkle.clicked() {
@@ -313,6 +337,28 @@ impl Scm {
         }
     }
 
+    fn reopen_refused(&mut self, git: &Git) {
+        if let Some(sent) = self.sent.as_mut().filter(|s| s.error.is_none() && !git.busy()) {
+            sent.error = git.failure().map(str::to_owned);
+            if sent.error.is_none() {
+                self.sent = None;
+            }
+        }
+        if self.review.is_some() || self.new_pr.is_some() || !self.sent.as_ref().is_some_and(|s| s.error.is_some() && s.root.as_deref() == git.root()) {
+            return;
+        }
+        let Some(sent) = self.sent.take() else { return };
+        self.refused = sent.error;
+        match sent.form {
+            Form::Review(number, changes, body) => self.review = Some((number, changes, body)),
+            Form::NewPr(title, body) => self.new_pr = Some((title, body)),
+        }
+    }
+
+    fn sent(&mut self, git: &Git, form: Form) {
+        (self.refused, self.sent) = (None, Some(Sent { root: git.root().map(Path::to_path_buf), form, error: None }));
+    }
+
     fn dialogs(&mut self, ui: &mut Ui, git: &mut Git) {
         if let Some(target) = self.discard.clone() {
             let mut choice = None;
@@ -347,30 +393,41 @@ impl Scm {
             }
         }
 
+        let busy = git.busy();
+        let wait = if busy { " Waiting for the running Git command to finish." } else { "" };
         if let Some(mut name) = self.new_branch.take() {
-            let note = format!("Starts from {}.", git.branch().unwrap_or("the current commit"));
+            let note = format!("Starts from {}.{wait}", git.branch().unwrap_or("the current commit"));
             match prompt(ui, "Create branch", &note, &mut [("Branch name", &mut name, 1)], "Create") {
-                Some(true) => git.switch(name.trim(), true),
+                Some(true) if !busy => git.switch(name.trim(), true),
                 Some(false) => {}
-                None => self.new_branch = Some(name),
+                _ => self.new_branch = Some(name),
             }
         }
+        let refused = self.refused.as_ref().map(|e| format!("\n{e}")).unwrap_or_default();
         if let Some((number, changes, mut body)) = self.review.take() {
             let (heading, flag) = if changes { ("Request changes", "--request-changes") } else { ("Comment", "--comment") };
-            let note = format!("Posts a review on pull request #{number}.");
+            let note = format!("Posts a review on pull request #{number}.{wait}{refused}");
             match prompt(ui, heading, &note, &mut [("Review comment", &mut body, 4)], "Submit") {
-                Some(true) => git.pr(&["review", &number.to_string(), flag, "--body", body.trim()]),
-                Some(false) => {}
-                None => self.review = Some((number, changes, body)),
+                Some(true) if !busy => {
+                    git.pr(&["review", &number.to_string(), flag, "--body", body.trim()]);
+                    self.sent(git, Form::Review(number, changes, body));
+                }
+                Some(false) => self.refused = None,
+                _ => self.review = Some((number, changes, body)),
             }
         }
         if let Some((mut title, mut body)) = self.new_pr.take() {
-            let note = format!("Pushes {} to origin, then opens a pull request on GitHub.", git.branch().unwrap_or("HEAD"));
+            let remotes = git.details().and_then(|d| d.as_ref().ok()).map(|d| d.remotes.as_slice()).unwrap_or_default();
+            let remote = crate::git::default_remote(remotes.iter().map(|r| r.name.as_str())).unwrap_or("origin");
+            let note = format!("Pushes {} to {remote}, then opens a pull request on GitHub.{wait}{refused}", git.branch().unwrap_or("HEAD"));
             let fields = &mut [("Title", &mut title, 1), ("Description", &mut body, 5)];
             match prompt(ui, "Create pull request", &note, fields, "Create") {
-                Some(true) => git.create_pr(title.trim(), body.trim()),
-                Some(false) => {}
-                None => self.new_pr = Some((title, body)),
+                Some(true) if !busy => {
+                    git.create_pr(title.trim(), body.trim());
+                    self.sent(git, Form::NewPr(title, body));
+                }
+                Some(false) => self.refused = None,
+                _ => self.new_pr = Some((title, body)),
             }
         }
     }
@@ -777,6 +834,7 @@ fn group(
         let id = Id::new(("scm_row", staged, &change.path));
         let resp = ui.interact(rect, id, Sense::click());
         let hovered = ui.rect_contains_pointer(rect);
+        let full = top.join(&change.path);
         let selected = picked.staged == staged && picked.paths.contains(&change.path);
         ui::row_bg(ui, theme, rect, id, hovered, selected);
         ui::item(ui, &resp, ui::Role::ListItem, &format!("{}, {:?}", change.path, change.state), selected);
@@ -787,6 +845,7 @@ fn group(
         };
         let conflicted = !staged && change.state == FileState::Conflicted;
         let row_items: &[_] = if conflicted { &CONFLICTED } else { row_items };
+        let row_items = if hovered && full.is_dir() { &row_items[..row_items.len() - 1] } else { row_items };
         let color = state_color(theme, Some(change.state));
         let reserved = if hovered { 34.0 + 20.0 * row_items.len() as f32 } else { 28.0 };
         let painter = ui.painter().with_clip_rect(rect.with_max_x(rect.right() - reserved));
@@ -799,7 +858,6 @@ fn group(
         let badge = if staged && change.state == FileState::Added { "A" } else { state_badge(Some(change.state)) };
         ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(ui::NOTE), color);
 
-        let full = top.join(&change.path);
         let hit = if hovered { buttons(ui, theme, rect.with_max_x(rect.right() - 22.0), !busy, row_items) } else { None };
         let whole_file = !staged && matches!(change.state, FileState::Added | FileState::Conflicted);
         if conflicted {
@@ -816,7 +874,7 @@ fn group(
             picked.only(staged, &change.path);
         }
         match hit {
-            Some(index) if index + 1 == row_items.len() => cmds.push(Command::OpenPath(full)),
+            Some(index) if row_items[index].0 == icons::FILE => cmds.push(Command::OpenPath(full)),
             Some(index) if row_items[index].0 == icons::GIT_MERGE => cmds.push(Command::OpenMerge(full)),
             Some(index) => *action = Some(act(index, picked.targets(staged, &change.path, changes))),
             None if resp.clicked() && (modifiers.shift || modifiers.command) => picked.click(staged, &change.path, modifiers.shift, changes),
@@ -904,6 +962,57 @@ mod tests {
         assert!(!ctx.input(|i| i.key_pressed(Key::Enter)));
         assert_eq!(frame(enter(Modifiers::CTRL)), Some(true));
         assert_eq!(body, "\n");
+    }
+
+    #[test]
+    fn a_refused_review_opens_again_with_its_text() {
+        let dir = std::env::temp_dir().join(format!("halo-scm-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::git::exec(&dir, &["init", "-q", "-b", "trunk"]).unwrap();
+        let ctx = egui::Context::default();
+        let (mut scm, mut git) = (Scm::new(), Git::new());
+        git.set_roots(vec![dir.clone()], &ctx);
+        git.wait(|g| g.top().is_some());
+        for (result, kept) in [(Err("not logged in".to_owned()), true), (Ok(None), false)] {
+            scm.review = None;
+            git.job(move || result);
+            scm.sent(&git, Form::Review(7, true, "long text".into()));
+            scm.reopen_refused(&git);
+            git.wait(|g| !g.busy());
+            scm.reopen_refused(&git);
+            assert_eq!(scm.review, kept.then(|| (7, true, "long text".to_owned())));
+            assert!(scm.sent.is_none() && scm.refused.is_some() == kept);
+            scm.refused = None;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ai_message_waits_for_its_repository_and_keeps_typed_text() {
+        let dir = std::env::temp_dir().join(format!("halo-scm-ai-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::git::exec(&dir, &["init", "-q", "-b", "trunk"]).unwrap();
+        let ctx = egui::Context::default();
+        let (mut scm, mut git) = (Scm::new(), Git::new());
+        git.set_roots(vec![dir.clone()], &ctx);
+        git.wait(|g| g.top().is_some());
+        let top = git.top().unwrap().to_path_buf();
+        let written = |top: &Path| {
+            let job = crate::commit_ai::Job::done(Ok("from AI".into()));
+            Some(Writing { top: top.to_path_buf(), before: String::new(), job })
+        };
+        scm.ai = written(Path::new("/another/repository"));
+        frame(&ctx, &mut scm, &mut git, vec![]);
+        assert!(scm.message.is_empty() && scm.ai.is_some());
+        (scm.ai, scm.message) = (written(&top), "typed".into());
+        frame(&ctx, &mut scm, &mut git, vec![]);
+        assert!(scm.message == "typed" && scm.ai.is_none());
+        (scm.ai, scm.message) = (written(&top), String::new());
+        frame(&ctx, &mut scm, &mut git, vec![]);
+        assert_eq!(scm.message, "from AI");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

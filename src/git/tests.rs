@@ -49,7 +49,7 @@ fn parses_porcelain_entries_and_renames() {
     assert_eq!(parse_branch("## No commits yet on main...origin/main [gone]").as_deref(), Some("main"));
     assert_eq!(parse_branch("## No commits yet on main").as_deref(), Some("main"));
     use FileState::*;
-    let entry = |path: &str, state, staged, unstaged| Entry { path: path.into(), state, staged, unstaged };
+    let entry = |path: &str, state, staged, unstaged| Entry { path: path.into(), from: (path == "b.rs").then(|| "old.rs".into()), state, staged, unstaged };
     assert_eq!(
         files,
         vec![
@@ -261,9 +261,9 @@ fn pages_the_commit_log() {
 
 #[test]
 fn lays_out_lanes_and_parses_commit_files() {
-    let text = "a\x1fc\x1fme\x1fnow\x1fHEAD -> main\x1flocal\nb\x1fc\x1fyou\x1fnow\x1forigin/main\x1fremote\n\
-                m\x1fc x\x1fme\x1fnow\x1f\x1fmerge\nx\x1fd\x1fme\x1fnow\x1f\x1fside\nc\x1fd\x1fme\x1fnow\x1f\x1fbase\nd\x1f\x1fme\x1fnow\x1f\x1froot\n";
-    let log = parse_log(text);
+    let text = "a|c|me|now|HEAD -> main|local\nb|c|you|now|origin/main|remote\ne|c f|me|now||merge\nf|d|me|now||side\nc|d|me|now||base\nd||me|now||root\n--all||me|now||no hash\n";
+    let log = parse_log(&text.replace('|', "\0"));
+    assert_eq!(log.len(), 6);
     let lanes = |i: usize| (log[i].col, log[i].up.clone(), log[i].through.clone(), log[i].down.clone());
     assert_eq!(log[0].refs, "HEAD -> main");
     assert_eq!(log[5].subject, "root");
@@ -486,6 +486,264 @@ fn conflicted_files_are_not_committed_staged_or_discarded() {
     assert!(g.commit("merge"));
     g.wait(|g| !g.busy() && !g.loading() && g.changes(true).is_empty());
     assert_eq!(git(&["show", "HEAD:a.txt"]).unwrap(), "both\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn words(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+fn repo(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("halo-git-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    start_repo(&dir);
+    dir
+}
+
+fn start_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    for args in [&["init", "-q", "-b", "trunk"][..], &["config", "user.email", "t@example.com"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"]] {
+        exec(dir, args).unwrap();
+    }
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    exec(dir, &["add", "."]).unwrap();
+    exec(dir, &["commit", "-qm", "init"]).unwrap();
+}
+
+fn opened(roots: Vec<PathBuf>) -> Git {
+    let mut g = Git::new();
+    g.set_roots(roots, &egui::Context::default());
+    g.wait(|g| !g.loading() && g.top().is_some() && g.folder_repo.is_some());
+    g
+}
+
+fn rows(g: &Git, staged: bool) -> Vec<&str> {
+    g.changes(staged).iter().map(|c| c.path.as_str()).collect()
+}
+
+#[test]
+fn reading_commands_ignore_display_settings_and_others_are_left_alone() {
+    let args = |list: &[&str]| plain(&words(list)).map(|all| all[PLAIN.len()..].join(" "));
+    assert_eq!(args(&["-C", "/r", "show", "--format=", "abc"]).as_deref(), Some("-C /r show --no-ext-diff --format= abc"));
+    assert_eq!(args(&["--literal-pathspecs", "-c", "a=b", "log", "-n", "1"]).as_deref(), Some("--literal-pathspecs -c a=b log --no-ext-diff -n 1"));
+    assert_eq!(args(&["stash", "show", "--patch", "abc"]).as_deref(), Some("stash show --no-ext-diff --patch abc"));
+    assert_eq!(args(&["stash", "list"]).as_deref(), Some("stash list"));
+    assert_eq!(args(&["rev-parse", "HEAD"]).as_deref(), Some("rev-parse HEAD"));
+    for other in [&["commit", "-m", "log"][..], &["stash", "push"], &["stash"], &["pull"], &["-c"], &[]] {
+        assert_eq!(args(other), None, "{other:?}");
+    }
+    assert!(PLAIN.contains(&"log.showSignature=false"));
+
+    let value = |all: &[(String, String)], name: &str| all.iter().find(|v| v.0 == name).map(|v| v.1.clone());
+    let all = surroundings(true, &[("GIT_INDEX_FILE", "x")], Some("USER/u".into()));
+    assert_eq!(value(&all, "WSLENV").as_deref(), Some("USER/u:GIT_TERMINAL_PROMPT:SSH_ASKPASS_REQUIRE:LANGUAGE:GIT_INDEX_FILE"));
+    assert_eq!((value(&all, "LANGUAGE").as_deref(), value(&all, "SSH_ASKPASS_REQUIRE").as_deref()), (Some("C"), Some("force")));
+    let all = surroundings(false, &[], None);
+    assert_eq!((value(&all, "LANGUAGE"), value(&all, "WSLENV").as_deref()), (None, Some("GIT_TERMINAL_PROMPT:SSH_ASKPASS_REQUIRE")));
+
+    let dir = repo("display");
+    for (key, text) in [("color.ui", "always"), ("color.diff", "always"), ("diff.external", "echo"), ("diff.noprefix", "true"), ("log.showSignature", "true")] {
+        exec(&dir, &["config", key, text]).unwrap();
+    }
+    std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+    for text in [exec(&dir, &["diff"]).unwrap(), crate::history::diff_text(&dir, &words(&["diff", "HEAD"])).unwrap()] {
+        assert!(text.starts_with("diff --git a/a.txt b/a.txt\n") && text.contains("\n+two"), "{text}");
+    }
+    assert!(!exec(&dir, &["log", "-p"]).unwrap().contains('\u{1b}'));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn control_characters_in_an_author_name_stay_in_the_name() {
+    let dir = repo("author");
+    let odd = "Eve\x1fnow\x1ftag: v9\x1ffake";
+    exec(&dir, &["commit", "-q", "--allow-empty", "-m", "real\x1fsubject", "--author", &format!("{odd} <e@example.com>")]).unwrap();
+    let log = log_page(&dir, false, 0, 10);
+    assert_eq!((log.len(), log[0].author.as_str(), log[0].refs.as_str(), log[0].subject.as_str()), (2, odd, "HEAD -> trunk", "real\x1fsubject"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_pull_names_the_conflict_or_the_missing_setting() {
+    let base = std::env::temp_dir().join(format!("halo-git-pull-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (ours, theirs) = (base.join("ours"), base.join("theirs"));
+    start_repo(&theirs);
+    exec(&base, &["clone", "-q", "--", theirs.to_str().unwrap(), "ours"]).unwrap();
+    for (dir, text) in [(&theirs, "theirs\n"), (&ours, "ours\n")] {
+        for args in [["config", "user.email", "t@example.com"], ["config", "user.name", "t"], ["config", "core.autocrlf", "false"]] {
+            exec(dir, &args).unwrap();
+        }
+        std::fs::write(dir.join("a.txt"), text).unwrap();
+        exec(dir, &["commit", "-qam", text]).unwrap();
+    }
+    exec(&ours, &["config", "pull.rebase", "false"]).unwrap();
+    let error = exec(&ours, &["pull"]).unwrap_err();
+    assert!(error.contains("CONFLICT") && error.contains("a.txt") && !error.contains("->"), "{error}");
+    exec(&ours, &["merge", "--abort"]).unwrap();
+    let hints = "hint:   git config pull.rebase false\nhint:   git config pull.ff only\nfatal: x";
+    for (pull, same) in [(true, false), (false, true)] {
+        assert_eq!(reason(pull, "", hints) == hints, same);
+    }
+    assert!(DIVERGED.contains("pull.rebase false") && DIVERGED.contains("pull.rebase true"));
+    let progress = "From /r\n   1..2  trunk -> origin/trunk\n ! [rejected] v1 -> v1  (would clobber existing tag)\n";
+    assert_eq!(reason(true, "", progress), "! [rejected] v1 -> v1  (would clobber existing tag)");
+    assert_eq!(reason(true, "Updating 1..2", "From /r\n * branch trunk -> FETCH_HEAD\nerror: local changes"), "error: local changes");
+    assert!(reason(false, "", "ssh_askpass: exec(x): No such file\nHost key verification failed.").starts_with(ASKED));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn unstaging_keeps_conflicts_and_takes_both_sides_of_a_rename() {
+    let dir = repo("unstage");
+    let git = |args: &[&str]| exec(&dir, args);
+    std::fs::write(dir.join("old.txt"), "some text\nthat is kept\n").unwrap();
+    git(&["add", "."]).unwrap();
+    git(&["commit", "-qm", "more"]).unwrap();
+    git(&["mv", "old.txt", "new.txt"]).unwrap();
+    let mut g = opened(vec![dir.clone()]);
+    assert_eq!(rows(&g, true), ["new.txt"]);
+    g.unstage(&["new.txt".into()]);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert_eq!((rows(&g, true), g.error()), (vec![], None));
+    assert!(git(&["diff", "--cached", "--name-only"]).unwrap().is_empty());
+    git(&["reset", "-q", "--hard"]).unwrap();
+    std::fs::remove_file(dir.join("new.txt")).unwrap();
+
+    for (branch, text) in [("side", "theirs\n"), ("trunk", "ours\n")] {
+        git(&["switch", "-q", if branch == "side" { "-c" } else { "--" }, branch]).unwrap();
+        std::fs::write(dir.join("a.txt"), text).unwrap();
+        std::fs::write(dir.join(format!("{branch}.txt")), text).unwrap();
+        git(&["add", "."]).unwrap();
+        git(&["commit", "-qm", text]).unwrap();
+    }
+    assert!(git(&["merge", "-q", "side"]).is_err());
+    g.refresh(&egui::Context::default());
+    g.wait(|g| !g.loading() && g.changes(false).iter().any(|c| c.state == FileState::Conflicted));
+    assert_eq!(rows(&g, true), ["side.txt"]);
+    g.unstage(&[]);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert!(git(&["status", "--porcelain"]).unwrap().contains("UU a.txt"));
+    assert_eq!(rows(&g, true), Vec::<&str>::new());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn new_folders_list_their_files_and_respect_a_hidden_untracked_setting() {
+    let dir = repo("listing");
+    for file in ["new/a.rs", "new/deep/b.rs", "target/debug/x"] {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), "x").unwrap();
+    }
+    std::fs::write(dir.join(".git/info/exclude"), "target/\n").unwrap();
+    let mut g = opened(vec![dir.clone()]);
+    assert_eq!(rows(&g, false), ["new/a.rs", "new/deep/b.rs"]);
+    assert_eq!(g.state(&dir.join("target/debug/x")), Some(FileState::Ignored));
+    assert_eq!(g.status.as_ref().unwrap().files.len(), 3);
+    g.stage(&["new/a.rs".into()]);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert_eq!((rows(&g, true), rows(&g, false)), (vec!["new/a.rs"], vec!["new/deep/b.rs"]));
+    g.unstage(&[]);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(false).len() == 2);
+    g.discard(&[]);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(false).is_empty());
+    assert!(!dir.join("new").exists() && dir.join("target").exists());
+    exec(&dir, &["config", "status.showUntrackedFiles", "no"]).unwrap();
+    std::fs::write(dir.join("hidden.txt"), "x").unwrap();
+    g.refresh(&egui::Context::default());
+    g.wait(|g| !g.loading());
+    assert_eq!(rows(&g, false), Vec::<&str>::new());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn publishes_to_the_only_remote_and_never_reads_a_branch_as_an_option() {
+    let (dir, remote) = (repo("publish"), repo("publish-remote"));
+    exec(&remote, &["config", "receive.denyCurrentBranch", "ignore"]).unwrap();
+    exec(&dir, &["remote", "add", "upstream", remote.to_str().unwrap()]).unwrap();
+    exec(&dir, &["switch", "-q", "-c", "work"]).unwrap();
+    let mut g = opened(vec![dir.clone()]);
+    g.push();
+    g.wait(|g| !g.busy() && !g.loading() && g.tracking().is_some());
+    assert_eq!(g.error(), None);
+    assert_eq!(default_remote(["b", "origin"].into_iter()), Some("origin"));
+    let before = exec(&dir, &["rev-parse", "trunk"]).unwrap();
+    exec(&dir, &["commit", "-q", "--allow-empty", "-m", "ahead"]).unwrap();
+    g.switch("-Ctrunk", false);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert!(g.error().is_some() && g.failure().is_some());
+    assert_eq!((exec(&dir, &["rev-parse", "trunk"]).unwrap(), g.branch()), (before, Some("work")));
+    g.switch("trunk", false);
+    g.wait(|g| !g.busy() && g.branch() == Some("trunk"));
+    assert!(g.failure().is_none());
+    [dir, remote].iter().for_each(|d| drop(std::fs::remove_dir_all(d)));
+}
+
+#[test]
+fn discards_a_moved_submodule_and_reports_one_with_its_own_changes() {
+    let (dir, source) = (repo("submodule"), repo("submodule-source"));
+    let git = |args: &[&str]| exec(&dir, args).unwrap();
+    git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "--", source.to_str().unwrap(), "lib"]);
+    git(&["commit", "-qm", "add lib"]);
+    let lib = dir.join("lib");
+    for args in [&["config", "user.email", "t@example.com"][..], &["config", "user.name", "t"], &["commit", "-q", "--allow-empty", "-m", "moved"]] {
+        exec(&lib, args).unwrap();
+    }
+    assert!(!git(&["status", "--porcelain"]).is_empty());
+    let all = words(&["a.txt", "lib"]);
+    assert_eq!(restore(&dir, &all), Ok(()));
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    std::fs::write(lib.join("a.txt"), "edited\n").unwrap();
+    assert!(restore(&dir, &all).unwrap_err().contains("lib has changes of its own"));
+    assert_eq!(std::fs::read_to_string(lib.join("a.txt")).unwrap(), "edited\n");
+    [dir, source].iter().for_each(|d| drop(std::fs::remove_dir_all(d)));
+}
+
+#[test]
+fn a_late_file_list_does_not_replace_the_newest_click() {
+    let dir = repo("clicks");
+    let mut g = opened(vec![dir.clone()]);
+    g.showing = "b".into();
+    for hash in ["b", "a"] {
+        g.tx.send(Msg::Files(hash.into(), vec![])).unwrap();
+    }
+    g.poll();
+    assert!(g.files("b").is_some() && g.files("a").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_open_repository_has_file_states() {
+    let (one, two) = (repo("states-one"), repo("states-two"));
+    for dir in [&one, &two] {
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "x").unwrap();
+    }
+    let mut g = opened(vec![one.clone(), two.clone()]);
+    g.wait(|g| g.state(&two.join("a.txt")).is_some());
+    for dir in [&one, &two] {
+        assert_eq!((g.state(&dir.join("a.txt")), g.state(&dir.join("new.txt")), g.state(dir)), (Some(FileState::Modified), Some(FileState::Added), Some(FileState::Modified)));
+        assert_eq!(g.state(&dir.join("none")), None);
+    }
+    g.follow(Some(&two.join("a.txt")), &egui::Context::default());
+    assert_eq!(g.state(&one.join("a.txt")), Some(FileState::Modified), "colors stay while the other repository loads");
+    g.set_roots(vec![two.clone()], &egui::Context::default());
+    assert_eq!(g.state(&one.join("a.txt")), None);
+    [one, two].iter().for_each(|d| drop(std::fs::remove_dir_all(d)));
+}
+
+#[test]
+fn a_folder_inside_another_repository_can_be_initialized() {
+    let dir = repo("parent");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let mut g = Git::new();
+    g.set_roots(vec![sub.clone()], &egui::Context::default());
+    g.wait(|g| !g.loading() && g.parent_repo().is_some() && g.can_init());
+    assert!(g.top().is_none());
+    g.init();
+    g.wait(|g| !g.busy() && !g.loading() && g.top().is_some());
+    assert!(sub.join(".git").is_dir() && !g.can_init());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

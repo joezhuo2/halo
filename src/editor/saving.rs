@@ -267,6 +267,7 @@ impl Editors {
                     doc.max_cols = (0, 0);
                     doc.folds.clear();
                     doc.buf = buf;
+                    doc.blame.refresh();
                     reloaded = true;
                 }
                 Ok(buf) => (doc.buf.disk, doc.buf.disk_hash) = (buf.disk, buf.disk_hash),

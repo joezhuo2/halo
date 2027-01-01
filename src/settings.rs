@@ -728,6 +728,7 @@ pub struct Session {
     pub layouts: crate::editor::layouts::Saved,
     pub layout: crate::workbench::Workbench,
     pub recent_commands: Vec<String>,
+    pub commit_message: String,
 }
 
 impl Default for Session {
@@ -761,6 +762,7 @@ impl Default for Session {
             layouts: BTreeMap::new(),
             layout: Default::default(),
             recent_commands: vec![],
+            commit_message: String::new(),
         }
     }
 }

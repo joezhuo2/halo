@@ -99,10 +99,13 @@ const PR_FIELDS: &str = "number,title,headRefName,mergeable,reviewDecision,isDra
 #[derive(PartialEq, Eq, Debug)]
 struct Entry {
     path: String,
+    from: Option<String>,
     state: FileState,
     staged: Option<FileState>,
     unstaged: Option<FileState>,
 }
+
+type States = HashMap<String, FileState>;
 
 struct Tree {
     branch: Option<String>,
@@ -111,6 +114,7 @@ struct Tree {
     unstaged: Vec<Change>,
     files: HashMap<String, FileState>,
     folders: HashMap<String, FileState>,
+    renamed: HashMap<String, String>,
 }
 
 struct Status {
@@ -126,6 +130,7 @@ struct Status {
     unstaged: Vec<Change>,
     files: HashMap<String, FileState>,
     folders: HashMap<String, FileState>,
+    renamed: HashMap<String, String>,
     nested: bool,
 }
 
@@ -134,6 +139,8 @@ enum Msg {
     Parent(PathBuf, PathBuf),
     Status(PathBuf, u64, Result<Status, String>),
     Tree(PathBuf, u64, Tree),
+    Other(u64, PathBuf, Tree),
+    Others(u64),
     Outside(PathBuf),
     Trashed(Vec<PathBuf>),
     Base(PathBuf, u64, Base),
@@ -153,7 +160,12 @@ pub struct Git {
     allow_parent: bool,
     repos: Vec<PathBuf>,
     followed: Option<PathBuf>,
+    others: HashMap<String, (States, States)>,
+    others_read: Option<std::time::Instant>,
+    others_loading: bool,
+    opened: u64,
     shown: Option<(String, Vec<Change>)>,
+    showing: String,
     texts: Vec<(String, String)>,
     prs: Option<Result<Vec<Pr>, String>>,
     prs_loading: bool,
@@ -177,6 +189,7 @@ pub struct Git {
     watched: Watched,
     watching: bool,
     error: Option<String>,
+    failure: Option<String>,
     status_error: Option<String>,
     marks: RefCell<HashMap<PathBuf, Marks>>,
     page: u64,
@@ -234,6 +247,7 @@ fn output_within(mut command: std::process::Command, limit: Duration) -> std::io
         }
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
+            let _ = child.wait();
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -272,10 +286,44 @@ fn installed() -> std::io::Result<()> {
     Ok(())
 }
 
+const PLAIN: [&str; 12] = ["-c", "color.ui=false", "-c", "color.diff=false", "-c", "core.quotePath=false", "-c", "log.showSignature=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false"];
+const READS: [&str; 16] = ["blame", "cat-file", "config", "diff", "for-each-ref", "log", "ls-files", "ls-tree", "merge-base", "name-rev", "rev-list", "rev-parse", "show", "status", "symbolic-ref", "ls-remote"];
+
+pub fn plain(args: &[String]) -> Option<Vec<String>> {
+    let mut at = 0;
+    while let Some(option) = args.get(at).filter(|a| a.starts_with('-')) {
+        at += 1 + usize::from(option == "-c" || option == "-C");
+    }
+    let (verb, next) = (args.get(at)?.as_str(), args.get(at + 1).map(String::as_str));
+    let stash = verb == "stash" && matches!(next, Some("show" | "list"));
+    if !stash && !READS.contains(&verb) {
+        return None;
+    }
+    let (head, tail) = args.split_at(at + 1 + usize::from(stash));
+    let patch = matches!(verb, "diff" | "log" | "show") || (stash && next == Some("show"));
+    let quiet = patch.then(|| "--no-ext-diff".to_owned());
+    Some(PLAIN.map(str::to_owned).into_iter().chain(head.iter().cloned()).chain(quiet).chain(tail.iter().cloned()).collect())
+}
+
+fn surroundings(reads: bool, env: &[(&str, &str)], outer: Option<String>) -> Vec<(String, String)> {
+    let mut all = vec![("GIT_TERMINAL_PROMPT", "0"), ("SSH_ASKPASS_REQUIRE", "force")];
+    if reads {
+        all.push(("LANGUAGE", "C"));
+    }
+    all.extend_from_slice(env);
+    let shared = outer.filter(|o| !o.is_empty()).into_iter().chain(all.iter().map(|(name, _)| name.to_string())).collect::<Vec<_>>().join(":");
+    all.push(("WSLENV", &shared));
+    all.into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect()
+}
+
 fn output(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> (String, std::io::Result<Option<std::process::Output>>) {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let (wrapped, wrapped_args) = crate::wsl::wrap(Some(dir), program, &args);
-    let shown = format!("{wrapped} {}", wrapped_args.join(" ").replace('\n', " "));
+    let (wrapped, words) = crate::wsl::wrap(Some(dir), program, &args);
+    let shown = format!("{wrapped} {}", words.join(" ").replace('\n', " "));
+    let plain = (program == "git").then(|| plain(&args)).flatten();
+    let reads = plain.is_some();
+    let args = plain.unwrap_or(args);
+    let wrapped_args = crate::wsl::wrap(Some(dir), program, &args).1;
     let held = if program == "git" && args.first().is_some_and(|a| a == "init") { crate::trust::locked(dir) } else { crate::trust::withheld(dir) };
     if held {
         return (shown, Err(std::io::Error::other("this folder is not trusted")));
@@ -284,13 +332,18 @@ fn output(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env
         return (shown, Err(error));
     }
     #[cfg(windows)]
-    if let Some(output) = env.is_empty().then(|| crate::wsl::pool::run(dir, program, &args, limit)).flatten() {
-        return (shown, output);
+    if env.is_empty() && crate::wsl::parse(dir).is_some() {
+        let (program, args) = match reads {
+            true => ("env", ["LANGUAGE=C", program].map(str::to_owned).into_iter().chain(args).collect()),
+            false => (program, args),
+        };
+        if let Some(output) = crate::wsl::pool::run(dir, program, &args, limit) {
+            return (shown, output);
+        }
     }
     let mut command = std::process::Command::new(&wrapped);
     crate::login_path::apply(&mut command);
-    let shared: String = env.iter().map(|(name, _)| format!(":{name}")).collect();
-    command.args(wrapped_args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").envs(env.iter().copied()).env("WSLENV", format!("GIT_TERMINAL_PROMPT{shared}"));
+    command.args(wrapped_args).current_dir(dir).envs(surroundings(reads, env, std::env::var("WSLENV").ok()));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -314,6 +367,7 @@ fn command_within(program: &str, dir: &Path, args: &[&str], limit: Option<Durati
 
 fn bytes_within(program: &str, dir: &Path, args: &[&str], limit: Option<Duration>, env: &[(&str, &str)]) -> Result<Vec<u8>, String> {
     let started = std::time::Instant::now();
+    let pull = program == "git" && args.first() == Some(&"pull");
     let (shown, output) = output(program, dir, args, limit, env);
     let program = shown.split(' ').next().unwrap_or_default();
     let output = output.map_err(|e| {
@@ -330,9 +384,81 @@ fn bytes_within(program: &str, dir: &Path, args: &[&str], limit: Option<Duration
     if output.status.success() {
         return Ok(output.stdout);
     }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    crate::output::log("Git", &stderr);
-    Err(if stderr.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_owned() } else { stderr })
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    crate::output::log("Git", stderr.trim());
+    Err(reason(pull, &String::from_utf8_lossy(&output.stdout), &stderr))
+}
+
+const DIVERGED: &str = "Your branch and its upstream have both changed, and Git is not set up to combine them. Run \"git config pull.rebase false\" to merge or \"git config pull.rebase true\" to rebase, then pull again.";
+const ASKED: &str = "SSH needs a passphrase, a password or a host confirmation, and Halo cannot ask for it. Connect once in a terminal, or add the key with ssh-add, then try again.";
+
+fn reason(pull: bool, stdout: &str, stderr: &str) -> String {
+    if pull && (stderr.contains("reconcile divergent branches") || (stderr.contains("pull.rebase") && stderr.contains("pull.ff"))) {
+        return DIVERGED.into();
+    }
+    let lines: Vec<&str> = stderr.lines().collect();
+    let moved = |line: &&str| line.starts_with(' ') && line.contains(" -> ") && !line.starts_with(" !");
+    let progress = |i: usize| moved(&lines[i]) || (!lines[i].starts_with(' ') && lines.get(i + 1).is_some_and(moved));
+    let kept: Vec<&str> = (0..lines.len()).filter(|i| !pull || !progress(*i)).map(|i| lines[i]).collect();
+    let kept = kept.join("\n").trim().to_owned();
+    let mut parts = vec![];
+    if stderr.contains("ssh_askpass") {
+        parts.push(ASKED);
+    }
+    if kept.is_empty() || stdout.lines().any(|l| l.starts_with("CONFLICT")) {
+        parts.push(stdout.trim());
+    }
+    parts.push(&kept);
+    parts.retain(|p| !p.is_empty());
+    if parts.is_empty() { stderr.trim().to_owned() } else { parts.join("\n") }
+}
+
+fn listing(top: &Path) -> [&'static str; 7] {
+    let hidden = quiet(top, &["config", "--get", "status.showUntrackedFiles"]).is_some_and(|v| matches!(v.trim(), "no" | "false" | "off" | "0"));
+    let untracked = if hidden { "--untracked-files=no" } else { "--untracked-files=all" };
+    ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch", "--ignored=matching", untracked]
+}
+
+pub fn is_hash(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn default_remote<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+    names.clone().find(|n| *n == "origin").or_else(|| names.clone().next())
+}
+
+fn publish(top: &Path) -> Result<String, String> {
+    let names = read(top, &["remote"])?;
+    let remote = default_remote(names.lines()).ok_or("Add a remote first.")?;
+    exec(top, &["push", "-u", "--", remote, "HEAD"])
+}
+
+fn restore(top: &Path, paths: &[String]) -> Result<(), String> {
+    let all = |command: &[&'static str], paths: &[String]| exec(top, &command.iter().copied().chain(paths.iter().map(String::as_str)).collect::<Vec<_>>());
+    for paths in paths.chunks(PATHS) {
+        all(&["--literal-pathspecs", "checkout", "--"], paths)?;
+        let listed = all(&["--literal-pathspecs", "ls-files", "-s", "-z", "--"], paths)?;
+        let modules: Vec<String> = listed.split('\0').filter(|l| l.starts_with("160000 ")).filter_map(|l| l.split_once('\t')).map(|(_, path)| path.to_owned()).collect();
+        if modules.is_empty() {
+            continue;
+        }
+        all(&["--literal-pathspecs", "submodule", "update", "--"], &modules)?;
+        let left = all(&["--literal-pathspecs", "diff", "--name-only", "-z", "--"], &modules)?;
+        if !left.is_empty() {
+            return Err(format!("{} has changes of its own. Open that folder to discard them.", left.trim_end_matches('\0').replace('\0', ", ")));
+        }
+    }
+    Ok(())
+}
+
+fn prune(top: &Path, removed: &[PathBuf]) {
+    for path in removed {
+        for dir in path.ancestors().skip(1).take_while(|d| *d != top && d.starts_with(top)) {
+            if std::fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
+    }
 }
 
 fn unmarked(top: &Path, files: &[&str]) -> Result<String, String> {
@@ -405,6 +531,7 @@ fn watch(watched: Weak<Mutex<Option<(PathBuf, Duration)>>>, tx: Sender<Msg>, ctx
     let mut wait = IDLE;
     let mut changes: Option<(PathBuf, Changes)> = None;
     let mut checked = std::time::Instant::now();
+    let mut listed: Option<(PathBuf, [&str; 7])> = None;
     loop {
         std::thread::sleep(wait);
         let Some(target) = watched.upgrade().map(|w| w.lock().unwrap().clone()) else { return };
@@ -425,7 +552,11 @@ fn watch(watched: Weak<Mutex<Option<(PathBuf, Duration)>>>, tx: Sender<Msg>, ctx
         }
         let started = std::time::Instant::now();
         checked = started;
-        let Some(text) = quiet(&top, &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch"]) else {
+        let [lock, status, _, zero, branch, _, untracked] = match &listed {
+            Some((known, listing)) if *known == top => *listing,
+            _ => listed.insert((top.clone(), listing(&top))).1,
+        };
+        let Some(text) = quiet(&top, &[lock, status, "--porcelain=v2", zero, branch, untracked]) else {
             changes = None;
             continue;
         };
@@ -580,9 +711,8 @@ fn parse_status(text: &str) -> (Option<String>, Option<(usize, usize)>, Vec<Entr
         }
         let (x, y) = (entry.as_bytes()[0], entry.as_bytes()[1]);
         let path = entry[3..].to_owned();
-        if x == b'R' || x == b'C' || y == b'R' || y == b'C' {
-            entries.next();
-        }
+        let source = [x, y].iter().any(|c| matches!(c, b'R' | b'C')).then(|| entries.next()).flatten();
+        let from = source.filter(|_| x == b'R').map(str::to_owned);
         let state = match (x, y) {
             (b'?', b'?') => FileState::Added,
             (b'!', b'!') => FileState::Ignored,
@@ -603,7 +733,7 @@ fn parse_status(text: &str) -> (Option<String>, Option<(usize, usize)>, Vec<Entr
             _ if x == b'?' => (None, Some(state)),
             _ => (side(x), side(y)),
         };
-        files.push(Entry { path, state, staged, unstaged });
+        files.push(Entry { path, from, state, staged, unstaged });
     }
     (branch, tracking, files)
 }
@@ -635,15 +765,15 @@ fn parse_diff(text: &str) -> Vec<(usize, LineChange)> {
     out
 }
 
-const LOG_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ar%x1f%D%x1f%s";
+const LOG_FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ar%x00%D%x00%s";
 
 fn parse_log(text: &str) -> Vec<Commit> {
     let mut commits: Vec<Commit> = text
         .lines()
         .filter_map(|line| {
-            let mut fields = line.split('\x1f').map(str::to_owned);
+            let mut fields = line.split('\0').map(str::to_owned);
             Some(Commit {
-                hash: fields.next()?,
+                hash: fields.next().filter(|h| is_hash(h))?,
                 parents: fields.next()?.split_whitespace().map(str::to_owned).collect(),
                 author: fields.next()?,
                 date: fields.next()?,
@@ -750,8 +880,11 @@ fn tree(top: &Path, text: &str) -> Tree {
     let top_key = key(top);
     let mut files = HashMap::new();
     let mut folders: HashMap<String, FileState> = HashMap::new();
-    let (mut staged, mut unstaged) = (vec![], vec![]);
-    for Entry { path, state, staged: x, unstaged: y } in entries {
+    let (mut staged, mut unstaged, mut renamed) = (vec![], vec![], HashMap::new());
+    for Entry { path, from, state, staged: x, unstaged: y } in entries {
+        if let Some(from) = from {
+            renamed.insert(path.clone(), from);
+        }
         if let Some(state) = x {
             staged.push(Change { path: path.clone(), state });
         }
@@ -774,11 +907,10 @@ fn tree(top: &Path, text: &str) -> Tree {
         }
         files.insert(full, state);
     }
-    Tree { branch, tracking, staged, unstaged, files, folders }
+    Tree { branch, tracking, staged, unstaged, files, folders, renamed }
 }
 
 fn load_status(root: &Path, known: Option<&Path>, details: bool, count: usize, early: &dyn Fn(Tree)) -> Result<Status, String> {
-    let status = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch", "--ignored"];
     let n = count.to_string();
     let log = ["log", "--topo-order", "-n", &n, LOG_FORMAT, "HEAD", "@{upstream}"];
     let refs = ["for-each-ref", "--format=%(refname:short)", "refs/heads"];
@@ -786,7 +918,7 @@ fn load_status(root: &Path, known: Option<&Path>, details: bool, count: usize, e
     let (text, rest, loaded) = std::thread::scope(|s| {
         let rest = s.spawn(|| exec_all(root, [&["rev-parse", "--show-toplevel", "--show-prefix"], &refs, &log, &log[..6], &["rev-parse", "--short", "HEAD"], &sides]));
         let loaded = known.filter(|_| details).map(|top| s.spawn(move || ops::load(top)));
-        let text = read(root, &status);
+        let text = read(root, &listing(root));
         if let (Some(top), Ok(text)) = (known, &text) {
             early(tree(top, text));
         }
@@ -797,14 +929,14 @@ fn load_status(root: &Path, known: Option<&Path>, details: bool, count: usize, e
     let mut lines = top.lines();
     let top = crate::wsl::local(root, lines.next().unwrap_or_default().trim());
     let nested = lines.next().is_some_and(|p| !p.trim().is_empty());
-    let Tree { branch, tracking, staged, unstaged, files, folders } = tree(&top, &text?);
+    let Tree { branch, tracking, staged, unstaged, files, folders, renamed } = tree(&top, &text?);
     let branches = branches.unwrap_or_default().lines().map(str::to_owned).collect();
     let log = parse_log(&tracking.and(upstream_log.ok()).or(head_log.ok()).unwrap_or_default());
     let more = log.len() >= count;
     let unsynced = tracking.and(sides.ok()).map(|s| parse_sides(&s)).unwrap_or_default();
     let branch = branch.or_else(|| short.ok().map(|s| s.trim().to_owned())).unwrap_or_default();
     let details = details.then(|| loaded.unwrap_or_else(|| ops::load(&top)));
-    Ok(Status { details, top, branch, tracking, branches, log, unsynced, more, staged, unstaged, files, folders, nested })
+    Ok(Status { details, top, branch, tracking, branches, log, unsynced, more, staged, unstaged, files, folders, renamed, nested })
 }
 
 impl Git {
@@ -817,7 +949,12 @@ impl Git {
             allow_parent: false,
             repos: vec![],
             followed: None,
+            others: HashMap::new(),
+            others_read: None,
+            others_loading: false,
+            opened: 0,
             shown: None,
+            showing: String::new(),
             texts: vec![],
             prs: None,
             prs_loading: false,
@@ -841,6 +978,7 @@ impl Git {
             watched: Watched::default(),
             watching: false,
             error: None,
+            failure: None,
             status_error: None,
             marks: RefCell::new(HashMap::new()),
             page: 0,
@@ -854,6 +992,9 @@ impl Git {
         self.folder_repo = None;
         (self.parent_repo, self.allow_parent) = (None, false);
         self.repos.clear();
+        self.status = None;
+        self.others.clear();
+        (self.opened, self.others_read, self.others_loading) = (self.opened + 1, None, false);
         if let Some(folder) = root.clone() {
             let (tx, ctx) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
@@ -882,7 +1023,9 @@ impl Git {
 
     pub fn select(&mut self, root: Option<PathBuf>, ctx: &egui::Context) {
         self.root = root;
-        self.status = None;
+        if let Some(old) = self.status.take() {
+            self.others.insert(key(&old.top), (old.files, old.folders));
+        }
         (self.page, self.paging) = (self.page + 1, false);
         self.repo_name = None;
         self.shown = None;
@@ -966,6 +1109,7 @@ impl Git {
 
     pub fn show(&mut self, hash: &str) {
         let (Some(status), Some(ctx)) = (&self.status, &self.ctx) else { return };
+        self.showing = hash.to_owned();
         let (top, tx, ctx, hash) = (status.top.clone(), self.tx.clone(), ctx.clone(), hash.to_owned());
         std::thread::spawn(move || {
             let args = ["show", "--format=", "--name-status", "-z", "--diff-merges=first-parent", &hash];
@@ -1021,7 +1165,7 @@ impl Git {
     }
 
     pub fn create_pr(&mut self, title: &str, body: &str) {
-        self.act(&[&["push", "-u", "origin", "HEAD"], &["gh", "pr", "create", "--title", title, "--body", body]]);
+        self.act(&[&["publish"], &["gh", "pr", "create", "--title", title, "--body", body]]);
     }
 
     pub fn stash(&mut self, pop: bool) {
@@ -1034,6 +1178,7 @@ impl Git {
     pub fn refresh(&mut self, ctx: &egui::Context) {
         self.ctx = Some(ctx.clone());
         let Some(root) = self.root.clone() else { return };
+        self.read_others(ctx);
         if self.running {
             self.pending = true;
             return;
@@ -1059,6 +1204,26 @@ impl Git {
         });
     }
 
+    fn read_others(&mut self, ctx: &egui::Context) {
+        const REST: Duration = Duration::from_secs(30);
+        let repos: Vec<PathBuf> = self.repos.iter().filter(|r| self.root.as_ref() != Some(*r)).cloned().collect();
+        if repos.is_empty() || self.others_loading || self.others_read.is_some_and(|at| at.elapsed() < REST) {
+            return;
+        }
+        (self.others_loading, self.others_read) = (true, Some(std::time::Instant::now()));
+        let (tx, ctx, opened) = (self.tx.clone(), ctx.clone(), self.opened);
+        std::thread::spawn(move || {
+            for top in repos {
+                if let Some(text) = quiet(&top, &listing(&top)) {
+                    let tree = tree(&top, &text);
+                    let _ = tx.send(Msg::Other(opened, top, tree));
+                    ctx.request_repaint();
+                }
+            }
+            let _ = tx.send(Msg::Others(opened));
+        });
+    }
+
     pub fn watch(&mut self, gap: Option<Duration>, ctx: &egui::Context) {
         *self.watched.lock().unwrap() = gap.and_then(|gap| Some((self.top()?.to_path_buf(), gap)));
         if !std::mem::replace(&mut self.watching, true) {
@@ -1079,12 +1244,15 @@ impl Git {
                     let keep = self.shifted || epoch != self.epoch;
                     if let Some(status) = self.status.as_mut().filter(|_| self.root.as_ref() == Some(&root)) {
                         if !keep {
-                            (status.staged, status.unstaged) = (tree.staged, tree.unstaged);
+                            (status.staged, status.unstaged, status.renamed) = (tree.staged, tree.unstaged, tree.renamed);
                         }
                         (status.files, status.folders, status.tracking) = (tree.files, tree.folders, tree.tracking);
                         status.branch = tree.branch.unwrap_or(std::mem::take(&mut status.branch));
                     }
                 }
+                Msg::Other(opened, top, tree) if opened == self.opened => drop(self.others.insert(key(&top), (tree.files, tree.folders))),
+                Msg::Others(opened) if opened == self.opened => self.others_loading = false,
+                Msg::Other(..) | Msg::Others(..) => {}
                 Msg::Outside(top) => {
                     if self.top() == Some(top.as_path())
                         && let Some(ctx) = self.ctx.clone()
@@ -1159,6 +1327,9 @@ impl Git {
                         }
                         self.repos = repos;
                         self.followed = None;
+                        if let Some(ctx) = self.ctx.clone() {
+                            self.read_others(&ctx);
+                        }
                     }
                 }
                 Msg::Page(page, commits) if page == self.page => {
@@ -1170,7 +1341,8 @@ impl Git {
                     }
                 }
                 Msg::Page(..) => {}
-                Msg::Files(hash, files) => self.shown = Some((hash, files)),
+                Msg::Files(hash, files) if hash == self.showing => self.shown = Some((hash, files)),
+                Msg::Files(..) => {}
                 Msg::Text(title, text) => self.texts.push((title, text)),
                 Msg::Prs(top, prs) => {
                     self.prs_loading = false;
@@ -1193,6 +1365,7 @@ impl Git {
                     if std::mem::take(&mut self.prs_stale) {
                         self.prs = None;
                     }
+                    self.failure = result.as_ref().err().cloned();
                     match result {
                         Ok(Some(path)) => self.cloned = Some(path),
                         Ok(None) => {}
@@ -1236,6 +1409,10 @@ impl Git {
         self.error.as_deref().or(self.status_error.as_deref())
     }
 
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
     pub fn set_error(&mut self, error: String) {
         self.error = Some(error);
     }
@@ -1262,8 +1439,17 @@ impl Git {
 
     pub fn unstage(&mut self, paths: &[String]) {
         if !self.blocked() {
-            self.shift(paths, false);
-            self.act_on(&["--literal-pathspecs", "reset", "-q", "--"], paths);
+            let mut paths = paths.to_vec();
+            if paths.is_empty() && self.changes(false).iter().any(|c| c.state == FileState::Conflicted) {
+                paths = self.changes(true).iter().map(|c| c.path.clone()).collect();
+                if paths.is_empty() {
+                    return;
+                }
+            }
+            self.shift(&paths, false);
+            let sources: Vec<String> = self.status.iter().flat_map(|s| paths.iter().filter_map(|p| s.renamed.get(p))).cloned().collect();
+            paths.extend(sources);
+            self.act_on(&["--literal-pathspecs", "reset", "-q", "--"], &paths);
         }
     }
 
@@ -1303,16 +1489,14 @@ impl Git {
         self.job(move || {
             if !new.is_empty() {
                 let done = crate::explorer_ops::trash(new);
+                prune(&top, &done.removed);
                 let left: Vec<String> = done.remaining.iter().map(|p| p.display().to_string()).chain(done.errors).collect();
                 let _ = tx.send(Msg::Trashed(done.removed));
                 if !left.is_empty() {
                     return Err(format!("Could not move to the recycle bin, so nothing else was discarded: {}", left.join(", ")));
                 }
             }
-            for paths in tracked.chunks(PATHS) {
-                exec(&top, &["--literal-pathspecs", "checkout", "--"].into_iter().chain(paths.iter().map(String::as_str)).collect::<Vec<_>>())?;
-            }
-            Ok(None)
+            restore(&top, &tracked).map(|()| None)
         });
     }
 
@@ -1356,7 +1540,7 @@ impl Git {
     pub fn push(&mut self) {
         match self.tracking() {
             Some(_) => self.act(&[&["push"]]),
-            None => self.act(&[&["push", "-u", "origin", "HEAD"]]),
+            None => self.act(&[&["publish"]]),
         }
     }
 
@@ -1370,7 +1554,7 @@ impl Git {
     pub fn switch(&mut self, branch: &str, create: bool) {
         match create {
             true => self.act(&[&["switch", "-c", branch]]),
-            false => self.act(&[&["switch", branch]]),
+            false => self.act(&[&["switch", "--", branch]]),
         }
     }
 
@@ -1399,12 +1583,16 @@ impl Git {
             return;
         }
         self.busy = true;
-        self.error = None;
+        (self.error, self.failure) = (None, None);
         let (tx, root) = (self.tx.clone(), self.root.clone());
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Done(root, work()));
             ctx.request_repaint();
         });
+    }
+
+    pub fn stale_prs(&mut self) {
+        self.prs_stale = true;
     }
 
     pub fn act(&mut self, steps: &[&[&str]]) {
@@ -1415,16 +1603,17 @@ impl Git {
 
     fn start(&mut self, steps: Vec<Vec<String>>) {
         let Some(top) = self.top().map(Path::to_path_buf) else { return };
-        self.prs_stale = steps.iter().any(|s| ["gh", "push", "pull", "fetch"].contains(&s[0].as_str()));
-        let names: Vec<&str> = steps.iter().filter_map(|s| s.first().map(String::as_str)).filter(|n| ["fetch", "pull", "push"].contains(n)).collect();
+        self.prs_stale = steps.iter().any(|s| ["gh", "publish", "push", "pull", "fetch"].contains(&s[0].as_str()));
+        let names: Vec<String> = steps.iter().filter_map(|s| s.first().map(|s| s.replace("publish", "push"))).filter(|n| ["fetch", "pull", "push"].contains(&n.as_str())).collect();
         let title = (!names.is_empty()).then(|| format!("Git {}", names.join(" + ")));
         self.job(move || tracked(title, |step| {
             for args in &steps {
-                step(format!("Git {}", args.join(" ")));
+                step(format!("Git {}", if args[0] == "publish" { "push".to_owned() } else { args.join(" ") }));
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 match args.split_first() {
                     Some((&"gh", rest)) => command("gh", &top, rest)?,
                     Some((&"markers", files)) => unmarked(&top, files)?,
+                    Some((&"publish", _)) => publish(&top)?,
                     _ => exec(&top, &args)?,
                 };
             }
@@ -1446,20 +1635,25 @@ impl Git {
     }
 
     pub fn state(&self, path: &Path) -> Option<FileState> {
-        let status = self.status.as_ref()?;
         let full = key(path);
-        if let Some(state) = status.files.get(&full).or_else(|| status.folders.get(&full)) {
-            return Some(*state);
-        }
-        let top_len = status.top.as_os_str().len();
-        let mut parent = full.as_str();
-        while let Some(i) = parent.rfind('/') {
-            parent = &parent[..i];
-            if parent.len() < top_len {
-                break;
-            }
-            if let Some(state @ (FileState::Ignored | FileState::Added)) = status.files.get(parent) {
+        let own = self.status.as_ref().map(|s| (key(&s.top), &s.files, &s.folders));
+        let others = self.others.iter().filter(|(top, _)| own.as_ref().is_none_or(|o| o.0 != **top)).map(|(top, (files, folders))| (top.clone(), files, folders));
+        let inside = |top: &str| full.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let mut owners: Vec<_> = others.chain(own.clone()).filter(|o| inside(&o.0)).collect();
+        owners.sort_by_key(|o| std::cmp::Reverse(o.0.len()));
+        for (top, files, folders) in owners {
+            if let Some(state) = files.get(&full).or_else(|| folders.get(&full)) {
                 return Some(*state);
+            }
+            let mut parent = full.as_str();
+            while let Some(i) = parent.rfind('/').filter(|i| *i >= top.len()) {
+                parent = &parent[..i];
+                if let Some(state @ (FileState::Ignored | FileState::Added)) = files.get(parent) {
+                    return Some(*state);
+                }
+            }
+            if top.len() < full.len() {
+                return None;
             }
         }
         None
