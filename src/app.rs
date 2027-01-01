@@ -839,6 +839,9 @@ impl Halo {
             self.git.follow(active.as_deref(), &ctx);
         }
         self.tasks.poll(&mut self.bottom, &ctx);
+        if std::mem::take(&mut self.tasks.ended) {
+            self.explorer.rescan(&ctx);
+        }
         self.saved_files(&ctx);
         self.ai.watch(&self.settings, self.session.folder.as_deref(), &ctx, &mut self.cmds);
         if self.editors.history.changed() {

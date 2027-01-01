@@ -793,6 +793,7 @@ pub struct Tasks {
     last: Option<String>,
     quiet: bool,
     problems: Vec<Problem>,
+    pub ended: bool,
 }
 
 pub(crate) fn quote(arg: &str) -> String {
@@ -1009,6 +1010,7 @@ impl Tasks {
                 exited.push((exec.node, exec.pane, code));
             }
         }
+        self.ended |= !ready.is_empty() || !exited.is_empty();
         for node in ready {
             run.sched.ready(node);
         }
