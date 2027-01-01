@@ -16,11 +16,19 @@ pub fn parse(path: &Path) -> Option<(String, String)> {
 
 pub fn network(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('/', r"\");
-    let text = match text.get(..8) {
-        Some(device) if [r"\\?\UNC\", r"\\.\UNC\"].iter().any(|d| d.eq_ignore_ascii_case(device)) => format!(r"\\{}", &text[8..]),
-        _ => text,
+    let text = match [r"\\?\", r"\\.\", r"\??\"].iter().find_map(|device| text.strip_prefix(device)) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') || rest.starts_with("Volume{") => return false,
+        Some(rest) => match rest.get(..4) {
+            Some(unc) if unc.eq_ignore_ascii_case(r"UNC\") => format!(r"\\{}", &rest[4..]),
+            _ => return cfg!(windows),
+        },
+        None => text,
     };
-    cfg!(windows) && text.starts_with(r"\\") && !text.starts_with(r"\\?\") && parse(Path::new(&text)).is_none()
+    cfg!(windows) && text.starts_with(r"\\") && parse(Path::new(&text)).is_none()
+}
+
+pub fn reachable(dir: &Path, near: Option<&Path>) -> bool {
+    (!network(dir) || near.is_some_and(|n| n.components().next() == dir.components().next())) && dir.is_dir()
 }
 
 pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -338,12 +346,14 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn a_path_printed_in_a_terminal_never_reaches_another_computer() {
-        for path in [r"\\10.0.0.1\share\a.txt", "//10.0.0.1/share/a.txt", r"\\?\UNC\10.0.0.1\share\a.txt", r"\\.\UNC\10.0.0.1\share\a.txt"] {
+        for path in [r"\\10.0.0.1\share\a.txt", "//10.0.0.1/share/a.txt", r"\\?\UNC\10.0.0.1\share\a.txt", r"\\.\UNC\10.0.0.1\share\a.txt", r"\??\UNC\10.0.0.1\share\a.txt", "/??/unc/10.0.0.1/share/a.txt", r"\\?\Global\UNC\10.0.0.1\share\a.txt", r"\\?\GLOBALROOT\Device\Mup\10.0.0.1\share\a.txt", r"\\.\pipe\x"] {
             assert!(network(Path::new(path)), "{path}");
         }
-        for path in [r"C:\a.txt", r"\\?\C:\a.txt", r"\\wsl.localhost\Ubuntu\home\a.txt", r"\\?\UNC\wsl.localhost\Ubuntu\a.txt", "a.txt"] {
+        for path in [r"C:\a.txt", r"\\?\C:\a.txt", r"\\wsl.localhost\Ubuntu\home\a.txt", r"\\?\UNC\wsl.localhost\Ubuntu\a.txt", r"\??\C:\a.txt", r"\??\UNC\wsl$\Ubuntu\a.txt", r"\a.txt", "a.txt"] {
             assert!(!network(Path::new(path)), "{path}");
         }
+        let (share, temp) = (Path::new(r"\\192.0.2.1\share\a"), std::env::temp_dir());
+        assert!(!reachable(share, None) && !reachable(share, Some(&temp)) && reachable(&temp, None));
     }
 
     #[test]

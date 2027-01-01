@@ -264,7 +264,7 @@ impl BottomPanel {
             return;
         };
         let here = self.active_pane().and_then(|p| p.cwd());
-        if let Some(terminal) = self.spawn(&profile, here.as_deref().filter(|d| d.is_dir()).or(cwd), ctx) {
+        if let Some(terminal) = self.spawn(&profile, here.as_deref().filter(|d| crate::wsl::reachable(d, cwd)).or(cwd), ctx) {
             let group = &mut self.groups[self.active];
             group.panes.push(terminal);
             group.active = group.panes.len() - 1;
@@ -455,7 +455,7 @@ impl BottomPanel {
     }
 
     fn revive_one(&mut self, saved: &Saved, settings: &Settings, root: Option<&Path>, ctx: &egui::Context) -> Option<Terminal> {
-        let cwd = saved.cwd.clone().filter(|dir| dir.is_dir()).or_else(|| root.map(Path::to_path_buf));
+        let cwd = saved.cwd.clone().filter(|dir| crate::wsl::reachable(dir, root)).or_else(|| root.map(Path::to_path_buf));
         let wanted = saved.profile.as_ref().map(|p| p.name.as_str());
         let profile = wanted.and_then(|name| settings.terminal(name)).cloned().or_else(|| self.profile(settings, cwd.as_deref()))?;
         let note = match wanted.filter(|name| *name != profile.name) {
