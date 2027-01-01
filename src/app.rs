@@ -587,7 +587,8 @@ impl Halo {
         if let Some((paths, _)) = self.explorer.take_drop().filter(|(_, pos)| area.contains(*pos)) {
             files.extend(paths);
         }
-        if pointer.is_none_or(|p| area.contains(p)) {
+        let at = ctx.input(|i| !i.raw.dropped_files.is_empty()).then(|| crate::windows::cursor_pos(&ctx)).flatten().or(pointer);
+        if !at.is_some_and(|p| self.explorer.takes_drop(&ctx, p)) {
             let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
             let dropped: Vec<PathBuf> = dropped.into_iter().map(|f| f.path().to_path_buf()).collect();
             files.extend(dropped.iter().cloned());

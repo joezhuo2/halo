@@ -199,7 +199,10 @@ impl Explorer {
         let now = ui.input(|i| i.time);
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         ctx.request_repaint();
-        let root_target = pointer.is_some() && !over_row;
+        let above = Rect::from_min_max(pos2(area.left(), area.top() - 24.0), area.right_top());
+        let on_header = self.root.is_some() && ctx.pointer_latest_pos().is_some_and(|p| above.contains(p));
+        let root_target = pointer.is_some() && !over_row || on_header;
+        let root = if paths.iter().any(|p| self.is_root(p)) { self.roots.last() } else { self.roots.first() };
         if root_target {
             ui.painter().rect_stroke(area, 0, Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
         }
@@ -228,7 +231,7 @@ impl Explorer {
             self.hover_dir = None;
             match (over_dir, root_target, ctx.pointer_latest_pos()) {
                 (Some(dir), _, _) => *action = Some(Action::Drop(paths, dir)),
-                (None, true, _) => *action = self.root.clone().or_else(|| self.roots.first().map(|(r, _)| r.clone())).map(|root| Action::Drop(paths, root)),
+                (None, true, _) => *action = root.map(|(root, _)| Action::Drop(paths, root.clone())),
                 (None, false, Some(pos)) => self.dropped = Some((paths, pos)),
                 _ => {}
             }

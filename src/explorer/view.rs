@@ -399,7 +399,10 @@ impl Explorer {
             self.focused = false;
             return;
         }
-        let pointer = ui.ctx().pointer_latest_pos().filter(|p| area.contains(*p) && !self.collapsed);
+        self.drop_area = (!self.collapsed).then(|| (ui.ctx().viewport_id(), ui.ctx().cumulative_frame_nr(), area));
+        let incoming = ui.input(|i| !i.raw.dropped_files.is_empty());
+        let dropped_at = if incoming { crate::windows::cursor_pos(ui.ctx()) } else { None };
+        let pointer = dropped_at.or_else(|| ui.ctx().pointer_latest_pos()).filter(|p| area.contains(*p) && !self.collapsed);
         let files: Vec<PathBuf> = match pointer {
             Some(_) => ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)).into_iter().map(|f| f.path().to_path_buf()).collect(),
             None => vec![],
@@ -486,7 +489,14 @@ impl Explorer {
                             false => (!row.kids.is_empty()).then(|| self.opened(row)),
                         });
                         let under = interactive && pointer.is_some_and(|p| rect.contains(p));
-                        over_row |= under;
+                        let root_file = self.root.is_some() && row.depth == 0 && !row.is_dir;
+                        over_row |= under && !(dragging && root_file);
+                        if under && !row.is_dir && !files.is_empty() {
+                            over_dir = Some(self.dir_for_new(Some(&row.path)));
+                        }
+                        if under && row.is_dir && !files.is_empty() {
+                            over_dir = Some(row.path.clone());
+                        }
                         if under && row.is_dir && dragging {
                             over_dir = Some(row.path.clone());
                             ui.painter().rect_filled(rect, 0, ui::with_alpha(theme.accent, 0.18));

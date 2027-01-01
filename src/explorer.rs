@@ -275,6 +275,7 @@ pub struct Explorer {
     drag: Option<Vec<PathBuf>>,
     hover_dir: Option<(PathBuf, f64)>,
     dropped: Option<(Vec<PathBuf>, Pos2)>,
+    drop_area: Option<(egui::ViewportId, u64, Rect)>,
     filter: Filter,
     focus_tree: bool,
     open_editors: bool,
@@ -545,6 +546,7 @@ impl Explorer {
             drag: None,
             hover_dir: None,
             dropped: None,
+            drop_area: None,
             filter: Filter { open: false, text: String::new(), hide: true, focus: false, matches: 0 },
             focus_tree: false,
             open_editors: true,
@@ -805,6 +807,10 @@ impl Explorer {
 
     pub fn target_dir(&self) -> Option<PathBuf> {
         Some(self.dir_for_new(self.sel.cursor.as_deref())).filter(|dir| !dir.as_os_str().is_empty())
+    }
+
+    pub fn takes_drop(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        self.drop_area.is_some_and(|(viewport, frame, area)| viewport == ctx.viewport_id() && frame + 1 >= ctx.cumulative_frame_nr() && area.contains(pos))
     }
 
     pub fn dragging(&self) -> bool {
@@ -1324,6 +1330,7 @@ impl Explorer {
                     cmds.push(Command::MoveWorkspaceFolder(from, to));
                 }
             }
+            Action::Drop(paths, dir) if paths == [dir.as_path()] => {}
             Action::Drop(paths, dir) => self.request_move(paths, dir, ui.ctx()),
             Action::Import(files, dir) => self.transfer(files, dir, false, ui.ctx()),
             Action::Match(forward) => self.go_match(forward),
