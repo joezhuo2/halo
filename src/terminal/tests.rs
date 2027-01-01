@@ -74,6 +74,8 @@ fn encodes_keys() {
     assert_eq!(encode_key(Key::Tab, Modifiers::SHIFT, false, false).unwrap(), b"\x1b[Z");
     assert_eq!(encode_key(Key::Backspace, none, false, false).unwrap(), [0x7f]);
     assert!(encode_key(Key::A, none, false, false).is_none());
+    let ctrl_shift = Modifiers { ctrl: true, shift: true, ..Default::default() };
+    assert_eq!([(Key::Slash, Modifiers::CTRL), (Key::Minus, ctrl_shift), (Key::Num6, Modifiers::CTRL)].map(|(key, m)| encode_key(key, m, false, false).unwrap()), [[0x1f], [0x1f], [0x1e]]);
     assert_eq!(encode_wheel(true, 4, 9, true), b"\x1b[<64;5;10M");
     assert_eq!(encode_wheel(false, 0, 0, false), b"\x1b[Ma!!");
 }
@@ -107,6 +109,7 @@ fn a_letter_with_alt_or_altgr_is_sent_once() {
     };
     assert_eq!(sent(pair(Key::B, Modifiers::ALT, "b"), false), b"\x1bb");
     assert_eq!(sent(pair(Key::Num1, Modifiers::ALT, "1"), false), b"1");
+    assert_eq!(sent(pair(Key::Period, Modifiers::ALT, "."), false), b"\x1b.");
     assert_eq!(sent(pair(Key::L, Modifiers::ALT, "@"), true), b"@");
     for (key, text) in [(Key::Q, "@"), (Key::Num7, "{"), (Key::OpenBracket, "["), (Key::Backslash, "\\")] {
         assert_eq!(sent(pair(key, Modifiers::NONE, text), false), text.as_bytes());

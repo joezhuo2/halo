@@ -276,6 +276,10 @@ fn one_for_alt(events: &mut Vec<Event>, mac: bool) {
                 events.remove(at);
             } else if encode_key(*key, *modifiers, false, false).is_some() {
                 events.remove(at + 1);
+            } else if let Event::Text(text) = &mut events[at + 1]
+                && matches!(text.as_bytes(), [b] if b.is_ascii_punctuation() && *b != b'[')
+            {
+                text.insert(0, '\x1b');
             }
         }
         at += 1;
@@ -332,6 +336,9 @@ fn encode_key(key: Key, m: Modifiers, app_cursor: bool, windows_word_erase: bool
                     Key::OpenBracket => b'[',
                     Key::Backslash => b'\\',
                     Key::CloseBracket => b']',
+                    Key::Slash if m.ctrl && !m.alt => b'_',
+                    Key::Minus if m.ctrl && m.shift && !m.alt => b'_',
+                    Key::Num6 if m.ctrl && !m.alt => b'^',
                     _ => return None,
                 },
             };
@@ -1231,7 +1238,7 @@ impl Terminal {
                         continue;
                     }
                     Event::Key { key: key @ (Key::ArrowUp | Key::ArrowDown), pressed: true, modifiers, .. }
-                        if modifiers.command && !modifiers.shift && !modifiers.alt && self.integration.lock().unwrap().seen =>
+                        if modifiers.command && !modifiers.shift && !modifiers.alt && !mode.contains(TermMode::ALT_SCREEN) && self.integration.lock().unwrap().seen =>
                     {
                         self.scroll_to_command(key == Key::ArrowDown);
                         continue;
