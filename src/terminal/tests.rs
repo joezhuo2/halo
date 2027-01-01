@@ -1093,3 +1093,49 @@ fn a_terminal_kept_across_folders_is_saved_once_and_comes_back_once() {
     drop((panel, editors));
     let _ = std::fs::remove_dir_all(base);
 }
+
+#[test]
+fn a_terminal_that_cannot_start_keeps_its_saved_history() {
+    let (_, mut settings, ctx) = panel_of(&[]);
+    settings.terminals.push(ShellProfile { name: "gone".into(), program: "halo-no-such-shell".into(), args: vec![] });
+    let base = std::env::temp_dir().join(format!("halo-persist-lost-{}", std::process::id()));
+    let dir = crate::terminal_restore::folder_dir(&base, None);
+    let saved = |name: &str, place| Saved { profile: settings.terminal(name).cloned(), place, active: true, label: Some(name.into()), color: Some(2), text: format!("old {name}\r\n"), ..Default::default() };
+    let all = [saved("gone", Place::Panel(0, 0)), saved("test", Place::Panel(1, 0)), saved("gone", Place::Editor(0, 1))];
+    crate::terminal_restore::write_all(&dir, &all);
+    for _ in 0..2 {
+        let (mut panel, mut editors) = (BottomPanel::new(), crate::editor::Editors::new());
+        crate::terminal_restore::restore_in(&base, &mut panel, &mut editors, &settings, None, &ctx);
+        assert_eq!((panel.groups.len(), editors.terminal_tabs().len()), (1, 0));
+        crate::terminal_restore::save_in(&base, &panel, &editors, &settings, None);
+        let back: Vec<_> = crate::terminal_restore::read_all(&dir).into_iter().map(|s| (s.label.unwrap(), s.color, s.text.contains("old "), s.active)).collect();
+        assert_eq!(back, [("test".into(), Some(2), true, true), ("gone".into(), Some(2), true, false), ("gone".into(), Some(2), true, false)]);
+        panel.leave_folder();
+        assert_eq!(panel.persisted(0).len(), 0);
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_kept_terminal_that_is_in_use_elsewhere_is_left_running_and_kept_for_later() {
+    let (_, mut settings, ctx) = panel_of(&[]);
+    settings.terminal_keep_alive = true;
+    let base = std::env::temp_dir().join(format!("halo-keep-lost-{}", std::process::id()));
+    let hosts = crate::termhost::tests::Hosts::at(crate::terminal_restore::folder_dir(&base, None).join("hosts"));
+    let (mut panel, mut editors) = (BottomPanel::new(), crate::editor::Editors::new());
+    crate::terminal_restore::restore_in(&base, &mut panel, &mut editors, &settings, None, &ctx);
+    panel.exec(&Command::NewTerminal, &settings, None, &ctx);
+    let id = panel.groups[0].panes[0].host.as_ref().unwrap().id.clone();
+    let pid = hosts.pid(&id);
+    crate::terminal_restore::save_in(&base, &panel, &editors, &settings, None);
+    let (mut second, mut tabs) = (BottomPanel::new(), crate::editor::Editors::new());
+    crate::terminal_restore::restore_in(&base, &mut second, &mut tabs, &settings, None, &ctx);
+    assert!(second.groups.is_empty(), "no fresh shell takes its place");
+    assert_eq!(second.persisted(0).iter().filter_map(|s| s.host.as_deref()).collect::<Vec<_>>(), [id.as_str()]);
+    assert!(crate::termhost::alive(pid) && panel.groups[0].panes[0].is_alive());
+    panel.exec(&Command::KillTerminal, &settings, None, &ctx);
+    assert!(hosts.gone(&id, pid));
+    drop((panel, second));
+    let _ = std::fs::remove_dir_all(base);
+}

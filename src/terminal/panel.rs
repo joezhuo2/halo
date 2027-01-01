@@ -122,6 +122,7 @@ pub struct BottomPanel {
     pub env: Vec<(String, String)>,
     pub hosts: Option<PathBuf>,
     keep_alive: Option<usize>,
+    lost: Vec<Saved>,
 }
 
 #[derive(Default)]
@@ -168,6 +169,7 @@ impl BottomPanel {
             env: vec![],
             hosts: None,
             keep_alive: None,
+            lost: vec![],
         }
     }
 
@@ -364,6 +366,7 @@ impl BottomPanel {
     pub fn leave_folder(&mut self) {
         self.keep(|p| if p.task.is_some() { !p.settled } else { p.running() != Some(false) });
         self.prune();
+        self.lost.clear();
         self.started = false;
     }
 
@@ -470,7 +473,11 @@ impl BottomPanel {
 
     pub fn persisted(&self, limit: usize) -> Vec<Saved> {
         let panes = self.groups.iter().enumerate().flat_map(|(g, group)| group.panes.iter().enumerate().map(move |(p, pane)| (g, p, group.active == p, pane)));
-        panes.filter(|pane| self.owns(pane.3)).filter_map(|(g, p, active, pane)| Some(Saved { place: Place::Panel(g, p), active: active && g == self.active, ..pane.persist(limit)? })).collect()
+        let lost = self.lost.iter().map(|saved| {
+            let place = if let Place::Panel(g, p) = saved.place { Place::Panel(self.groups.len() + g, p) } else { saved.place };
+            Saved { place, active: false, ..saved.clone() }
+        });
+        panes.filter(|pane| self.owns(pane.3)).filter_map(|(g, p, active, pane)| Some(Saved { place: Place::Panel(g, p), active: active && g == self.active, ..pane.persist(limit)? })).chain(lost).collect()
     }
 
     pub fn create(&mut self, settings: &Settings, cwd: Option<&Path>, ctx: &egui::Context) -> Result<Terminal, String> {
@@ -489,10 +496,18 @@ impl BottomPanel {
         (self.active, self.started, self.tab) = (self.place(terminal, None), true, PanelTab::Terminal);
     }
 
+    fn lose(&mut self, saved: &Saved, why: &str) {
+        ui::notify_error(format!("{why} Its history is kept and is tried again the next time this folder opens."));
+        self.lost.push(saved.clone());
+    }
+
     fn revive_one(&mut self, saved: &Saved, settings: &Settings, root: Option<&Path>, ctx: &egui::Context) -> Option<Terminal> {
         let cwd = saved.cwd.clone().filter(|dir| dir.is_dir()).or_else(|| root.map(Path::to_path_buf));
         let wanted = saved.profile.as_ref().map(|p| p.name.as_str());
-        let profile = wanted.and_then(|name| settings.terminal(name)).cloned().or_else(|| self.profile(settings, cwd.as_deref()))?;
+        let Some(profile) = wanted.and_then(|name| settings.terminal(name)).cloned().or_else(|| self.profile(settings, cwd.as_deref())) else {
+            self.lose(saved, "A terminal could not be restored because no terminal profile is configured in settings.json.");
+            return None;
+        };
         let note = match wanted.filter(|name| *name != profile.name) {
             Some(name) => format!("{} (the profile {name} no longer exists, {} is used)", crate::terminal_restore::MARKER, profile.name),
             None => crate::terminal_restore::MARKER.to_owned(),
@@ -500,14 +515,23 @@ impl BottomPanel {
         let id = self.next_id;
         self.next_id += 1;
         let hosted = saved.host.as_deref().zip(self.hosts.as_deref()).filter(|_| self.keep_alive.is_some());
-        let (prelude, link) = match hosted.and_then(|(host, dir)| crate::termhost::attach(dir, host, START).ok()) {
+        let attached = hosted.map(|(host, dir)| crate::termhost::attach(dir, host, START).map_err(|e| (e, dir.join(format!("{host}.json")))));
+        if let Some(Err((error, file))) = &attached
+            && !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput)
+            && file.exists()
+        {
+            let name = saved.label.as_deref().unwrap_or(&profile.name);
+            self.lose(saved, &format!("Could not reconnect to the terminal {name}, which was left running: {error}."));
+            return None;
+        }
+        let (prelude, link) = match attached.and_then(Result::ok) {
             Some((remote, hosted)) => (format!("\x1b[0;2m{} (the shell kept running)\x1b[0m\r\n", crate::terminal_restore::MARKER), Backend::Attach(remote, hosted)),
             None => (format!("{}\x1b[0;2m{note}\x1b[0m\r\n", saved.text), self.link()),
         };
         let mut terminal = match Terminal::spawn_shell(id, &profile, cwd.as_deref(), self.integrate, &prelude, &self.env, link, ctx.clone()) {
             Ok(terminal) => terminal,
             Err(error) => {
-                self.error = Some(format!("Could not restore {} ({}): {error}", profile.name, profile.program));
+                self.lose(saved, &format!("Could not restore {} ({}): {error}.", profile.name, profile.program));
                 return None;
             }
         };
