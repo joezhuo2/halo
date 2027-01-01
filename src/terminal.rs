@@ -5,6 +5,7 @@ mod tests;
 use crate::command::Command;
 use crate::lsp::{Diagnostic, Lsp};
 use crate::settings::{Settings, ShellProfile};
+use crate::shell::Shell;
 use crate::shell_integration::{Integration, NONCE, Record, Tap};
 use crate::terminal_find::FindBar;
 use crate::terminal_links::{Link, Target};
@@ -237,9 +238,7 @@ fn word_step(line: &[char], col: usize, forward: bool, word: bool) -> usize {
 }
 
 fn windows_word_erase(program: &str) -> bool {
-    let name = Path::new(program).file_name().and_then(|s| s.to_str()).unwrap_or_default();
-    let name = name.to_ascii_lowercase();
-    cfg!(windows) && matches!(name.strip_suffix(".exe").unwrap_or(&name), "cmd" | "powershell" | "pwsh")
+    cfg!(windows) && Shell::of(program) != Shell::Posix
 }
 
 fn encode_wheel(up: bool, column: usize, row: usize, sgr: bool) -> Vec<u8> {
@@ -412,6 +411,7 @@ pub struct Terminal {
     restored: bool,
     key_sel: Option<Point>,
     windows_word_erase: bool,
+    shell: Shell,
     pick: Option<Pick>,
     suggest_for: Option<String>,
     force_suggest: bool,
@@ -504,7 +504,7 @@ impl Terminal {
             options.env.entry("PATH".to_owned()).or_insert_with(crate::login_path::text);
         }
         let paths = options.env.iter().find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value.into()).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
-        let program = &crate::shell::runnable(program, &paths)?;
+        let (shell, program) = (Shell::of(program), &crate::shell::runnable(program, &paths)?);
         options.shell = Some(tty::Shell::new(program.clone(), args.to_vec()));
         options.env.insert("TERM".to_owned(), "xterm-256color".to_owned());
         options.env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
@@ -581,6 +581,7 @@ impl Terminal {
             restored: !prelude.is_empty(),
             key_sel: None,
             windows_word_erase: windows_word_erase(program),
+            shell,
             pick: None,
             suggest_for: None,
             force_suggest: false,
@@ -965,14 +966,6 @@ impl Terminal {
         Some(text)
     }
 
-    fn path_sep(&self) -> char {
-        let program = self.profile.as_ref().map(|p| p.program.to_lowercase()).unwrap_or_default();
-        match ["wsl", "bash", "zsh", "sh.exe", "fish"].iter().any(|s| program.contains(s)) {
-            true => '/',
-            false => std::path::MAIN_SEPARATOR,
-        }
-    }
-
     fn refresh_suggest(&mut self) {
         let typed = self.typed();
         if typed == self.suggest_for && !self.force_suggest {
@@ -983,7 +976,7 @@ impl Terminal {
             Some(text) => {
                 let (mut recent, bracketed) = (self.recent(), self.bracketed());
                 recent.retain(|line| crate::terminal_suggest::typing(line, bracketed).is_some());
-                crate::terminal_suggest::complete(text, &recent, self.cwd().as_deref(), self.path_sep(), force)
+                crate::terminal_suggest::complete(text, &recent, self.cwd().as_deref(), self.shell, force)
             }
             None => vec![],
         };
