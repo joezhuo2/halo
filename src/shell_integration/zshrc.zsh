@@ -1,3 +1,4 @@
+[[ "$HISTFILE" == "$HALO_OWN_ZDOTDIR/.zsh_history" ]] && HISTFILE="$HALO_ZDOTDIR/.zsh_history"
 ZDOTDIR="$HALO_ZDOTDIR"
 [[ -f "$ZDOTDIR/.zshrc" ]] && builtin source "$ZDOTDIR/.zshrc"
 HALO_ZDOTDIR="$ZDOTDIR"

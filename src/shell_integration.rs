@@ -603,6 +603,21 @@ pub mod tests {
     }
 
     #[test]
+    fn zsh_keeps_the_history_file_of_the_user() {
+        let text = SCRIPTS[5].1.replace("\r\n", "\n");
+        let head = text.split("__halo_escape()").next().unwrap();
+        let bash = if cfg!(windows) { r"C:\Program Files\Git\bin\bash.exe" } else { "bash" };
+        if cfg!(windows) && !Path::new(bash).is_file() {
+            return;
+        }
+        let file = |history: &str| {
+            let script = format!("HALO_OWN_ZDOTDIR=/halo/zsh ZDOTDIR=/halo/zsh HALO_ZDOTDIR=/home/me; HISTFILE={history}\n{head}\nprintf %s \"$HISTFILE\"");
+            String::from_utf8(std::process::Command::new(bash).args(["-c", &script]).output().unwrap().stdout).unwrap()
+        };
+        assert_eq!([file("/halo/zsh/.zsh_history"), file("/home/me/.local/history"), file("")], ["/home/me/.zsh_history", "/home/me/.local/history", ""]);
+    }
+
+    #[test]
     fn places_images_at_the_cursor_and_moves_below_them() {
         use alacritty_terminal::index::{Column, Line, Point};
         let mut term = Term::new(alacritty_terminal::term::Config::default(), &Size(10, 20), alacritty_terminal::event::VoidListener);
