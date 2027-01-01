@@ -1,6 +1,6 @@
 use super::net::{self, Event, Link};
 use super::ot::{Client, Op, Server};
-use super::wire::{self, Code, Sels, ToGuest, ToHost};
+use super::wire::{self, Code, Look, Sels, ToGuest, ToHost};
 use eframe::egui;
 use ropey::Rope;
 use std::collections::BTreeMap;
@@ -12,9 +12,9 @@ const CURSORS: usize = 64;
 const LOG: usize = 200;
 
 pub trait Buffers {
-    fn load(&mut self, doc: u64, path: &Path) -> Result<String, String>;
+    fn load(&mut self, doc: u64, path: &Path, limit: u64) -> Result<Option<(String, Look)>, String>;
     fn apply(&mut self, doc: u64, op: &Op, text: &Rope);
-    fn save(&mut self, doc: u64) -> Result<(), String>;
+    fn save(&mut self, doc: u64) -> Option<Result<(), String>>;
 }
 
 pub struct Person {
@@ -26,6 +26,8 @@ pub struct Person {
 
 pub struct Shared {
     pub path: String,
+    pub file: PathBuf,
+    look: Look,
     pub server: Server,
 }
 
@@ -47,7 +49,9 @@ pub struct Host {
     pub docs: BTreeMap<u64, Shared>,
     next: u64,
     pub log: Vec<String>,
-    me: Option<(u64, Sels)>,
+    me: (u64, String, Sels),
+    elsewhere: (PathBuf, Option<String>),
+    saving: Vec<(u32, u64)>,
 }
 
 fn clamp(sels: Sels, len: usize) -> Sels {
@@ -64,7 +68,7 @@ impl Host {
     pub fn start(settings: Start, ctx: Option<egui::Context>) -> Result<Host, String> {
         let root = settings.folder.canonicalize().map_err(|e| format!("Cannot share {}: {e}", settings.folder.display()))?;
         let net = net::Host::start(settings.bind, ctx)?;
-        Ok(Host { code: net.code.clone(), net: Some(net), root, settings, people: vec![], docs: BTreeMap::new(), next: 1, log: vec![], me: None })
+        Ok(Host { code: net.code.clone(), net: Some(net), root, settings, people: vec![], docs: BTreeMap::new(), next: 1, log: vec![], me: Default::default(), elsewhere: Default::default(), saving: vec![] })
     }
 
     pub fn code(&self) -> String {
@@ -130,12 +134,14 @@ impl Host {
             return self.note(format!("{name} could not join because the session is full."));
         }
         let root = self.root.file_name().map_or_else(|| "Shared folder".into(), |n| n.to_string_lossy().into_owned());
-        link.send(&ToGuest::Welcome { id, read_only: self.settings.read_only, root });
-        let cursors = self.people.iter().filter_map(|p| p.cursor.clone().map(|c| (p.id, c))).chain(self.me.clone().map(|c| (0, c)));
-        for (by, (doc, sels)) in cursors {
+        link.send(&ToGuest::Welcome { id, read_only: self.settings.read_only, root, version: wire::VERSION });
+        for (by, (doc, sels)) in self.people.iter().filter_map(|p| p.cursor.clone().map(|c| (p.id, c))) {
             if let Some(shared) = self.docs.get(&doc) {
                 link.send(&ToGuest::Cursor { doc, path: shared.path.clone(), by, sels });
             }
+        }
+        if !self.me.2.is_empty() {
+            link.send(&self.my_cursor());
         }
         self.note(format!("{name} joined."));
         self.people.push(Person { id, name, cursor: None, link });
@@ -148,22 +154,23 @@ impl Host {
         match msg {
             ToHost::Hello { .. } => self.remove_with(id, "said hello twice"),
             ToHost::List { dir } => match wire::confine(&self.root, &self.settings.exclude, &dir).and_then(|(real, rel)| match real.is_dir() {
-                true => Ok((real, rel)),
+                true => Ok(real),
                 false => Err(format!("{rel} is not a folder.")),
             }) {
-                Ok((real, rel)) => {
+                Ok(real) => {
                     let entries = wire::listing(&self.root, &self.settings.exclude, &real);
-                    self.to(id, &ToGuest::Listing { dir: rel, entries });
+                    self.to(id, &ToGuest::Listing { dir, entries });
                 }
                 Err(e) => {
                     self.note(format!("Refused {name}'s request to list \"{}\".", wire::clean_name(&dir)));
                     refuse(self, e);
                 }
             },
+            ToHost::Open { .. } if self.people.iter().any(|p| p.id == id && p.link.busy()) => refuse(self, "The host is still sending you other files. Open this one again when they have arrived.".into()),
             ToHost::Open { path } => match self.open(&path, buffers) {
                 Ok(doc) => {
                     let shared = &self.docs[&doc];
-                    let opened = ToGuest::Opened { doc, path: shared.path.clone(), rev: shared.server.rev, text: shared.server.text.to_string() };
+                    let opened = ToGuest::Opened { doc, path: shared.path.clone(), rev: shared.server.rev, text: shared.server.text.to_string(), look: Some(shared.look.clone()) };
                     if !self.people.iter().find(|p| p.id == id).is_some_and(|p| p.link.send(&opened)) {
                         refuse(self, format!("{} is too large to send over Live Share.", shared.path));
                     }
@@ -192,22 +199,43 @@ impl Host {
                 let Some(shared) = self.docs.get(&doc) else { return };
                 let (sels, path) = (clamp(sels, shared.server.text.len_chars()), shared.path.clone());
                 if let Some(p) = self.people.iter_mut().find(|p| p.id == id) {
-                    p.cursor = Some((doc, sels.clone()));
+                    p.cursor = (!sels.is_empty()).then(|| (doc, sels.clone()));
                 }
                 self.all(&ToGuest::Cursor { doc, path, by: id, sels }, id);
             }
             ToHost::Save { doc } => {
                 let Some(path) = self.docs.get(&doc).map(|s| s.path.clone()) else { return };
                 match buffers.save(doc) {
-                    Ok(()) => self.note(format!("{name} saved {path}.")),
-                    Err(e) => refuse(self, e),
+                    Some(Ok(())) => self.note(format!("{name} saved {path}.")),
+                    Some(Err(e)) => refuse(self, e),
+                    None => self.saving.push((id, doc)),
                 }
             }
         }
     }
 
+    pub fn saved(&mut self, doc: u64, result: Result<(), String>) {
+        for (id, _) in self.saving.extract_if(.., |s| s.1 == doc).collect::<Vec<_>>() {
+            match &result {
+                Ok(()) => {
+                    let path = self.docs.get(&doc).map_or_else(String::new, |s| s.path.clone());
+                    self.note(format!("{} saved {path}.", self.name_of(id)));
+                }
+                Err(e) => self.to(id, &ToGuest::Failed { message: e.clone() }),
+            }
+        }
+    }
+
+    fn find(&self, rel: &str) -> Result<(PathBuf, String), String> {
+        let (real, found) = wire::confine(&self.root, &self.settings.exclude, rel)?;
+        if !self.settings.read_only && wire::runs_commands(&self.root, rel, &real) {
+            return Err(format!("{found} can start programs on the host, so guests cannot open it in a session that allows editing."));
+        }
+        Ok((real, found))
+    }
+
     fn open(&mut self, rel: &str, buffers: &mut impl Buffers) -> Result<u64, (bool, String)> {
-        let (real, rel) = wire::confine(&self.root, &self.settings.exclude, rel).map_err(|e| (true, e))?;
+        let (real, rel) = self.find(rel).map_err(|e| (true, e))?;
         if !real.is_file() {
             return Err((false, format!("{rel} is not a file.")));
         }
@@ -220,12 +248,9 @@ impl Host {
         }
         let doc = self.next;
         let full = rel.split('/').fold(self.settings.folder.clone(), |path, part| path.join(part));
-        let text = buffers.load(doc, &full).map_err(|e| (false, e))?;
-        if text.len() as u64 > self.settings.limit {
-            return Err(too_big());
-        }
+        let Some((text, look)) = buffers.load(doc, &full, self.settings.limit).map_err(|e| (false, e))? else { return Err(too_big()) };
         self.next += 1;
-        self.docs.insert(doc, Shared { path: rel, server: Server::new(&text) });
+        self.docs.insert(doc, Shared { path: rel, file: full, look, server: Server::new(&text) });
         Ok(doc)
     }
 
@@ -246,15 +271,28 @@ impl Host {
         self.all(&ToGuest::Edit { doc, op, by: 0 }, 0);
     }
 
-    pub fn local_cursor(&mut self, at: Option<(u64, Sels)>) {
-        let at = at.filter(|(doc, _)| self.docs.contains_key(doc));
-        if at == self.me {
-            return;
+    fn my_cursor(&self) -> ToGuest {
+        let (doc, path, sels) = self.me.clone();
+        ToGuest::Cursor { doc, path, by: 0, sels }
+    }
+
+    fn unshared(&mut self, file: PathBuf) -> Option<String> {
+        if self.elsewhere.0 != file {
+            let rel = wire::relative(&self.settings.folder, &file).and_then(|rel| self.find(&rel).ok()).map(|found| found.1);
+            self.elsewhere = (file, rel);
         }
-        self.me = at.clone();
-        if let Some((doc, sels)) = at {
-            let path = self.docs[&doc].path.clone();
-            self.all(&ToGuest::Cursor { doc, path, by: 0, sels }, 0);
+        self.elsewhere.1.clone()
+    }
+
+    pub fn local_cursor(&mut self, at: Option<(u64, Sels)>, file: Option<PathBuf>) {
+        let me = match at {
+            Some((doc, sels)) if self.docs.contains_key(&doc) => (doc, self.docs[&doc].path.clone(), sels),
+            Some((_, sels)) => file.and_then(|file| self.unshared(file)).map(|path| (0, path, sels)).unwrap_or_default(),
+            None => Default::default(),
+        };
+        if me != self.me {
+            self.me = me;
+            self.all(&self.my_cursor(), 0);
         }
     }
 
@@ -283,18 +321,21 @@ impl Host {
         self.peers();
     }
 
-    pub fn stop(&mut self) {
+    fn close(&mut self) -> Option<net::Host> {
         self.all(&ToGuest::Bye { reason: "The host ended the session.".into() }, u32::MAX);
         self.people.clear();
-        if let Some(mut net) = self.net.take() {
-            net.stop();
-        }
+        self.net.take()
+    }
+
+    pub fn stop(&mut self) {
+        let net = self.close();
+        std::thread::spawn(move || drop(net));
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        self.stop();
+        drop(self.close());
     }
 }
 
@@ -302,7 +343,9 @@ pub struct Doc {
     pub path: String,
     pub client: Client,
     pub text: Rope,
+    pub look: Option<Look>,
     pub closed: bool,
+    save: bool,
 }
 
 pub enum Change {
@@ -322,13 +365,14 @@ pub struct Guest {
     pub tree: BTreeMap<String, Vec<(String, bool)>>,
     pub ended: Option<String>,
     pub notes: Vec<String>,
+    pub fresh: Vec<String>,
     me: Option<(u64, Sels)>,
 }
 
 impl Guest {
     pub fn connect(code: &Code, name: &str, ctx: Option<egui::Context>) -> Result<Guest, String> {
         let net = net::Guest::connect(code, name, ctx)?;
-        Ok(Guest { net: Some(net), id: 0, read_only: true, root: String::new(), people: vec![], cursors: BTreeMap::new(), docs: BTreeMap::new(), tree: BTreeMap::new(), ended: None, notes: vec![], me: None })
+        Ok(Guest { net: Some(net), id: 0, read_only: true, root: String::new(), people: vec![], cursors: BTreeMap::new(), docs: BTreeMap::new(), tree: BTreeMap::new(), ended: None, notes: vec![], fresh: vec![], me: None })
     }
 
     fn send(&self, msg: &ToHost) {
@@ -345,24 +389,52 @@ impl Guest {
         self.send(&ToHost::Open { path: path.to_owned() });
     }
 
-    pub fn save(&self, doc: u64) {
-        self.send(&ToHost::Save { doc });
+    pub fn save(&mut self, doc: u64) {
+        match self.docs.get_mut(&doc).filter(|d| d.client.waiting()) {
+            Some(d) => d.save = true,
+            None => self.send(&ToHost::Save { doc }),
+        }
+    }
+
+    pub fn unsent(&self) -> Vec<u64> {
+        self.docs.iter().filter(|(_, d)| d.client.unsent()).map(|(doc, _)| *doc).collect()
+    }
+
+    fn fail(&mut self, message: &str) {
+        let message: String = message.chars().take(500).collect();
+        if self.notes.len() >= LOG {
+            self.notes.remove(0);
+        }
+        self.notes.push(message.clone());
+        self.fresh.push(message);
     }
 
     pub fn cursor(&mut self, at: Option<(u64, Sels)>) {
         let at = at.filter(|(doc, _)| self.docs.get(doc).is_some_and(|d| !d.closed));
-        if at != self.me {
-            self.me = at.clone();
-            if let Some((doc, sels)) = at {
-                self.send(&ToHost::Cursor { doc, sels });
-            }
+        if at == self.me || at.as_ref().is_some_and(|(doc, _)| self.docs[doc].client.waiting()) {
+            return;
         }
+        let gone = self.me.take().map(|(doc, _)| (doc, vec![]));
+        if let Some((doc, sels)) = at.clone().or(gone) {
+            self.send(&ToHost::Cursor { doc, sels });
+        }
+        self.me = at;
     }
 
     pub fn edit(&mut self, doc: u64, op: Op) -> bool {
         let Some(d) = self.docs.get_mut(&doc).filter(|d| !d.closed && !self.read_only) else { return false };
-        if op.is_noop() || !op.apply(&mut d.text) {
+        let mut text = d.text.clone();
+        if op.is_noop() || !op.apply(&mut text) {
             return false;
+        }
+        if text.len_bytes() > wire::DOC_CAP.max(d.text.len_bytes()) {
+            let message = format!("{} cannot grow past {} MB in Live Share, so your last edit was undone.", d.path, wire::DOC_CAP >> 20);
+            self.fail(&message);
+            return false;
+        }
+        d.text = text;
+        for c in self.cursors.values_mut().filter(|c| c.0 == doc) {
+            shift(&mut c.2, &op);
         }
         match d.client.local(op) {
             Ok(Some(send)) => {
@@ -379,9 +451,8 @@ impl Guest {
         if self.ended.is_none() {
             self.ended = Some(why);
         }
-        if let Some(mut net) = self.net.take() {
-            net.stop();
-        }
+        let net = self.net.take();
+        std::thread::spawn(move || drop(net));
     }
 
     pub fn leave(&mut self) {
@@ -405,7 +476,10 @@ impl Guest {
 
     fn handle(&mut self, msg: ToGuest, out: &mut Vec<Change>) {
         match msg {
-            ToGuest::Welcome { id, read_only, root } => {
+            ToGuest::Welcome { id, read_only, root, version } => {
+                if let Some(link) = self.net.as_ref().and_then(|n| n.link.as_ref()).filter(|_| version > 0) {
+                    link.expect_pings();
+                }
                 (self.id, self.read_only, self.root) = (id, read_only, root);
                 self.list("");
             }
@@ -415,18 +489,22 @@ impl Guest {
                 self.people = list;
             }
             ToGuest::Listing { dir, entries } => _ = self.tree.insert(dir, entries),
-            ToGuest::Opened { doc, path, rev, text } => {
+            ToGuest::Opened { doc, path, rev, text, look } => {
                 if !self.docs.get(&doc).is_some_and(|d| !d.closed) {
-                    self.docs.insert(doc, Doc { path, client: Client::new(rev), text: Rope::from_str(&text), closed: false });
+                    self.docs.insert(doc, Doc { path, client: Client::new(rev), text: Rope::from_str(&text), look, closed: false, save: false });
                 }
                 out.push(Change::Opened(doc));
             }
-            ToGuest::Failed { message } => self.notes.push(message),
+            ToGuest::Failed { message } => self.fail(&message),
             ToGuest::Ack { doc } => {
                 let Some(d) = self.docs.get_mut(&doc) else { return };
                 if let Some(send) = d.client.ack() {
                     let rev = d.client.rev;
+                    let save = !d.client.waiting() && std::mem::take(&mut d.save);
                     self.send(&ToHost::Edit { doc, rev, op: send });
+                    if save {
+                        self.send(&ToHost::Save { doc });
+                    }
                 }
             }
             ToGuest::Edit { doc, op, by: _ } => {
@@ -445,6 +523,7 @@ impl Guest {
             ToGuest::Closed { doc } => {
                 if let Some(d) = self.docs.get_mut(&doc) {
                     d.closed = true;
+                    self.cursors.retain(|_, c| c.0 != doc);
                     out.push(Change::Closed(doc));
                 }
             }
@@ -454,9 +533,7 @@ impl Guest {
 
 impl Drop for Guest {
     fn drop(&mut self) {
-        if let Some(mut net) = self.net.take() {
-            net.stop();
-        }
+        drop(self.net.take());
     }
 }
 
@@ -467,13 +544,16 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[derive(Default)]
-    struct Disk(HashMap<u64, Rope>);
+    struct Disk(HashMap<u64, Rope>, Vec<String>);
 
     impl Buffers for Disk {
-        fn load(&mut self, doc: u64, path: &Path) -> Result<String, String> {
+        fn load(&mut self, doc: u64, path: &Path, limit: u64) -> Result<Option<(String, Look)>, String> {
             let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            if text.len() as u64 > limit {
+                return Ok(None);
+            }
             self.0.insert(doc, Rope::from_str(&text));
-            Ok(text)
+            Ok(Some((text, Look { crlf: false, encoding: "UTF-8".into() })))
         }
 
         fn apply(&mut self, doc: u64, op: &Op, text: &Rope) {
@@ -481,8 +561,9 @@ mod tests {
             assert_eq!(self.0[&doc], *text);
         }
 
-        fn save(&mut self, _: u64) -> Result<(), String> {
-            Ok(())
+        fn save(&mut self, doc: u64) -> Option<Result<(), String>> {
+            self.1.push(self.0[&doc].to_string());
+            Some(Ok(()))
         }
     }
 
@@ -600,6 +681,113 @@ mod tests {
     }
 
     #[test]
+    fn files_that_start_programs_open_only_in_read_only_sessions() {
+        let dir = folder("config");
+        for name in [".vscode/tasks.json", "sub/.vscode/settings.json", ".devcontainer/devcontainer.json", ".claude/settings.json", ".mcp.json", "all.code-workspace"] {
+            std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(name), "{}").unwrap();
+        }
+        #[cfg(windows)]
+        let asked = [".vscode/tasks.json", ".VSCode/tasks.json", "./sub//.vscode/settings.json", ".devcontainer/devcontainer.json", ".claude/settings.json", ".MCP.json", "all.code-workspace"];
+        #[cfg(not(windows))]
+        let asked = [".vscode/tasks.json", "./sub//.vscode/settings.json", ".devcontainer/devcontainer.json", ".claude/settings.json", ".mcp.json", "all.code-workspace"];
+        for read_only in [false, true] {
+            let (mut host, mut disk, mut guests) = joined(&dir, read_only, &["Ann"]);
+            asked.iter().for_each(|path| guests[0].open(path));
+            guests[0].open("missing.txt");
+            until(&mut host, &mut disk, &mut guests.iter_mut().collect::<Vec<_>>(), |_, g| g[0].notes.iter().any(|n| n.contains("missing.txt")));
+            let refused = guests[0].notes.iter().filter(|n| n.contains("can start programs")).count();
+            assert_eq!((refused, guests[0].docs.len()), if read_only { (0, 7) } else { (asked.len(), 1) }, "{:?}", guests[0].notes);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn typed(g: &Guest, at: usize, text: &str) -> Op {
+        let mut op = Op::default();
+        op.retain(at);
+        op.insert(text);
+        op.retain(g.docs[&1].text.len_chars() - at);
+        op
+    }
+
+    #[test]
+    fn a_save_waits_for_the_edits_typed_before_it() {
+        let dir = folder("save");
+        let (mut host, mut disk, mut guests) = joined(&dir, false, &["Ann"]);
+        for (at, text) in ["a", "b", "c"].into_iter().enumerate() {
+            let op = typed(&guests[0], at, text);
+            assert!(guests[0].edit(1, op));
+        }
+        guests[0].save(1);
+        until(&mut host, &mut disk, &mut guests.iter_mut().collect::<Vec<_>>(), |h, _| h.log.iter().any(|l| l.contains("saved a.txt")));
+        assert_eq!(disk.1, ["abchello world\nsecond line\n"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edit_larger_than_a_message_arrives_and_one_past_the_limit_is_undone() {
+        let dir = folder("large");
+        let (mut host, mut disk, mut guests) = joined(&dir, false, &["Ann"]);
+        let op = typed(&guests[0], 5, &"0123456789".repeat(1 << 20));
+        assert!(guests[0].edit(1, op) && guests[0].unsent() == [1]);
+        until(&mut host, &mut disk, &mut guests.iter_mut().collect::<Vec<_>>(), |_, g| g[0].unsent().is_empty());
+        assert!(host.docs[&1].server.text == guests[0].docs[&1].text && guests[0].ended.is_none());
+        let op = typed(&guests[0], 0, &"x".repeat(wire::DOC_CAP));
+        assert!(!guests[0].edit(1, op));
+        assert!(guests[0].fresh[0].contains("32 MB") && host.docs[&1].server.text == guests[0].docs[&1].text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn carets_stay_in_place_while_edits_are_on_the_way_and_go_away() {
+        let dir = folder("carets");
+        let (mut host, mut disk, mut guests) = joined(&dir, false, &["Ann", "Bob"]);
+        for at in 0..3 {
+            let op = typed(&guests[0], at, "x");
+            assert!(guests[0].edit(1, op));
+            guests[0].cursor(Some((1, vec![(at + 1, at + 1)])));
+        }
+        until(&mut host, &mut disk, &mut guests.iter_mut().collect::<Vec<_>>(), |_, g| g[0].unsent().is_empty() && g[1].docs[&1].text == g[0].docs[&1].text);
+        guests[0].cursor(Some((1, vec![(3, 3)])));
+        guests[1].cursor(Some((1, vec![(0, 0)])));
+        let ann = guests[0].id;
+        until(&mut host, &mut disk, &mut guests.iter_mut().collect::<Vec<_>>(), |h, g| h.people.iter().all(|p| p.cursor.is_some()) && g[1].cursors.contains_key(&ann));
+        assert_eq!(host.people.iter().find(|p| p.id == ann).unwrap().cursor, Some((1, vec![(3, 3)])));
+        assert_eq!(guests[1].cursors[&ann].2, [(3, 3)]);
+        let op = typed(&guests[1], 1, "yy");
+        assert!(guests[1].edit(1, op));
+        assert_eq!(guests[1].cursors[&ann].2, [(5, 5)]);
+        guests[0].cursor(None);
+        until(&mut host, &mut disk, &mut guests.iter_mut().collect::<Vec<_>>(), |h, g| h.people[0].cursor.is_none() && g[1].cursors[&ann].2.is_empty());
+        let file = dir.join("b.txt");
+        std::fs::write(&file, "b").unwrap();
+        host.local_cursor(Some((1, vec![(1, 1)])), Some(dir.join("a.txt")));
+        host.local_cursor(Some((0, vec![(7, 7)])), Some(file));
+        until(&mut host, &mut disk, &mut guests.iter_mut().collect::<Vec<_>>(), |_, g| g.iter().all(|g| g.cursors.get(&0).is_some_and(|c| *c == (0, "b.txt".into(), vec![(7, 7)]))));
+        host.local_cursor(Some((0, vec![(7, 7)])), Some(dir.join(".env")));
+        until(&mut host, &mut disk, &mut guests.iter_mut().collect::<Vec<_>>(), |_, g| g.iter().all(|g| g.cursors[&0].2.is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_is_listed_under_the_name_the_guest_asked_for() {
+        let dir = folder("listing");
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::fs::write(dir.join("real/x.txt"), "x").unwrap();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(dir.join("real"), dir.join("link")).is_ok();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).is_ok();
+        let (mut host, mut disk, mut guests) = joined(&dir, false, &["Ann"]);
+        for name in if linked { vec!["./real", "link"] } else { vec!["./real"] } {
+            guests[0].list(name);
+            until(&mut host, &mut disk, &mut guests.iter_mut().collect::<Vec<_>>(), |_, g| g[0].tree.contains_key(name));
+            assert_eq!(guests[0].tree[name], [("x.txt".to_owned(), false)]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn wrong_fingerprint_and_wrong_secret_are_refused() {
         let dir = folder("refuse");
         let mut host = host(&dir, false);
@@ -668,7 +856,11 @@ mod tests {
         assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok());
         host.stop();
         assert!(host.net.is_none());
-        assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err());
+        let start = Instant::now();
+        while std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok() {
+            assert!(start.elapsed() < Duration::from_secs(10), "the port stayed open");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         until(&mut host, &mut disk, &mut guests.iter_mut().collect::<Vec<_>>(), |_, g| g[1].ended.is_some());
         drop(guests);
         let _ = std::fs::remove_dir_all(&dir);

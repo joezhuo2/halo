@@ -14,8 +14,19 @@ const LISTING: usize = 5000;
 pub type Sels = Vec<(usize, usize)>;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Look {
+    pub crlf: bool,
+    pub encoding: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ToHost {
-    Hello { secret: String, name: String },
+    Hello {
+        secret: String,
+        name: String,
+        #[serde(default)]
+        version: u32,
+    },
     List { dir: String },
     Open { path: String },
     Edit { doc: u64, rev: u64, op: Op },
@@ -25,11 +36,24 @@ pub enum ToHost {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ToGuest {
-    Welcome { id: u32, read_only: bool, root: String },
+    Welcome {
+        id: u32,
+        read_only: bool,
+        root: String,
+        #[serde(default)]
+        version: u32,
+    },
     Denied { reason: String },
     Peers { list: Vec<(u32, String)> },
     Listing { dir: String, entries: Vec<(String, bool)> },
-    Opened { doc: u64, path: String, rev: u64, text: String },
+    Opened {
+        doc: u64,
+        path: String,
+        rev: u64,
+        text: String,
+        #[serde(default)]
+        look: Option<Look>,
+    },
     Failed { message: String },
     Ack { doc: u64 },
     Edit { doc: u64, op: Op, by: u32 },
@@ -119,6 +143,16 @@ fn reserved(part: &str) -> bool {
 pub fn hidden(exclude: &[String], path: &Path, rel: &str) -> bool {
     let mut prefixes = rel.match_indices('/').map(|(i, _)| &rel[..i]).chain([rel]);
     rel.split('/').any(|part| part.eq_ignore_ascii_case(".git")) || prefixes.any(|p| crate::glob::excluded(exclude, p)) || crate::secrets::kind(path).is_some()
+}
+
+const RUNS: [&str; 8] = [".vscode", ".devcontainer", ".devcontainer.json", ".mcp.json", ".claude", ".codex", ".gemini", ".cargo"];
+
+pub fn runs_commands(root: &Path, asked: &str, path: &Path) -> bool {
+    let real = relative(root, path).unwrap_or_default();
+    let named = |rel: &str| rel.split('/').any(|part| RUNS.iter().any(|name| part.eq_ignore_ascii_case(name)));
+    let workspace = |path: &Path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("code-workspace"));
+    let linked = || RUNS.iter().filter_map(|name| root.join(name).canonicalize().ok()).any(|target| path.starts_with(target));
+    named(asked) || named(&real) || workspace(path) || workspace(Path::new(asked)) || linked()
 }
 
 pub fn relative(root: &Path, path: &Path) -> Option<String> {
@@ -225,6 +259,10 @@ mod tests {
         frames.push(&(GUEST_CAP as u32 + 1).to_be_bytes());
         assert!(frames.next(GUEST_CAP).is_err());
         assert!(frame(&ToGuest::Failed { message: "x".repeat(100) }, 50).is_none());
+        let old = serde_json::from_slice::<ToHost>(br#"{"Hello":{"secret":"ab","name":"Ann"}}"#).unwrap();
+        assert_eq!(old, ToHost::Hello { secret: "ab".into(), name: "Ann".into(), version: 0 });
+        let old = serde_json::from_slice::<ToGuest>(br#"{"Opened":{"doc":1,"path":"a","rev":0,"text":"x"}}"#).unwrap();
+        assert_eq!(old, ToGuest::Opened { doc: 1, path: "a".into(), rev: 0, text: "x".into(), look: None });
         assert!(serde_json::from_slice::<ToHost>(b"{\"Run\":{\"command\":\"rm\"}}").is_err());
     }
 

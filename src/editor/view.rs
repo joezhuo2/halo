@@ -288,7 +288,7 @@ impl Editors {
         tab: &mut Tab,
     ) {
         let zoomed;
-        let mut settings = settings.of(doc.buf.path.as_deref());
+        let mut settings = settings.of(doc.buf.kind_path());
         let zoom = self.groups[g].zoom;
         if zoom != 0 {
             zoomed = Settings { font_size: settings.font_size * 1.1f32.powi(zoom), ..settings.clone() };

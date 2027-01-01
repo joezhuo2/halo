@@ -133,7 +133,7 @@ pub struct EditorStatus {
 }
 
 fn indent_unit(buf: &Document, settings: &Settings) -> (bool, usize, String) {
-    let settings = settings.of(buf.path.as_deref());
+    let settings = settings.of(buf.kind_path());
     let (spaces, size) = match buf.indent {
         Some((spaces, size)) => (spaces, if size == 0 { settings.tab_size } else { size }),
         None => (settings.insert_spaces, settings.tab_size),
@@ -340,7 +340,7 @@ fn block_tokens(path: Option<&Path>) -> Option<(&'static str, &'static str)> {
 
 fn emmet_expand(buf: &mut Document, tab: &mut Tab, unit: &str, strict: bool) -> bool {
     let [s] = tab.sels[..] else { return false };
-    let ext = buf.path.as_deref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = buf.kind_path().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     // shortcut: Tab expands only in markup files and only known tags, so code is not hijacked, the command expands anywhere
     if !s.is_empty() || (strict && !matches!(ext.as_str(), "html" | "htm" | "vue" | "svelte" | "php")) {
         return false;
@@ -830,6 +830,7 @@ impl Editors {
                 for id in self.dirty_saved() {
                     self.save_doc(id, false);
                 }
+                self.share_save_all();
                 return true;
             }
             ShowColorPicker => {
@@ -1050,7 +1051,7 @@ impl Editors {
                             buf.redo(sels);
                         }
                         ToggleComment => {
-                            let (open, close) = comment_tokens(buf.path.as_deref());
+                            let (open, close) = comment_tokens(buf.kind_path());
                             buf.toggle_comment(sels, open, close);
                         }
                         SelectAll => *sels = vec![Sel::new(0, buf.len())],
@@ -1095,8 +1096,8 @@ impl Editors {
                             }
                         }
                         ToggleBlockComment => {
-                            let line = comment_tokens(buf.path.as_deref());
-                            match block_tokens(buf.path.as_deref()) {
+                            let line = comment_tokens(buf.kind_path());
+                            match block_tokens(buf.kind_path()) {
                                 Some((open, close)) => buf.toggle_block_comment(sels, open, close),
                                 None => buf.toggle_comment(sels, line.0, line.1),
                             };

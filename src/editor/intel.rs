@@ -1494,6 +1494,7 @@ impl Editors {
         let saved = self.save_doc(saving.doc, false);
         self.intel.saved |= saved;
         (self.intel.squash, self.quiet) = (None, false);
+        self.share_finish(saving.doc, saved);
     }
 
     pub(super) fn save_participants(&mut self, id: u64, explicit: bool, settings: &Settings, ctx: &egui::Context) -> bool {
