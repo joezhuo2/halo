@@ -1833,7 +1833,11 @@ impl Editors {
             self.asm.over(doc_id, linked_over, &ctx);
         }
         self.track_hover(over_spell.or(over_word).or(over_problem), over_spell, g, doc_id, buf, lang, now, &ctx);
-        let debug_word = over_word.filter(|(a, _)| masked(buf, buf.line_of(*a), &tab.sels).is_none()).map(|(a, b)| buf.text_of(a, b));
+        let debug_word = over_word.filter(|(a, _)| masked(buf, buf.line_of(*a), &tab.sels).is_none()).and_then(|(a, b)| {
+            let line = buf.line_of(a);
+            let start = buf.line_start(line);
+            crate::debug::hover_expression(&buf.line_text(line), a - start, b - start)
+        });
         crate::debug::hover_ui(&ctx, theme, &mut self.marks, (g, doc_id), debug_word, now);
         let hover_line = self.intel.hover.as_ref().filter(|h| h.doc == doc_id).and_then(|h| masked(buf, buf.line_of(h.word.0.min(buf.len())), &tab.sels));
         self.hover_ui(&ctx, theme, &font, g, doc_id, hover_at, line_h, hover_line.as_deref());

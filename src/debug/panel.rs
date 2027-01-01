@@ -15,6 +15,48 @@ pub(super) fn pair(ui: &Ui, r: Rect, x: f32, theme: &Theme, name: &str, value: &
     }
 }
 
+fn more_row(ui: &mut Ui, theme: &Theme, x: f32, label: &str) -> Response {
+    let (r, resp) = row(ui, theme, false);
+    ui.painter().with_clip_rect(r).text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(ui::BODY), theme.accent);
+    ui::item(ui, &resp, ui::Role::Button, label, false);
+    resp
+}
+
+pub fn hover_expression(line: &str, from: usize, to: usize) -> Option<String> {
+    let line: Vec<char> = line.chars().collect();
+    let name = |c: &char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let mut at = from;
+    loop {
+        let before: String = line.get(at.saturating_sub(2)..at)?.iter().collect();
+        let width = match before.as_str() {
+            "->" | "::" | "?." => 2,
+            ".." => 0,
+            b if b.ends_with('.') => 1,
+            _ => 0,
+        };
+        if width == 0 {
+            return Some(line.get(at..to)?.iter().collect());
+        }
+        let mut owner = at - width;
+        while owner > 0 && line[owner - 1] == ']' {
+            let mut depth = 0;
+            let open = line[..owner].iter().rposition(|c| {
+                depth += match c { ']' => 1, '[' => -1, _ => 0 };
+                depth == 0
+            })?;
+            let inside: String = line[open..owner].iter().collect();
+            if inside.contains(['(', '=']) || inside.contains("++") || inside.contains("--") {
+                return None;
+            }
+            owner = open;
+        }
+        at = owner - line[..owner].iter().rev().take_while(|c| name(c)).count();
+        if at == owner {
+            return None;
+        }
+    }
+}
+
 pub(super) fn inline_edit(ui: &mut Ui, text: &mut String, hint: &str) -> Option<bool> {
     let resp = ui.add(TextEdit::singleline(text).margin(crate::ui::FIELD).hint_text(hint).desired_width(f32::INFINITY));
     if resp.lost_focus() {

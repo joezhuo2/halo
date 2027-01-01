@@ -33,7 +33,7 @@ mod panel;
 mod tests;
 pub use breakpoints::{BreakpointCommands, FunctionBreakpoint};
 use breakpoints::{DataBreakpoint, Verification};
-pub use panel::{gutter_menu, hover_ui, paint_gutter};
+pub use panel::{gutter_menu, hover_expression, hover_ui, paint_gutter};
 use panel::{inline_edit, pair, row};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
