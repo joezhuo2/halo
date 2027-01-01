@@ -594,6 +594,34 @@ fn a_failed_pull_names_the_conflict_or_the_missing_setting() {
 }
 
 #[test]
+fn new_folders_list_their_files_and_respect_a_hidden_untracked_setting() {
+    let dir = repo("listing");
+    for file in ["new/a.rs", "new/deep/b.rs", "target/debug/x"] {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), "x").unwrap();
+    }
+    std::fs::write(dir.join(".git/info/exclude"), "target/\n").unwrap();
+    let mut g = opened(vec![dir.clone()]);
+    assert_eq!(rows(&g, false), ["new/a.rs", "new/deep/b.rs"]);
+    assert_eq!(g.state(&dir.join("target/debug/x")), Some(FileState::Ignored));
+    assert_eq!(g.status.as_ref().unwrap().files.len(), 3);
+    g.stage(&["new/a.rs".into()]);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert_eq!((rows(&g, true), rows(&g, false)), (vec!["new/a.rs"], vec!["new/deep/b.rs"]));
+    g.unstage(&[]);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(false).len() == 2);
+    g.discard(&[]);
+    g.wait(|g| !g.busy() && !g.loading() && g.changes(false).is_empty());
+    assert!(!dir.join("new").exists() && dir.join("target").exists());
+    exec(&dir, &["config", "status.showUntrackedFiles", "no"]).unwrap();
+    std::fs::write(dir.join("hidden.txt"), "x").unwrap();
+    g.refresh(&egui::Context::default());
+    g.wait(|g| !g.loading());
+    assert_eq!(rows(&g, false), Vec::<&str>::new());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn finds_the_folder_that_a_program_runs_from() {
     let dir = std::env::temp_dir().join(format!("halo-path-{}", std::process::id()));
     let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));

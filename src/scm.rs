@@ -777,6 +777,7 @@ fn group(
         let id = Id::new(("scm_row", staged, &change.path));
         let resp = ui.interact(rect, id, Sense::click());
         let hovered = ui.rect_contains_pointer(rect);
+        let full = top.join(&change.path);
         let selected = picked.staged == staged && picked.paths.contains(&change.path);
         ui::row_bg(ui, theme, rect, id, hovered, selected);
         ui::item(ui, &resp, ui::Role::ListItem, &format!("{}, {:?}", change.path, change.state), selected);
@@ -787,6 +788,7 @@ fn group(
         };
         let conflicted = !staged && change.state == FileState::Conflicted;
         let row_items: &[_] = if conflicted { &CONFLICTED } else { row_items };
+        let row_items = if hovered && full.is_dir() { &row_items[..row_items.len() - 1] } else { row_items };
         let color = state_color(theme, Some(change.state));
         let reserved = if hovered { 34.0 + 20.0 * row_items.len() as f32 } else { 28.0 };
         let painter = ui.painter().with_clip_rect(rect.with_max_x(rect.right() - reserved));
@@ -799,7 +801,6 @@ fn group(
         let badge = if staged && change.state == FileState::Added { "A" } else { state_badge(Some(change.state)) };
         ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(ui::NOTE), color);
 
-        let full = top.join(&change.path);
         let hit = if hovered { buttons(ui, theme, rect.with_max_x(rect.right() - 22.0), !busy, row_items) } else { None };
         let whole_file = !staged && matches!(change.state, FileState::Added | FileState::Conflicted);
         if conflicted {
@@ -816,7 +817,7 @@ fn group(
             picked.only(staged, &change.path);
         }
         match hit {
-            Some(index) if index + 1 == row_items.len() => cmds.push(Command::OpenPath(full)),
+            Some(index) if row_items[index].0 == icons::FILE => cmds.push(Command::OpenPath(full)),
             Some(index) if row_items[index].0 == icons::GIT_MERGE => cmds.push(Command::OpenMerge(full)),
             Some(index) => *action = Some(act(index, picked.targets(staged, &change.path, changes))),
             None if resp.clicked() && (modifiers.shift || modifiers.command) => picked.click(staged, &change.path, modifiers.shift, changes),

@@ -400,10 +400,24 @@ fn reason(pull: bool, stdout: &str, stderr: &str) -> String {
     if parts.is_empty() { stderr.trim().to_owned() } else { parts.join("\n") }
 }
 
+fn listing(top: &Path) -> [&'static str; 7] {
+    let hidden = quiet(top, &["config", "--get", "status.showUntrackedFiles"]).is_some_and(|v| matches!(v.trim(), "no" | "false" | "off" | "0"));
+    let untracked = if hidden { "--untracked-files=no" } else { "--untracked-files=all" };
+    ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch", "--ignored=matching", untracked]
+}
+
 pub fn is_hash(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn prune(top: &Path, removed: &[PathBuf]) {
+    for path in removed {
+        for dir in path.ancestors().skip(1).take_while(|d| *d != top && d.starts_with(top)) {
+            if std::fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
+    }
 }
 
 fn unmarked(top: &Path, files: &[&str]) -> Result<String, String> {
@@ -476,6 +490,7 @@ fn watch(watched: Weak<Mutex<Option<(PathBuf, Duration)>>>, tx: Sender<Msg>, ctx
     let mut wait = IDLE;
     let mut changes: Option<(PathBuf, Changes)> = None;
     let mut checked = std::time::Instant::now();
+    let mut listed: Option<(PathBuf, [&str; 7])> = None;
     loop {
         std::thread::sleep(wait);
         let Some(target) = watched.upgrade().map(|w| w.lock().unwrap().clone()) else { return };
@@ -496,7 +511,11 @@ fn watch(watched: Weak<Mutex<Option<(PathBuf, Duration)>>>, tx: Sender<Msg>, ctx
         }
         let started = std::time::Instant::now();
         checked = started;
-        let Some(text) = quiet(&top, &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch"]) else {
+        let [lock, status, _, zero, branch, _, untracked] = match &listed {
+            Some((known, listing)) if *known == top => *listing,
+            _ => listed.insert((top.clone(), listing(&top))).1,
+        };
+        let Some(text) = quiet(&top, &[lock, status, "--porcelain=v2", zero, branch, untracked]) else {
             changes = None;
             continue;
         };
@@ -849,7 +868,6 @@ fn tree(top: &Path, text: &str) -> Tree {
 }
 
 fn load_status(root: &Path, known: Option<&Path>, details: bool, count: usize, early: &dyn Fn(Tree)) -> Result<Status, String> {
-    let status = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch", "--ignored"];
     let n = count.to_string();
     let log = ["log", "--topo-order", "-n", &n, LOG_FORMAT, "HEAD", "@{upstream}"];
     let refs = ["for-each-ref", "--format=%(refname:short)", "refs/heads"];
@@ -857,7 +875,7 @@ fn load_status(root: &Path, known: Option<&Path>, details: bool, count: usize, e
     let (text, rest, loaded) = std::thread::scope(|s| {
         let rest = s.spawn(|| exec_all(root, [&["rev-parse", "--show-toplevel", "--show-prefix"], &refs, &log, &log[..6], &["rev-parse", "--short", "HEAD"], &sides]));
         let loaded = known.filter(|_| details).map(|top| s.spawn(move || ops::load(top)));
-        let text = read(root, &status);
+        let text = read(root, &listing(root));
         if let (Some(top), Ok(text)) = (known, &text) {
             early(tree(top, text));
         }
@@ -1374,6 +1392,7 @@ impl Git {
         self.job(move || {
             if !new.is_empty() {
                 let done = crate::explorer_ops::trash(new);
+                prune(&top, &done.removed);
                 let left: Vec<String> = done.remaining.iter().map(|p| p.display().to_string()).chain(done.errors).collect();
                 let _ = tx.send(Msg::Trashed(done.removed));
                 if !left.is_empty() {
