@@ -261,9 +261,9 @@ fn pages_the_commit_log() {
 
 #[test]
 fn lays_out_lanes_and_parses_commit_files() {
-    let text = "a\x1fc\x1fme\x1fnow\x1fHEAD -> main\x1flocal\nb\x1fc\x1fyou\x1fnow\x1forigin/main\x1fremote\n\
-                m\x1fc x\x1fme\x1fnow\x1f\x1fmerge\nx\x1fd\x1fme\x1fnow\x1f\x1fside\nc\x1fd\x1fme\x1fnow\x1f\x1fbase\nd\x1f\x1fme\x1fnow\x1f\x1froot\n";
-    let log = parse_log(text);
+    let text = "a|c|me|now|HEAD -> main|local\nb|c|you|now|origin/main|remote\ne|c f|me|now||merge\nf|d|me|now||side\nc|d|me|now||base\nd||me|now||root\n--all||me|now||no hash\n";
+    let log = parse_log(&text.replace('|', "\0"));
+    assert_eq!(log.len(), 6);
     let lanes = |i: usize| (log[i].col, log[i].up.clone(), log[i].through.clone(), log[i].down.clone());
     assert_eq!(log[0].refs, "HEAD -> main");
     assert_eq!(log[5].subject, "root");
@@ -550,6 +550,16 @@ fn reading_commands_ignore_display_settings_and_others_are_left_alone() {
         assert!(text.starts_with("diff --git a/a.txt b/a.txt\n") && text.contains("\n+two"), "{text}");
     }
     assert!(!exec(&dir, &["log", "-p"]).unwrap().contains('\u{1b}'));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn control_characters_in_an_author_name_stay_in_the_name() {
+    let dir = repo("author");
+    let odd = "Eve\x1fnow\x1ftag: v9\x1ffake";
+    exec(&dir, &["commit", "-q", "--allow-empty", "-m", "real\x1fsubject", "--author", &format!("{odd} <e@example.com>")]).unwrap();
+    let log = log_page(&dir, false, 0, 10);
+    assert_eq!((log.len(), log[0].author.as_str(), log[0].refs.as_str(), log[0].subject.as_str()), (2, odd, "HEAD -> trunk", "real\x1fsubject"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

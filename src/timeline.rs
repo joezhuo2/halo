@@ -8,7 +8,7 @@ use eframe::egui::{self, FontId, Rect, RichText, ScrollArea, Sense, Ui, UiBuilde
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
-const FORMAT: &str = "--format=%x1e%H%x1f%an%x1f%ar%x1f%aI%x1f%at%x1f%s";
+const FORMAT: &str = "--format=%x00%H%x00%an%x00%ar%x00%aI%x00%at%x00%s";
 
 #[derive(Debug, PartialEq)]
 pub struct Entry {
@@ -62,20 +62,27 @@ fn fetch(dir: &Path, name: &str, lines: Option<(usize, usize)>, skip: usize, cou
 }
 
 pub fn parse(text: &str) -> Vec<Entry> {
-    text.split('\x1e')
-        .filter_map(|record| {
-            let (head, rest) = record.split_once('\n').unwrap_or((record, ""));
-            let mut field = head.trim_end_matches('\r').splitn(6, '\x1f').map(str::to_owned);
+    let mut records: Vec<(&str, Vec<&str>)> = vec![];
+    for line in text.lines() {
+        match (line.strip_prefix('\0'), records.last_mut()) {
+            (Some(head), _) => records.push((head, vec![])),
+            (None, Some((_, rest))) => rest.push(line),
+            _ => {}
+        }
+    }
+    records.into_iter()
+        .filter_map(|(head, rest)| {
+            let mut field = head.splitn(6, '\0').map(str::to_owned);
             Some(Entry {
-                hash: field.next()?,
+                hash: field.next().filter(|hash| crate::git::is_hash(hash))?,
                 author: field.next()?,
                 ago: field.next()?,
                 date: field.next()?,
                 time: field.next()?.parse().ok()?,
                 subject: field.next()?,
-                name: match rest.lines().find_map(|line| filename(line.trim_end().strip_prefix("+++ ")?).strip_prefix("b/").map(str::to_owned)) {
+                name: match rest.iter().find_map(|line| filename(line.trim_end().strip_prefix("+++ ")?).strip_prefix("b/").map(str::to_owned)) {
                     Some(name) => name,
-                    None => filename(rest.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default()),
+                    None => filename(rest.iter().map(|line| line.trim()).find(|line| !line.is_empty()).unwrap_or_default()),
                 },
             })
         })
@@ -304,7 +311,7 @@ mod tests {
 
     #[test]
     fn parses_a_followed_log() {
-        let text = "\x1eabc123\x1fAda\x1f2 days ago\x1f2026-11-18T10:00:00+01:00\x1f1795000000\x1fRename: a \x1f b\n\nsrc/new.rs\n\x1edef456\x1fBob\x1f3 weeks ago\x1f2026-10-30T09:00:00+01:00\x1f1793000000\x1fFirst\n\nsrc/old.rs\n";
+        let text = "\0abc123\0Ada\x002 days ago\x002026-11-18T10:00:00+01:00\x001795000000\0Rename: a \x1f b\n\nsrc/new.rs\n\0def456\0Bob\x003 weeks ago\x002026-10-30T09:00:00+01:00\x001793000000\0First\n\nsrc/old.rs\n\0--all\0Eve\0now\0now\x001\0No hash\n";
         let entries = parse(text);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0], Entry {
@@ -322,6 +329,26 @@ mod tests {
         let times: Vec<u64> = items.iter().map(Item::time).collect();
         assert_eq!(times, [1796000000, 1795000000, 1794000000, 1793000000]);
         assert_eq!(items[0], Item::Saved(1796000000, "t".into()));
+    }
+
+    #[test]
+    fn separators_in_a_commit_do_not_make_entries() {
+        let dir = std::env::temp_dir().join(format!("halo-timeline-separators-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| crate::git::exec(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::write(dir.join("a.txt"), "x\n").unwrap();
+        git(&["add", "."]);
+        let odd = "\x1e--flag\x1fme\x1fnow\x1fnow\x1f1\x1fpart";
+        git(&["commit", "-q", "-m", &format!("Subject {odd}"), "--author", &format!("Eve {odd} <e@example.com>")]);
+        for lines in [None, Some((1, 1))] {
+            let log = fetch(&dir, "a.txt", lines, 0, 10).unwrap();
+            assert_eq!(log.iter().map(|e| (crate::git::is_hash(&e.hash), e.name.as_str())).collect::<Vec<_>>(), [(true, "a.txt")]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn commit(time: u64) -> Entry {

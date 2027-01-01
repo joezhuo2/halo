@@ -65,9 +65,9 @@ pub(super) struct Editor {
 }
 
 fn parse(text: &str) -> Vec<Row> {
-    text.split('\x1e').filter_map(|record| {
-        let (hash, message) = record.trim_start_matches(['\r', '\n']).split_once('\0')?;
-        Some(Row { hash: hash.to_owned(), message: message.trim_end().to_owned(), act: Act::Pick, text: String::new() })
+    let fields: Vec<&str> = text.split('\0').collect();
+    fields.as_chunks::<2>().0.iter().filter(|[hash, _]| crate::git::is_hash(hash)).map(|[hash, message]| {
+        Row { hash: (*hash).to_owned(), message: message.trim_end().to_owned(), act: Act::Pick, text: String::new() }
     }).collect()
 }
 
@@ -82,7 +82,7 @@ fn load(top: &Path, base: &str) -> Result<Plan, String> {
     }
     let parent = run(top, &["rev-parse", "--verify", "--quiet", &format!("{base}^")]).map(|p| p.trim_end().to_owned());
     let range = parent.as_ref().map_or_else(|| "HEAD".to_owned(), |p| format!("{p}..HEAD"));
-    let rows = parse(&exec(top, &["log", "--reverse", "--no-merges", "--format=%H%x00%B%x1e", &range])?);
+    let rows = parse(&exec(top, &["log", "--reverse", "--no-merges", "-z", "--format=%H%x00%B", &range])?);
     Ok(Plan { head, parent, rows })
 }
 
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(shell_quote("/it's"), r"'/it'\''s'");
         assert!(todo(&[row("a", "x", Act::Fixup, "")], "").is_err());
         assert!(todo(&[row("a", "x", Act::Drop, ""), row("b", "y", Act::Squash, "")], "").is_err());
-        assert_eq!(parse("abc\0subject\n\nbody\n\x1e\ndef\0two\n\x1e\n").iter().map(|r| (r.hash.as_str(), r.message.as_str())).collect::<Vec<_>>(),
+        assert_eq!(parse("abc\0subject\n\nbody\n\0def\0two\n\0").iter().map(|r| (r.hash.as_str(), r.message.as_str())).collect::<Vec<_>>(),
             [("abc", "subject\n\nbody"), ("def", "two")]);
     }
 

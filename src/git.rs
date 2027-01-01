@@ -373,6 +373,10 @@ fn bytes_within(program: &str, dir: &Path, args: &[&str], limit: Option<Duration
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     crate::output::log("Git", &stderr);
     Err(if stderr.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_owned() } else { stderr })
+pub fn is_hash(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 }
 
 fn unmarked(top: &Path, files: &[&str]) -> Result<String, String> {
@@ -675,15 +679,15 @@ fn parse_diff(text: &str) -> Vec<(usize, LineChange)> {
     out
 }
 
-const LOG_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ar%x1f%D%x1f%s";
+const LOG_FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ar%x00%D%x00%s";
 
 fn parse_log(text: &str) -> Vec<Commit> {
     let mut commits: Vec<Commit> = text
         .lines()
         .filter_map(|line| {
-            let mut fields = line.split('\x1f').map(str::to_owned);
+            let mut fields = line.split('\0').map(str::to_owned);
             Some(Commit {
-                hash: fields.next()?,
+                hash: fields.next().filter(|h| is_hash(h))?,
                 parents: fields.next()?.split_whitespace().map(str::to_owned).collect(),
                 author: fields.next()?,
                 date: fields.next()?,
@@ -1410,7 +1414,7 @@ impl Git {
     pub fn switch(&mut self, branch: &str, create: bool) {
         match create {
             true => self.act(&[&["switch", "-c", branch]]),
-            false => self.act(&[&["switch", branch]]),
+            false => self.act(&[&["switch", "--", branch]]),
         }
     }
 
