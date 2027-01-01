@@ -131,6 +131,55 @@ impl Transport for Exec {
     }
 }
 
+fn words(text: &str) -> Vec<String> {
+    let (mut out, mut word, mut quoted) = (vec![], String::new(), false);
+    for c in text.chars().chain([' ']) {
+        match c {
+            '"' => quoted ^= true,
+            c if c.is_whitespace() && !quoted => out.extend(Some(std::mem::take(&mut word)).filter(|w| !w.is_empty())),
+            c => word.push(c),
+        }
+    }
+    out
+}
+
+fn included(pattern: &str, home: &Path) -> Vec<PathBuf> {
+    let pattern = pattern.strip_prefix("~/").map_or_else(|| home.join(".ssh").join(pattern), |rest| home.join(rest));
+    let mut found = vec![PathBuf::new()];
+    for part in pattern.components() {
+        let name = part.as_os_str().to_string_lossy();
+        if !name.contains(['*', '?']) {
+            found.iter_mut().for_each(|p| p.push(part));
+            continue;
+        }
+        let inside = |dir: &PathBuf| {
+            let names = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name());
+            let mut names: Vec<_> = names.filter(|n| n.to_string_lossy().starts_with('.') == name.starts_with('.') && crate::glob::glob_match(&name, &n.to_string_lossy())).collect();
+            names.sort();
+            names.into_iter().map(|n| dir.join(n)).collect::<Vec<_>>()
+        };
+        found = found.iter().flat_map(inside).collect();
+    }
+    found
+}
+
+pub fn read_config(file: &Path, home: &Path, seen: &mut std::collections::HashSet<PathBuf>) -> String {
+    let mut out = String::new();
+    if !file.is_file() || !seen.insert(file.to_path_buf()) {
+        return out;
+    }
+    for line in String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).lines() {
+        match line.trim().split_once(|c: char| c.is_whitespace() || c == '=') {
+            Some((word, rest)) if word.eq_ignore_ascii_case("include") => {
+                let files = words(rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=')).into_iter().flat_map(|p| included(&p, home));
+                files.for_each(|f| out.push_str(&read_config(&f, home, seen)));
+            }
+            _ => out.extend([line, "\n"]),
+        }
+    }
+    out
+}
+
 pub fn config_hosts(text: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for line in text.lines().map(str::trim) {
@@ -802,6 +851,21 @@ pub(crate) mod tests {
         let out = sh_print(&sh, &format!("chmod +x {fake}; export SHELL={fake}\n{}\n", login_script(&join(&posix(&dir), odd))));
         assert!(String::from_utf8_lossy(&out).trim().ends_with(odd), "{}", String::from_utf8_lossy(&out));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssh_config_follows_include_lines() {
+        let home = temp("config");
+        let ssh = home.join(".ssh");
+        std::fs::create_dir_all(ssh.join("conf.d")).unwrap();
+        std::fs::write(ssh.join("config"), "Include conf.d/*.conf \"~/my hosts\"\ninclude=missing\nHost main\n").unwrap();
+        std::fs::write(ssh.join("conf.d/b.conf"), "Host two\n").unwrap();
+        std::fs::write(ssh.join("conf.d/a.conf"), "Host one\nInclude config\n").unwrap();
+        std::fs::write(ssh.join("conf.d/skip.txt"), "Host no\n").unwrap();
+        std::fs::write(home.join("my hosts"), "Host three\n").unwrap();
+        let text = read_config(&ssh.join("config"), &home, &mut Default::default());
+        assert_eq!(config_hosts(&text), ["one", "two", "three", "main"]);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

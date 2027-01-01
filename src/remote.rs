@@ -363,6 +363,7 @@ struct Row {
 pub struct Remote {
     links: Vec<Link>,
     config: Option<Vec<String>>,
+    config_read: Option<std::time::Instant>,
     files: Vec<File>,
     forwards: Vec<Forward>,
     pub(crate) tunnels: crate::tunnel::Tunnels,
@@ -385,6 +386,7 @@ impl Default for Remote {
         Self {
             links: vec![],
             config: None,
+            config_read: None,
             files: vec![],
             forwards: vec![],
             tunnels: Default::default(),
@@ -482,9 +484,9 @@ impl Remote {
     }
 
     fn load_config(&mut self) {
-        if self.config.is_none() {
-            let file = dirs::home_dir().map(|h| h.join(".ssh").join("config"));
-            self.config = Some(proto::config_hosts(&file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default()));
+        if self.config.is_none() || self.config_read.is_some_and(|at| at.elapsed().as_secs() >= 2) {
+            let text = dirs::home_dir().map(|home| proto::read_config(&home.join(".ssh").join("config"), &home, &mut HashSet::new()));
+            (self.config, self.config_read) = (Some(proto::config_hosts(&text.unwrap_or_default())), Some(std::time::Instant::now()));
         }
     }
 
