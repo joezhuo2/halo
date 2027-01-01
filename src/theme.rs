@@ -433,8 +433,11 @@ mod tests {
                     dirs.push(path);
                     continue;
                 }
+                if path.ends_with("tests.rs") {
+                    continue;
+                }
                 let text = std::fs::read_to_string(&path).unwrap();
-                let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+                let code = text.split("mod tests {").next().unwrap_or_default();
                 for found in literal.captures_iter(code).flatten() {
                     if found[2].parse::<f32>().is_ok_and(|size| size < 20.0) && !code[..found.get(0).unwrap().start()].ends_with("Spinner::new()") {
                         stray.push(format!("{}: {}", path.display(), &found[0]));
