@@ -115,7 +115,7 @@ impl EventListener for Proxy {
         match event {
             TermEvent::Title(title) => *self.shared.title.lock().unwrap() = Some(title),
             TermEvent::ResetTitle => *self.shared.title.lock().unwrap() = None,
-            TermEvent::ChildExit(status) => *self.shared.code.lock().unwrap() = status.code(),
+            TermEvent::ChildExit(status) => *self.shared.code.lock().unwrap() = Some(code_of(status)),
             TermEvent::Exit => self.shared.exited.store(true, Ordering::Relaxed),
             TermEvent::Bell => drop(self.shared.bells.fetch_add(1, Ordering::Relaxed)),
             TermEvent::PtyWrite(text) => return self.reply(text),
@@ -124,6 +124,14 @@ impl EventListener for Proxy {
         }
         self.ctx.request_repaint();
     }
+}
+
+fn code_of(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap_or(-1)
 }
 
 enum Choice {
@@ -635,7 +643,7 @@ impl Terminal {
     }
 
     pub fn exit_code(&self) -> Option<i32> {
-        (!self.is_alive()).then(|| self.shared.code.lock().unwrap().unwrap_or(0))
+        (!self.is_alive()).then(|| self.shared.code.lock().unwrap().unwrap_or(-1))
     }
 
     pub fn written(&self) -> u64 {

@@ -890,3 +890,15 @@ fn accents_and_underlined_blanks_are_drawn_and_accents_are_found() {
     let found = crate::terminal_find::search(&text, "e\u{301}t", false, false, false).unwrap();
     assert_eq!(crate::terminal_find::segments(&cells, found[0]), [(cells[found[0].0].0, 0, 2)]);
 }
+
+#[test]
+fn a_program_that_did_not_end_by_itself_is_not_a_success() {
+    #[cfg(unix)]
+    assert_eq!([2, 0, 3 << 8].map(|raw| code_of(std::os::unix::process::ExitStatusExt::from_raw(raw))), [130, 0, 3]);
+    #[cfg(windows)]
+    assert_eq!([0, 3].map(|raw| code_of(std::os::windows::process::ExitStatusExt::from_raw(raw))), [0, 3]);
+    let screen = Screen::new();
+    assert_eq!(screen.terminal.exit_code(), None);
+    screen.terminal.shared.exited.store(true, Ordering::Relaxed);
+    assert_eq!(screen.terminal.exit_code(), Some(-1));
+}
