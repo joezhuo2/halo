@@ -23,6 +23,13 @@ fn port_in(line: &str) -> Option<u16> {
     after("port ").and_then(digits).or_else(|| line.rmatch_indices(':').find_map(|(i, _)| digits(&line[i + 1..])))
 }
 
+fn wrong_word(line: &str, output: &[&str]) -> Option<(usize, usize)> {
+    let typo = output.iter().find_map(|l| Some(l.strip_prefix("git: '")?.split_once("' is not a git command")?.0)).filter(|t| !t.is_empty())?;
+    let alone = |&(at, _): &(usize, &str)| line[..at].chars().next_back().is_none_or(char::is_whitespace) && line[at + typo.len()..].chars().next().is_none_or(char::is_whitespace);
+    let (at, _) = line.match_indices(typo).filter(alone).min_by_key(|(at, _)| !line[..*at].trim_end().ends_with("git"))?;
+    Some((at, at + typo.len()))
+}
+
 pub fn find(line: &str, output: &str) -> Vec<(String, Fix)> {
     let mut fixes = vec![];
     let lines: Vec<&str> = output.lines().map(str::trim).collect();
@@ -32,11 +39,10 @@ pub fn find(line: &str, output: &str) -> Vec<(String, Fix)> {
     if output.contains("is not a git command")
         && !line.contains('\n')
         && let Some(at) = lines.iter().position(|l| l.starts_with("The most similar command"))
+        && let Some((start, end)) = wrong_word(line, &lines)
     {
-        let words: Vec<&str> = line.split_whitespace().collect();
         for similar in lines[at + 1..].iter().take_while(|l| name(l)).take(3) {
-            let fixed: Vec<&str> = words.iter().enumerate().map(|(i, w)| if i == 1 { *similar } else { *w }).collect();
-            let fixed = fixed.join(" ");
+            let fixed = [&line[..start], similar, &line[end..]].concat();
             fixes.push((format!("Run: {fixed}"), Fix::Run(fixed)));
         }
     }
@@ -70,6 +76,21 @@ mod tests {
         assert_eq!(find("npm start", busy), vec![("Free port 3000".into(), Fix::FreePort(3000))]);
         assert_eq!(port_in("OSError: [Errno 98] Address already in use on port 8000"), Some(8000));
         assert!(find("ls", "a\nb\n").is_empty());
+    }
+
+    #[test]
+    fn the_mistyped_git_command_is_replaced_where_it_stands() {
+        let typo = "git: 'stauts' is not a git command. See 'git --help'.\n\nThe most similar command is\n\tstatus\n";
+        let fixed = |line: &str| find(line, typo).into_iter().map(|(_, fix)| fix).collect::<Vec<_>>();
+        for (line, want) in [
+            ("cd repo && git stauts", "cd repo && git status"),
+            ("git -C repo stauts -s", "git -C repo status -s"),
+            ("echo stauts  'a  b' && git stauts", "echo stauts  'a  b' && git status"),
+            ("g stauts", "g status"),
+        ] {
+            assert_eq!(fixed(line), vec![Fix::Run(want.into())]);
+        }
+        assert!(fixed("git st").is_empty(), "an alias that fails is not in the line");
     }
 
     #[test]
