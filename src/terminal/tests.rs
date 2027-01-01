@@ -902,3 +902,44 @@ fn a_program_that_did_not_end_by_itself_is_not_a_success() {
     screen.terminal.shared.exited.store(true, Ordering::Relaxed);
     assert_eq!(screen.terminal.exit_code(), Some(-1));
 }
+
+fn panel_of(shapes: &[usize]) -> (BottomPanel, Settings, egui::Context) {
+    let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    let settings = Settings { terminals: vec![ShellProfile { name: "test".into(), program: shell.into(), args: vec![] }], default_terminal: "test".into(), ..Settings::default() };
+    let (mut panel, ctx) = (BottomPanel::new(), egui::Context::default());
+    for panes in shapes {
+        panel.exec(&Command::NewTerminal, &settings, None, &ctx);
+        (1..*panes).for_each(|_| _ = panel.exec(&Command::SplitTerminal, &settings, None, &ctx));
+    }
+    (panel, settings, ctx)
+}
+
+fn draw(panel: &mut BottomPanel, settings: &Settings, ctx: &egui::Context, events: Vec<Event>) {
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 400.0));
+    let input = egui::RawInput { screen_rect: Some(area), events, focused: true, ..Default::default() };
+    ctx.run_ui(input, |ui| {
+        panel.blur();
+        panel.body(ui, area, PanelTab::Terminal, &Theme::dark(), settings, None, &Lsp::default(), &[], None, &mut vec![]);
+    })
+    .textures_delta
+    .clear();
+}
+
+#[test]
+fn the_active_terminal_stays_active_when_an_earlier_one_ends() {
+    let (mut panel, settings, ctx) = panel_of(&[1, 3, 1]);
+    (panel.active, panel.groups[1].active) = (1, 2);
+    let active = panel.active_pane().unwrap().id;
+    for (g, p) in [(0, 0), (0, 1)] {
+        panel.groups[g].panes[p].shared.exited.store(true, Ordering::Relaxed);
+        panel.groups[g].panes[p].shared.entered.store(true, Ordering::Relaxed);
+        *panel.groups[g].panes[p].shared.code.lock().unwrap() = Some(0);
+        draw(&mut panel, &settings, &ctx, vec![]);
+        assert_eq!(panel.active_pane().unwrap().id, active);
+    }
+    let first = panel.groups[0].panes[0].id;
+    panel.kill_task(first);
+    assert_eq!((panel.active_pane().unwrap().id, panel.groups.len()), (active, 2));
+    panel.exec(&Command::KillTerminal, &settings, None, &ctx);
+    assert_eq!((panel.active, panel.groups.len()), (0, 1));
+}

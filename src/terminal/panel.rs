@@ -103,7 +103,7 @@ pub(super) fn default_profile(settings: &Settings, cwd: Option<&Path>) -> Option
 pub struct BottomPanel {
     pub tab: PanelTab,
     pub(super) groups: Vec<Group>,
-    active: usize,
+    pub(super) active: usize,
     next_id: u64,
     pub(super) started: bool,
     error: Option<String>,
@@ -349,9 +349,7 @@ impl BottomPanel {
     }
 
     pub fn leave_folder(&mut self) {
-        for group in &mut self.groups {
-            group.panes.retain(|p| p.task.is_some() || busy(p));
-        }
+        self.keep(|p| p.task.is_some() || busy(p));
         self.prune();
         self.started = false;
     }
@@ -373,9 +371,8 @@ impl BottomPanel {
     }
 
     pub fn kill_task(&mut self, id: u64) {
-        if let Some((g, p)) = self.task_position(|t| t.id == id) {
-            self.groups[g].panes.remove(p);
-            self.prune();
+        if let Some(at) = self.task_position(|t| t.id == id) {
+            self.remove(at);
         }
     }
 
@@ -399,25 +396,46 @@ impl BottomPanel {
     }
 
     fn kill_active(&mut self) {
-        if let Some(group) = self.groups.get_mut(self.active)
+        if let Some(group) = self.groups.get(self.active)
             && group.active < group.panes.len()
         {
-            group.panes.remove(group.active).kill();
-            group.active = group.active.saturating_sub(1);
-            if let Some(pane) = group.panes.get_mut(group.active) {
-                pane.focus();
+            let others = group.panes.len() > 1;
+            self.remove((self.active, group.active)).kill();
+            if others {
+                self.focus();
             }
         }
         self.prune();
     }
 
-    fn prune(&mut self) {
-        for group in &mut self.groups {
-            group.panes.retain(|p| p.is_alive() || p.task.is_some());
-            group.active = group.active.min(group.panes.len().saturating_sub(1));
+    fn remove(&mut self, (g, p): (usize, usize)) -> Terminal {
+        let group = &mut self.groups[g];
+        let pane = group.panes.remove(p);
+        if p <= group.active {
+            group.active = group.active.saturating_sub(1);
         }
+        self.prune();
+        pane
+    }
+
+    fn prune(&mut self) {
+        self.keep(|p| p.is_alive() || p.task.is_some());
+    }
+
+    fn keep(&mut self, mut stays: impl FnMut(&mut Terminal) -> bool) {
+        for group in &mut self.groups {
+            let (mut at, mut gone) = (0, 0);
+            group.panes.retain_mut(|pane| {
+                let stay = stays(pane);
+                gone += usize::from(!stay && at < group.active);
+                at += 1;
+                stay
+            });
+            group.active = (group.active - gone).min(group.panes.len().saturating_sub(1));
+        }
+        let gone = self.groups.iter().take(self.active).filter(|g| g.panes.is_empty()).count();
         self.groups.retain(|g| !g.panes.is_empty());
-        self.active = self.active.min(self.groups.len().saturating_sub(1));
+        self.active = (self.active - gone).min(self.groups.len().saturating_sub(1));
     }
 
     pub(super) fn active_pane(&mut self) -> Option<&mut Terminal> {
@@ -441,10 +459,8 @@ impl BottomPanel {
     }
 
     pub fn take_active(&mut self) -> Option<Terminal> {
-        let group = self.groups.get_mut(self.active).filter(|g| g.panes.get(g.active).is_some_and(|p| p.task.is_none()))?;
-        let pane = group.panes.remove(group.active);
-        self.prune();
-        Some(pane)
+        let group = self.groups.get(self.active).filter(|g| g.panes.get(g.active).is_some_and(|p| p.task.is_none()))?;
+        Some(self.remove((self.active, group.active)))
     }
 
     pub fn adopt(&mut self, mut terminal: Terminal) {
@@ -760,9 +776,8 @@ impl BottomPanel {
                     }
                 });
             });
-            if let Some((index, at)) = kill {
-                self.groups[index].panes.remove(at).kill();
-                self.prune();
+            if let Some(at) = kill {
+                self.remove(at).kill();
             }
         }
 
