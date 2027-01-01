@@ -6,12 +6,14 @@ fn confirm(ctx: &egui::Context, id: &str, title: &str, text: &str, ok: RichText)
     })
 }
 
+pub(super) fn open_dir(root: &Path, tab: &OpenTab) -> String {
+    let dir = tab.path.as_deref().and_then(Path::parent).map(|p| p.strip_prefix(root).unwrap_or(p));
+    dir.map(|d| d.to_string_lossy().replace('\\', "/")).unwrap_or_default()
+}
+
 impl Explorer {
     pub(super) fn open_editors(&mut self, ui: &mut Ui, theme: &Theme, root: &Path, tabs: &[Vec<OpenTab>], tree: bool, cmds: &mut Vec<Command>) {
-        let dir_of = |tab: &OpenTab| {
-            let dir = tab.path.as_deref().and_then(Path::parent).map(|p| p.strip_prefix(root).unwrap_or(p));
-            dir.map(|d| d.to_string_lossy().replace('\\', "/")).unwrap_or_default()
-        };
+        let dir_of = |tab: &OpenTab| open_dir(root, tab);
         let tabs: Vec<Vec<&OpenTab>> = tabs.iter().map(|group| {
             let mut sorted: Vec<&OpenTab> = group.iter().collect();
             if tree {
@@ -128,10 +130,8 @@ impl Explorer {
     }
 
     pub(super) fn filter_box(&mut self, ui: &mut Ui, theme: &Theme, area: Rect, action: &mut Option<Action>) {
-        let rect = Rect::from_min_size(pos2(area.right() - 248.0, area.top() + 4.0), vec2(240.0, 26.0));
-        if rect.left() < area.left() {
-            return;
-        }
+        let width = (area.width() - 16.0).clamp(0.0, 240.0);
+        let rect = Rect::from_min_size(pos2(area.right() - 8.0 - width, area.top() + 4.0), vec2(width, 26.0));
         ui.painter().rect_filled(rect, 4, theme.raised);
         ui.painter().rect_stroke(rect, 4, Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).layout(Layout::right_to_left(Align::Center)), |ui| {

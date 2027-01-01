@@ -59,13 +59,14 @@ impl Lister {
             self.chain(dir, &mut peeked);
             return (vec![], peeked);
         }
-        let modified = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
-        let entries = self.read_dir(dir, limit);
-        let folders = || entries.iter().filter(|e| e.is_dir);
-        if compact && folders().count() <= PEEKS {
-            folders().for_each(|e| self.chain(&e.path, &mut peeked));
+        let found = self.list(dir);
+        if let Found::Read(_, entries) = &found {
+            let folders = || entries.iter().filter(|e| e.is_dir);
+            if compact && folders().count() <= PEEKS {
+                folders().for_each(|e| self.chain(&e.path, &mut peeked));
+            }
         }
-        (vec![(dir.to_path_buf(), Found::Read(modified, entries))], peeked)
+        (vec![(dir.to_path_buf(), found)], peeked)
     }
 
     fn chain(&self, dir: &Path, peeked: &mut HashMap<PathBuf, Vec<Entry>>) {
@@ -476,6 +477,10 @@ pub fn state_color(theme: &Theme, state: Option<FileState>) -> Color32 {
     }
 }
 
+fn strongest(own: Option<FileState>, nested: impl Iterator<Item = FileState>) -> Option<FileState> {
+    nested.filter(|state| *state != FileState::Ignored).chain(own).max_by_key(|state| state.strength())
+}
+
 pub fn name_color(theme: &Theme, severity: Option<u8>, state: Option<FileState>) -> Color32 {
     match severity {
         Some(1) => theme.error,
@@ -574,9 +579,13 @@ impl Explorer {
     }
 
     pub fn set_roots(&mut self, roots: Vec<PathBuf>, names: Vec<String>, title: Option<String>) {
-        if title.is_none() || !roots.iter().any(|r| self.roots.iter().any(|(p, _)| p == r)) {
-            *self = Self { background: self.background, ..Self::new() };
+        if title.is_none() && self.title.is_none() || !roots.iter().any(|r| self.roots.iter().any(|(p, _)| p == r)) {
+            *self = Self { background: self.background, work: std::mem::take(&mut self.work), ..Self::new() };
         }
+        let kept = |path: &PathBuf| roots.iter().any(|r| path.starts_with(r));
+        self.expanded.retain(kept);
+        self.children.retain(|path, _| kept(path));
+        self.peeked.retain(|path, _| kept(path));
         let added: Vec<PathBuf> = roots.iter().filter(|r| self.title.is_none() || !self.roots.iter().any(|(p, _)| p == *r)).cloned().collect();
         self.root = roots.first().filter(|_| title.is_none()).cloned();
         self.roots = roots.into_iter().zip(names).collect();
@@ -740,7 +749,7 @@ impl Explorer {
     }
 
     fn scanned(&mut self) {
-        self.flipped.retain(|p| p.parent().is_some_and(|d| self.children.contains_key(d) || self.loading.contains(d)));
+        self.flipped.retain(|p| p.parent().and_then(|dir| self.children.get(dir)).is_none_or(|entries| entries.iter().any(|e| e.path == *p)));
         self.dirty = true;
     }
 
@@ -857,8 +866,17 @@ impl Explorer {
         self.rows.iter().position(|r| r.holds(path))
     }
 
+    fn filtering(&self) -> bool {
+        self.filter.active() && self.filter.hide
+    }
+
     fn is_open(&self, dir: &Path) -> bool {
-        self.expanded.contains(dir) || (self.filter.active() && self.filter.hide && self.children.contains_key(dir))
+        self.expanded.contains(dir) || (self.filtering() && self.children.contains_key(dir))
+    }
+
+    fn chain_of(&self, dir: &Path) -> Vec<PathBuf> {
+        let chain = self.rows.iter().find(|r| r.path == *dir).map(|r| r.chain.clone()).unwrap_or_default();
+        if chain.is_empty() { vec![dir.to_path_buf()] } else { chain }
     }
 
     fn build(&mut self) {
@@ -902,17 +920,15 @@ impl Explorer {
     }
 
     fn prune_selection(&mut self) {
-        if self.filter.active() {
-            return;
-        }
         let rows = std::mem::take(&mut self.rows);
         let shown: HashSet<&Path> = rows.iter().flat_map(|r| r.chain.iter().chain([&r.path])).map(PathBuf::as_path).collect();
         let loading = &self.loading;
         let visible = |p: &Path| shown.contains(p) || !loading.is_empty() && p.ancestors().skip(1).any(|dir| loading.contains(dir));
         self.sel.paths.retain(|p| visible(p));
         if let Some(cursor) = self.sel.cursor.clone() && !visible(&cursor) {
-            match rows.iter().rev().find(|r| cursor.starts_with(&r.path)).map(|r| r.path.clone()) {
+            match rows.iter().rev().filter(|_| !self.filtering()).find(|r| cursor.starts_with(&r.path)).map(|r| r.path.clone()) {
                 Some(path) => self.sel.set(path),
+                None if self.filtering() => self.sel.cursor = self.sel.paths.last().cloned(),
                 None => self.sel.clear(),
             }
         }
@@ -961,7 +977,7 @@ impl Explorer {
     }
 
     fn opened(&self, row: &Row) -> bool {
-        if row.is_dir { self.expanded.contains(&row.path) } else { !row.kids.is_empty() && self.group_open(&row.path) }
+        if row.is_dir { self.is_open(&row.path) } else { !row.kids.is_empty() && (self.filtering() || self.group_open(&row.path)) }
     }
 
     fn push_entry(&mut self, entries: &[Entry], nested: &[Vec<usize>], i: usize, depth: usize, rows: &mut Vec<Row>) {
@@ -1003,7 +1019,7 @@ impl Explorer {
             kids.push(entries[k].path.clone());
             stack.extend(&nested[k]);
         }
-        let open = !kids.is_empty() && (self.group_open(&entry.path) || self.filter.active() && self.filter.hide);
+        let open = !kids.is_empty() && (self.filtering() || self.group_open(&entry.path));
         rows.push(Row { path: last.clone(), name, depth, is_dir: entry.is_dir, editing, chain, kids, ..Row::default() });
         if entry.is_dir && self.is_open(&last) {
             self.load(&last);
@@ -1145,21 +1161,29 @@ impl Explorer {
         if self.dirty {
             self.build();
         }
-        let group = dir.as_ref().and_then(|d| self.rows.iter().find(|r| r.path == *d)).is_some_and(|r| !r.is_dir && !r.kids.is_empty());
+        let row = dir.as_ref().and_then(|d| self.rows.iter().find(|r| r.path == *d));
+        let group = row.is_some_and(|r| !r.is_dir && !r.kids.is_empty());
+        if let Some(path) = dir.as_ref().filter(|_| self.filtering() && row.is_some_and(|r| self.opened(r))) {
+            return self.sel.set(path.clone());
+        }
         let opening = dir.as_ref().is_some_and(|d| if group { !self.group_open(d) } else { !self.expanded.contains(d) });
         let elapsed = self.animation.as_ref().filter(|a| a.dir == dir).map_or(0.0, |a| {
             let t = a.progress(now);
             f64::from(if opening { t } else { 1.0 - t }) * FOLDER_TIME
         });
+        let chain = dir.as_ref().map(|d| self.chain_of(d)).unwrap_or_default();
         let outgoing = if opening { vec![] } else { std::mem::take(&mut self.rows) };
         if let Some(path) = &dir {
             self.sel.set(path.clone());
             if group {
                 toggle(&mut self.flipped, path.clone());
             } else if opening {
-                self.expand(path);
+                if self.failed.remove(path) {
+                    self.children.remove(path);
+                }
+                chain.iter().for_each(|dir| self.expand(dir));
             } else {
-                self.expanded.remove(path);
+                chain.iter().for_each(|dir| _ = self.expanded.remove(dir));
             }
         } else {
             self.expanded.clear();
@@ -1298,6 +1322,7 @@ impl Explorer {
                 continue;
             }
             if done.done.is_empty() {
+                cmds.push(Command::RefreshExplorer);
                 continue;
             }
             let created: Vec<PathBuf> = done.done.iter().map(|(_, to)| to.clone()).collect();
@@ -1324,7 +1349,7 @@ impl Explorer {
     fn apply(&mut self, action: Action, ui: &Ui, cmds: &mut Vec<Command>) {
         match action {
             Action::Toggle(path) => self.toggle_folders(Some(path), ui.input(|i| i.time)),
-            Action::Expand(path) => self.expand(&path),
+            Action::Expand(path) => self.chain_of(&path).iter().for_each(|dir| self.expand(dir)),
             Action::Open(path) => {
                 self.sel.set(path.clone());
                 self.last_active = Some(path.clone());
@@ -1358,6 +1383,11 @@ impl Explorer {
                 self.filter.text.clear();
                 self.focus_tree = true;
                 self.dirty = true;
+                if let Some(path) = self.sel.cursor.clone().filter(|path| self.row_of(path).is_some()) {
+                    self.parents(&path).iter().for_each(|dir| self.expand(dir));
+                    self.open_groups(&path);
+                    self.scroll_to = Some(path);
+                }
             }
             Action::Copy(text) => ui.ctx().copy_text(text),
             Action::Reveal(path) => reveal(&path),

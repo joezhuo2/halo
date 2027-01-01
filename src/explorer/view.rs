@@ -221,9 +221,12 @@ impl Explorer {
             let open = self.opened(&row);
             let folds = row.is_dir || !row.kids.is_empty();
             if pressed(Modifiers::NONE, Key::ArrowRight) && folds {
-                *action = if open { at(i + 1).map(Action::Select) } else { Some(Action::Toggle(row.path)) };
+                *action = match open {
+                    true => at(i + 1).filter(|_| self.rows[i + 1].depth > row.depth).map(Action::Select),
+                    false => Some(Action::Toggle(row.path)),
+                };
             } else if pressed(Modifiers::NONE, Key::ArrowLeft) {
-                *action = if folds && open && cursor == row.path {
+                *action = if folds && open && cursor == row.path && !self.filtering() {
                     Some(Action::Toggle(row.path))
                 } else if let Some(owner) = self.rows[..i].iter().rev().find(|r| r.depth < row.depth).filter(|r| !r.is_dir && cursor == row.path) {
                     Some(Action::Select(owner.path.clone()))
@@ -309,7 +312,9 @@ impl Explorer {
 
         let mut action = None;
         let groups = tabs.iter().filter(|g| !g.is_empty()).count();
-        let lines = tabs.iter().map(Vec::len).sum::<usize>() + if groups > 1 { groups } else { 0 };
+        let folders = |group: &Vec<OpenTab>| group.iter().map(|tab| panels::open_dir(&root, tab)).filter(|dir| !dir.is_empty()).collect::<HashSet<_>>().len();
+        let folders: usize = tabs.iter().filter(|_| settings.open_editors_tree && self.open_editors).map(folders).sum();
+        let lines = tabs.iter().map(Vec::len).sum::<usize>() + folders + if groups > 1 { groups } else { 0 };
         let open = ((lines as f32).min(OPEN_ROWS) * ROW).min(ui.available_height() * 0.5);
         let panes = [&[(self.open_editors, Some(open)), (!self.collapsed, None)][..], others].concat();
         ui::stack(ui, theme, stack, &panes, sizes, |ui, i| match i {
@@ -416,15 +421,16 @@ impl Explorer {
         if !self.collapsed {
             bg.context_menu(|ui| self.menu(ui, None, action));
         }
-        if self.focused && self.edit.is_none() {
-            ui.memory_mut(|m| {
-                m.set_focus_lock_filter(tree_id, egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, ..Default::default() });
-            });
-            self.keyboard(ui, action);
-        }
         let dragging = self.drag.is_some();
         if dragging && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.drag = None;
+        }
+        if self.focused && self.edit.is_none() {
+            let escape = self.filter.open || matches!(self.clipboard, Some((_, true)));
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(tree_id, egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, escape, ..Default::default() });
+            });
+            self.keyboard(ui, action);
         }
 
         let animation = self.animation.take();
@@ -510,7 +516,7 @@ impl Explorer {
                         let open = self.opened(row);
                         let state = match open || row.kids.is_empty() {
                             true => git.state(&row.path),
-                            false => row.kids.iter().chain([&row.path]).filter_map(|p| git.state(p)).max_by_key(|s| s.strength()),
+                            false => strongest(git.state(&row.path), row.kids.iter().filter_map(|p| git.state(p))),
                         };
                         let dimmed = if cut.iter().any(|c| row.path.starts_with(c)) { 0.45 } else { 1.0 };
                         let color = ui::with_alpha(state_color(theme, state), fade * dimmed);
