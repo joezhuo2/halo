@@ -960,7 +960,7 @@ impl Document {
     }
 
     pub fn undo(&mut self, sels: &mut Vec<Sel>) -> bool {
-        if self.cur == 0 {
+        if self.cur == 0 || self.read_only {
             return false;
         }
         let (i, node) = (self.cur, &self.nodes[self.cur]);
@@ -974,7 +974,7 @@ impl Document {
     }
 
     pub fn redo(&mut self, sels: &mut Vec<Sel>) -> bool {
-        let Some(i) = self.nodes[self.cur].next else { return false };
+        let Some(i) = self.nodes[self.cur].next.filter(|_| !self.read_only) else { return false };
         let node = &self.nodes[i];
         let line = replay(&mut self.rope, &node.t.changes, true);
         *sels = node.t.after.clone();
@@ -985,7 +985,7 @@ impl Document {
     }
 
     pub fn undo_goto(&mut self, target: usize, sels: &mut Vec<Sel>) -> bool {
-        if target >= self.nodes.len() || target == self.cur {
+        if target >= self.nodes.len() || target == self.cur || self.read_only {
             return false;
         }
         let mut path = vec![target];
