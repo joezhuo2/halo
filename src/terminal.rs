@@ -421,6 +421,8 @@ pub struct Terminal {
     recalled: usize,
     all: Option<Input>,
     interrupt: Option<(f64, usize)>,
+    #[cfg(test)]
+    sent: Mutex<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -587,6 +589,8 @@ impl Terminal {
             recalled: 0,
             all: None,
             interrupt: None,
+            #[cfg(test)]
+            sent: Mutex::default(),
         })
     }
 
@@ -711,6 +715,8 @@ impl Terminal {
 
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
         let bytes: Vec<u8> = bytes.into();
+        #[cfg(test)]
+        self.sent.lock().unwrap().extend(&bytes);
         *self.shared.typed.lock().unwrap() = Some(Instant::now());
         if bytes.last() == Some(&b'\r') {
             self.shared.entered.store(true, Ordering::Relaxed);
@@ -739,6 +745,12 @@ impl Terminal {
             let program = p.program.to_lowercase();
             program.contains("pwsh") || program.contains("powershell")
         })
+    }
+
+    fn to_prompt(&self) {
+        let mut term = self.term.lock();
+        term.selection = None;
+        term.scroll_display(Scroll::Bottom);
     }
 
     fn clear_key_selection(&mut self) {
@@ -936,6 +948,7 @@ impl Terminal {
 
     fn erase_all(&mut self) -> bool {
         let Some(input) = self.all.take() else { return false };
+        self.to_prompt();
         self.write(format!("{}{}", "\x1b[C".repeat(input.after), "\x7f".repeat(input.before + input.after)));
         true
     }
@@ -1075,6 +1088,7 @@ impl Terminal {
         self.focused = resp.has_focus();
         let now = ui.input(|i| i.time);
         let mode = *self.term.lock().mode();
+        let program_keys = mode.intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE);
         let mut step = 0;
 
         if ui.input(|i| i.pointer.any_pressed()) {
@@ -1111,16 +1125,17 @@ impl Terminal {
                     }
                     Event::Text(_) | Event::Paste(_) if self.erase_all() => self.clear_key_selection(),
                     Event::Key { key: key @ (Key::ArrowLeft | Key::ArrowRight), pressed: true, modifiers, .. }
-                        if modifiers.shift && !modifiers.alt && !self.shell_selects() =>
+                        if modifiers.shift && !modifiers.alt && !program_keys && !self.shell_selects() =>
                     {
                         self.select_by_key(*key == Key::ArrowRight, modifiers.ctrl);
                         continue;
                     }
+                    Event::Key { key, pressed: true, modifiers, .. } if encode_key(*key, *modifiers, false, false).is_none() => {}
                     Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Cut => self.clear_key_selection(),
                     _ => {}
                 }
                 if let Event::Key { key, pressed: true, modifiers, .. } = &event {
-                    if *key == Key::Space && modifiers.ctrl && !modifiers.shift && !modifiers.alt && look.suggest {
+                    if *key == Key::Space && modifiers.ctrl && !modifiers.shift && !modifiers.alt && look.suggest && self.input().is_some() {
                         self.force_suggest = true;
                         continue;
                     }
@@ -1128,11 +1143,11 @@ impl Terminal {
                         self.open_fixes(None);
                         continue;
                     }
-                    let (mut chosen, mut close) = (None, false);
+                    let (mut chosen, mut close, recalled) = (None, false, self.recalled > 0);
                     if let Some(pick) = self.pick.as_mut().filter(|_| modifiers.is_none()) {
                         let last = pick.rows.len().saturating_sub(1);
                         match key {
-                            Key::ArrowDown => pick.selected = Some(pick.selected.map_or(0, |s| (s + 1).min(last))),
+                            Key::ArrowDown if !recalled || pick.fixes || pick.selected.is_some() => pick.selected = Some(pick.selected.map_or(0, |s| (s + 1).min(last))),
                             Key::ArrowUp if pick.selected.is_some() => pick.selected = pick.selected.map(|s| s.saturating_sub(1)),
                             Key::Escape => close = true,
                             Key::Tab => chosen = Some(pick.selected.unwrap_or(0)),
@@ -1158,8 +1173,14 @@ impl Terminal {
                     }
                 }
                 match event {
-                    Event::Text(text) => self.write(text),
-                    Event::Paste(text) => self.paste(&text),
+                    Event::Text(text) => {
+                        self.to_prompt();
+                        self.write(text);
+                    }
+                    Event::Paste(text) => {
+                        self.to_prompt();
+                        self.paste(&text);
+                    }
                     Event::Copy => {
                         let selection = self.selection();
                         self.recalled = 0;
@@ -1169,17 +1190,25 @@ impl Terminal {
                                 ctx.copy_text(text);
                                 self.term.lock().selection = None;
                             }
-                            None if !self.shell_selects() && self.caret_to_end(|_| true) => self.interrupt = Some((now + 1.0, usize::MAX)),
-                            None => self.write([3u8]),
+                            None => {
+                                self.to_prompt();
+                                match !self.shell_selects() && self.caret_to_end(|_| true) {
+                                    true => self.interrupt = Some((now + 1.0, usize::MAX)),
+                                    false => self.write([3u8]),
+                                }
+                            }
                         }
                     }
-                    Event::Cut => self.write([0x18u8]),
+                    Event::Cut => {
+                        self.to_prompt();
+                        self.write([0x18u8]);
+                    }
                     Event::Key { key: Key::F, pressed: true, modifiers, .. } if modifiers.command && !modifiers.alt => {
                         self.find.show();
                         continue;
                     }
                     Event::Key { key: key @ (Key::ArrowUp | Key::ArrowDown), pressed: true, modifiers, .. }
-                        if modifiers.command && !modifiers.shift && !modifiers.alt && self.integration.lock().unwrap().seen =>
+                        if modifiers.command && !modifiers.shift && !modifiers.alt && !program_keys && self.integration.lock().unwrap().seen =>
                     {
                         self.scroll_to_command(key == Key::ArrowDown);
                         continue;
@@ -1191,7 +1220,7 @@ impl Terminal {
                     Event::Key { key: Key::ArrowDown, pressed: true, modifiers, .. }
                         if modifiers.is_none() && self.recalled == 0 && self.caret_to_end(|i| i.last) =>
                     {
-                        self.term.lock().scroll_display(Scroll::Bottom);
+                        self.to_prompt();
                     }
                     Event::Key { key, pressed: true, modifiers, .. } => {
                         match key {
@@ -1202,8 +1231,8 @@ impl Terminal {
                             _ => {}
                         }
                         if let Some(bytes) = encode_key(key, modifiers, mode.contains(TermMode::APP_CURSOR), self.windows_word_erase) {
+                            self.to_prompt();
                             self.write(bytes);
-                            self.term.lock().scroll_display(Scroll::Bottom);
                         }
                     }
                     _ => continue,

@@ -673,3 +673,129 @@ fn runs_lines_in_one_reused_terminal_and_mirrors_them() {
     let spaced = default_profile(&settings, Some(Path::new(r"\\wsl.localhost\Ubuntu\home\my app"))).unwrap();
     assert_eq!(spaced.args[3], if cfg!(windows) { "\"/home/my app\"" } else { "/home/my app" });
 }
+
+struct Screen {
+    ctx: egui::Context,
+    terminal: Terminal,
+}
+
+impl Screen {
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        let terminal = Terminal::spawn(1, "test", if cfg!(windows) { "cmd.exe" } else { "sh" }, &[], None, ctx.clone()).unwrap();
+        let mut screen = Self { ctx, terminal };
+        (0..3).for_each(|_| drop(screen.frame(vec![])));
+        assert!(wait_for(|| !screen.terminal.text().is_empty()));
+        std::thread::sleep(Duration::from_millis(300));
+        screen
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> egui::PlatformOutput {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, focused: true, ..Default::default() };
+        let mut out = self.ctx.run_ui(input, |ui| self.terminal.ui(ui, &Theme::dark(), 14.0, &mut vec![]));
+        out.textures_delta.clear();
+        out.platform_output
+    }
+
+    fn sends(&mut self, events: Vec<Event>) -> String {
+        self.terminal.sent.lock().unwrap().clear();
+        self.frame(events);
+        String::from_utf8(std::mem::take(&mut *self.terminal.sent.lock().unwrap())).unwrap()
+    }
+
+    fn print(&self, text: &str) {
+        crate::terminal_restore::print(&mut self.terminal.term.lock(), text);
+    }
+
+    fn prompt(&self, typed: &str) {
+        self.print("\r\n$ ");
+        let (row, column) = {
+            let term = self.terminal.term.lock();
+            (term.history_size() as i64 + term.grid().cursor.point.line.0 as i64, term.grid().cursor.point.column.0)
+        };
+        let mut integration = self.terminal.integration.lock().unwrap();
+        integration.seen = true;
+        let row = row + integration.dropped;
+        integration.commands = vec![Record { prompt: row, command: Some(row), column, ..Default::default() }];
+        drop(integration);
+        self.print(typed);
+    }
+
+    fn at(&self, column: f32, row: f32) -> Pos2 {
+        let (resp, cell) = self.terminal.hit.as_ref().unwrap();
+        resp.rect.min + vec2(column * cell.x, row * cell.y)
+    }
+
+    fn select(&self, text: &str) {
+        let term = &mut *self.terminal.term.lock();
+        let rows = grid_rows(term, 0, term.bottommost_line().0);
+        let found = |row: &[char]| row.iter().collect::<String>().find(text);
+        let (row, from) = rows.iter().enumerate().find_map(|(r, (row, _))| Some((r, found(row)?))).unwrap();
+        let mut selection = Selection::new(SelectionType::Simple, Point::new(Line(row as i32), Column(from)), Side::Left);
+        selection.update(Point::new(Line(row as i32), Column(from + text.len() - 1)), Side::Right);
+        term.selection = Some(selection);
+    }
+}
+
+fn press(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+}
+
+const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
+
+fn letter(key: Key, text: &str) -> Vec<Event> {
+    vec![press(key, Modifiers::NONE), Event::Text(text.into())]
+}
+
+#[test]
+fn typing_replaces_the_selected_line_and_ends_an_output_selection() {
+    let mut screen = Screen::new();
+    screen.prompt("echo hi");
+    screen.frame(vec![press(Key::A, CTRL)]);
+    assert_eq!(screen.terminal.selection().as_deref(), Some("echo hi"));
+    assert_eq!(screen.sends(letter(Key::L, "l")), format!("{}l", "\x7f".repeat(7)));
+    assert!(screen.terminal.term.lock().selection.is_none());
+
+    screen.select("echo");
+    screen.frame(letter(Key::X, "x"));
+    let copied = screen.frame(vec![Event::Copy]).commands;
+    assert!(copied.is_empty() && screen.terminal.selection().is_none(), "typing ends the selection, so Ctrl+C interrupts");
+}
+
+#[test]
+fn typing_and_pasting_return_to_the_prompt() {
+    let mut screen = Screen::new();
+    screen.print(&"line\r\n".repeat(200));
+    for event in [Event::Text("x".into()), Event::Paste("x".into()), Event::Cut, Event::Copy] {
+        screen.terminal.term.lock().scroll_display(Scroll::Delta(20));
+        screen.frame(vec![event]);
+        assert_eq!(screen.terminal.term.lock().grid().display_offset(), 0);
+    }
+}
+
+#[test]
+fn full_screen_programs_get_their_keys() {
+    let mut screen = Screen::new();
+    let keys = || vec![press(Key::ArrowLeft, Modifiers::SHIFT), press(Key::ArrowUp, CTRL), press(Key::Space, CTRL)];
+    screen.prompt("echo hi");
+    assert_eq!(screen.sends(keys()[..1].to_vec()), "");
+    assert!(screen.terminal.selection().is_some());
+    assert_eq!(screen.sends(keys()), "");
+    screen.print("\x1b[?1049h");
+    assert_eq!(screen.sends(keys()), "\x1b[1;2D\x1b[1;5A\0");
+}
+
+#[test]
+fn down_stays_in_the_history_while_suggestions_show() {
+    let mut screen = Screen::new();
+    screen.prompt("echo hi");
+    screen.frame(vec![]);
+    let pick = || Pick { rows: vec![("a".into(), "", "", Choice::Fix(Fix::Run("a".into())))], selected: None, reveal: false, fixes: false, at: None };
+    screen.terminal.pick = Some(pick());
+    assert_eq!(screen.sends(vec![press(Key::ArrowUp, Modifiers::NONE)]), "\x1b[A");
+    screen.terminal.pick = Some(pick());
+    assert_eq!(screen.sends(vec![press(Key::ArrowDown, Modifiers::NONE)]), "\x1b[B");
+    screen.terminal.pick = Some(pick());
+    assert_eq!(screen.sends(vec![press(Key::ArrowDown, Modifiers::NONE)]), "");
+    assert_eq!(screen.terminal.pick.as_ref().unwrap().selected, Some(0));
+}
