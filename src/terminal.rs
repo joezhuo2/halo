@@ -1071,7 +1071,9 @@ impl Terminal {
         if (cols, rows) != self.size {
             self.size = (cols, rows);
             self.clear_key_selection();
-            self.term.lock().resize(Size { cols, rows });
+            let mut term = self.term.lock();
+            self.integration.lock().unwrap().resize(&mut term, Size { cols, rows });
+            drop(term);
             let window = WindowSize { num_lines: rows as u16, num_cols: cols as u16, cell_width: cell.x as u16, cell_height: cell.y as u16 };
             *self.shared.window.lock().unwrap() = window;
             let _ = self.sender.send(Msg::Resize(window));

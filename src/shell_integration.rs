@@ -1,6 +1,8 @@
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::Line;
 use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, EventedReadWrite};
 use alacritty_terminal::vte::ansi::{Processor, Timeout};
@@ -199,6 +201,74 @@ impl Integration {
         }
         seen
     }
+
+    pub fn resize<T: EventListener>(&mut self, term: &mut Term<T>, size: impl Dimensions) {
+        let old = on_main(term, Rows::of);
+        term.resize(size);
+        let new = on_main(term, Rows::of);
+        let dropped = self.dropped;
+        let moved = |line: i64, column: usize| match usize::try_from(line - dropped) {
+            Ok(row) => new.find(old.place(row, column)).map_or((dropped - 1, column), |(row, column)| (dropped + row as i64, column)),
+            Err(_) => (line, column),
+        };
+        for record in &mut self.commands {
+            record.prompt = moved(record.prompt, 0).0;
+            if let Some(line) = record.command {
+                let (line, column) = moved(line, record.column);
+                (record.command, record.column) = (Some(line), column);
+            }
+            record.output = record.output.map(|line| moved(line, 0).0);
+            record.end = record.end.map(|(line, column)| moved(line, column));
+        }
+        for picture in &mut self.pictures {
+            (picture.line, picture.column) = moved(picture.line, picture.column);
+        }
+    }
+}
+
+struct Rows {
+    rows: Vec<(i64, usize, usize)>,
+    cursor: i64,
+}
+
+impl Rows {
+    fn of<T: EventListener>(term: &Term<T>) -> Self {
+        let (top, last) = (term.topmost_line(), term.last_column());
+        let (mut rows, mut line, mut before) = (vec![], 0, 0);
+        for row in top.0..=term.bottommost_line().0 {
+            let flags = term.grid()[Line(row)][last].flags;
+            let width = term.columns() - usize::from(flags.contains(Flags::LEADING_WIDE_CHAR_SPACER));
+            rows.push((line, before, width));
+            (line, before) = if flags.contains(Flags::WRAPLINE) { (line, before + width) } else { (line + 1, 0) };
+        }
+        let cursor = rows[(term.grid().cursor.point.line - top).0 as usize].0;
+        Self { rows, cursor }
+    }
+
+    fn place(&self, row: usize, column: usize) -> (i64, usize) {
+        let (line, before, _) = self.rows[row.min(self.rows.len() - 1)];
+        (line - self.cursor, before + column)
+    }
+
+    fn find(&self, (line, at): (i64, usize)) -> Option<(usize, usize)> {
+        let line = line + self.cursor;
+        let end = self.rows.partition_point(|r| r.0 < line || r.0 == line && r.1 <= at);
+        let row = end.checked_sub(1)?;
+        let (found, before, width) = self.rows[row];
+        (found == line || row + 1 == self.rows.len()).then(|| (row, (at - before.min(at)).min(width - 1)))
+    }
+}
+
+fn on_main<T: EventListener, R>(term: &mut Term<T>, read: impl Fn(&Term<T>) -> R) -> R {
+    if !term.mode().contains(TermMode::ALT_SCREEN) {
+        return read(term);
+    }
+    let (alt, selection) = (term.grid().clone(), term.selection.take());
+    term.swap_alt();
+    let found = read(term);
+    term.swap_alt();
+    (*term.grid_mut(), term.selection) = (alt, selection);
+    found
 }
 
 #[derive(Default)]
@@ -601,6 +671,46 @@ pub mod tests {
         integration.apply(Mark::Line("calc".into(), String::new()), (0, 0), Instant::now());
         integration.restored = vec!["a\rb".into(), "a\x1b[201~b".into(), "a\n\tb".into()];
         assert_eq!(integration.recent(), ["ls", "a\n\tb"]);
+    }
+
+    #[test]
+    fn marks_follow_their_text_when_the_terminal_is_resized() {
+        use alacritty_terminal::index::{Column, Point};
+        let config = alacritty_terminal::term::Config { scrolling_history: 60, ..Default::default() };
+        let mut term = Term::new(config, &Size(6, 20), alacritty_terminal::event::VoidListener);
+        let (mut pump, integration) = (Pump::default(), Mutex::new(Integration { nonce: "n1".into(), ..Default::default() }));
+        for i in 0..4 {
+            let text = format!("\x1b]633;A\x07prompt {i}> \x1b]633;B\x07run number {i} here\x1b]633;E;run {i};n1\x07\r\n\x1b]633;C\x07out {i} {}\r\nlast {i}\r\n\x1b]633;D;0\x07", "x漢".repeat(15));
+            pump.feed(&mut term, &integration, text.as_bytes());
+        }
+        pump.feed(&mut term, &integration, b"\x1b]633;A\x07prompt 4> \x1b]633;B\x07");
+        let mut integration = integration.into_inner().unwrap();
+        let check = |integration: &Integration, term: &Term<alacritty_terminal::event::VoidListener>, from: usize| {
+            let base = integration.dropped + term.history_size() as i64;
+            let after = |line: i64, column: usize| term.bounds_to_string(Point::new(Line((line - base) as i32), Column(column)), Point::new(term.bottommost_line(), term.last_column()));
+            for (i, record) in integration.commands.iter().enumerate().skip(from) {
+                assert!(after(record.prompt, 0).starts_with(&format!("prompt {i}>")), "{i}");
+                if i < 4 {
+                    assert!(after(record.command.unwrap(), record.column).starts_with("run number"), "{i}");
+                    assert!(after(record.output.unwrap(), 0).starts_with(&format!("out {i}")), "{i}");
+                    assert!(after(record.end.unwrap().0, 0).starts_with(&format!("prompt {}>", i + 1)), "{i}");
+                }
+            }
+        };
+        check(&integration, &term, 0);
+        for (rows, columns) in [(6, 13), (4, 13), (9, 31), (9, 80), (3, 80), (6, 20)] {
+            integration.resize(&mut term, Size(rows, columns));
+            check(&integration, &term, 0);
+        }
+        crate::terminal_restore::print(&mut term, "\x1b[?1049hfull");
+        integration.resize(&mut term, Size(6, 15));
+        assert!(term.bounds_to_string(Point::new(Line(0), Column(0)), Point::new(Line(5), Column(14))).contains("full"));
+        term.swap_alt();
+        check(&integration, &term, 0);
+        integration.resize(&mut term, Size(6, 4));
+        integration.resize(&mut term, Size(6, 20));
+        assert!(integration.commands[0].prompt < integration.dropped);
+        check(&integration, &term, 3);
     }
 
     #[test]
