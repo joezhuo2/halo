@@ -413,6 +413,16 @@ pub fn is_hash(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+pub fn default_remote<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+    names.clone().find(|n| *n == "origin").or_else(|| names.clone().next())
+}
+
+fn publish(top: &Path) -> Result<String, String> {
+    let names = read(top, &["remote"])?;
+    let remote = default_remote(names.lines()).ok_or("Add a remote first.")?;
+    exec(top, &["push", "-u", "--", remote, "HEAD"])
+}
+
 fn restore(top: &Path, paths: &[String]) -> Result<(), String> {
     let all = |command: &[&'static str], paths: &[String]| exec(top, &command.iter().copied().chain(paths.iter().map(String::as_str)).collect::<Vec<_>>());
     for paths in paths.chunks(PATHS) {
@@ -1133,7 +1143,7 @@ impl Git {
     }
 
     pub fn create_pr(&mut self, title: &str, body: &str) {
-        self.act(&[&["push", "-u", "origin", "HEAD"], &["gh", "pr", "create", "--title", title, "--body", body]]);
+        self.act(&[&["publish"], &["gh", "pr", "create", "--title", title, "--body", body]]);
     }
 
     pub fn stash(&mut self, pop: bool) {
@@ -1475,7 +1485,7 @@ impl Git {
     pub fn push(&mut self) {
         match self.tracking() {
             Some(_) => self.act(&[&["push"]]),
-            None => self.act(&[&["push", "-u", "origin", "HEAD"]]),
+            None => self.act(&[&["publish"]]),
         }
     }
 
@@ -1534,16 +1544,17 @@ impl Git {
 
     fn start(&mut self, steps: Vec<Vec<String>>) {
         let Some(top) = self.top().map(Path::to_path_buf) else { return };
-        self.prs_stale = steps.iter().any(|s| ["gh", "push", "pull", "fetch"].contains(&s[0].as_str()));
-        let names: Vec<&str> = steps.iter().filter_map(|s| s.first().map(String::as_str)).filter(|n| ["fetch", "pull", "push"].contains(n)).collect();
+        self.prs_stale = steps.iter().any(|s| ["gh", "publish", "push", "pull", "fetch"].contains(&s[0].as_str()));
+        let names: Vec<String> = steps.iter().filter_map(|s| s.first().map(|s| s.replace("publish", "push"))).filter(|n| ["fetch", "pull", "push"].contains(&n.as_str())).collect();
         let title = (!names.is_empty()).then(|| format!("Git {}", names.join(" + ")));
         self.job(move || tracked(title, |step| {
             for args in &steps {
-                step(format!("Git {}", args.join(" ")));
+                step(format!("Git {}", if args[0] == "publish" { "push".to_owned() } else { args.join(" ") }));
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 match args.split_first() {
                     Some((&"gh", rest)) => command("gh", &top, rest)?,
                     Some((&"markers", files)) => unmarked(&top, files)?,
+                    Some((&"publish", _)) => publish(&top)?,
                     _ => exec(&top, &args)?,
                 };
             }

@@ -657,6 +657,29 @@ fn new_folders_list_their_files_and_respect_a_hidden_untracked_setting() {
 }
 
 #[test]
+fn publishes_to_the_only_remote_and_never_reads_a_branch_as_an_option() {
+    let (dir, remote) = (repo("publish"), repo("publish-remote"));
+    exec(&remote, &["config", "receive.denyCurrentBranch", "ignore"]).unwrap();
+    exec(&dir, &["remote", "add", "upstream", remote.to_str().unwrap()]).unwrap();
+    exec(&dir, &["switch", "-q", "-c", "work"]).unwrap();
+    let mut g = opened(vec![dir.clone()]);
+    g.push();
+    g.wait(|g| !g.busy() && !g.loading() && g.tracking().is_some());
+    assert_eq!(g.error(), None);
+    assert_eq!(default_remote(["b", "origin"].into_iter()), Some("origin"));
+    let before = exec(&dir, &["rev-parse", "trunk"]).unwrap();
+    exec(&dir, &["commit", "-q", "--allow-empty", "-m", "ahead"]).unwrap();
+    g.switch("-Ctrunk", false);
+    g.wait(|g| !g.busy() && !g.loading());
+    assert!(g.error().is_some() && g.failure().is_some());
+    assert_eq!((exec(&dir, &["rev-parse", "trunk"]).unwrap(), g.branch()), (before, Some("work")));
+    g.switch("trunk", false);
+    g.wait(|g| !g.busy() && g.branch() == Some("trunk"));
+    assert!(g.failure().is_none());
+    [dir, remote].iter().for_each(|d| drop(std::fs::remove_dir_all(d)));
+}
+
+#[test]
 fn discards_a_moved_submodule_and_reports_one_with_its_own_changes() {
     let (dir, source) = (repo("submodule"), repo("submodule-source"));
     let git = |args: &[&str]| exec(&dir, args).unwrap();
