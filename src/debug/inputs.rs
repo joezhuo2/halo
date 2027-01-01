@@ -321,12 +321,12 @@ fn pick(ui: &mut Ui, theme: &Theme, id: Id, options: &[(String, String)], at: &m
             if std::mem::take(reveal) {
                 ui.scroll_to_rect_animation(line(*at), None, egui::style::ScrollAnimation::none());
             }
-            for i in (view.top() / ROW) as usize..((view.bottom() / ROW).ceil() as usize).min(count) {
+            for (i, (label, _)) in options.iter().enumerate().take((view.bottom() / ROW).ceil() as usize).skip((view.top() / ROW) as usize) {
                 let row = line(i);
                 let resp = ui.interact(row, id.with(i), Sense::CLICK);
                 ui::row_bg(ui, theme, row, resp.id, resp.hovered(), i == *at);
-                ui::list_item(ui, &resp, &options[i].0, i == *at, (i, count));
-                ui::fit(ui, pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, &options[i].0, FontId::proportional(ui::BODY), theme.text, width - 16.0);
+                ui::list_item(ui, &resp, label, i == *at, (i, count));
+                ui::fit(ui, pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, FontId::proportional(ui::BODY), theme.text, width - 16.0);
                 if resp.clicked() {
                     *at = i;
                     ui.memory_mut(|m| m.request_focus(id));
