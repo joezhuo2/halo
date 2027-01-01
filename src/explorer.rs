@@ -15,6 +15,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+pub mod links;
 mod nesting;
 mod panels;
 mod view;
@@ -32,6 +33,7 @@ struct Entry {
     path: PathBuf,
     name: String,
     is_dir: bool,
+    away: bool,
 }
 
 type Stamp = Option<std::time::SystemTime>;
@@ -39,6 +41,7 @@ type Stamp = Option<std::time::SystemTime>;
 enum Found {
     Same,
     Gone,
+    Failed(String),
     Read(Stamp, Vec<Entry>),
 }
 
@@ -46,6 +49,7 @@ struct Lister {
     roots: Vec<PathBuf>,
     exclude: Vec<String>,
     sort: String,
+    seen: links::Seen,
 }
 
 impl Lister {
@@ -67,7 +71,7 @@ impl Lister {
     fn chain(&self, dir: &Path, peeked: &mut HashMap<PathBuf, Vec<Entry>>) {
         let mut next = Some(dir.to_path_buf());
         while let Some(dir) = next {
-            let entries = self.read_dir(&dir, PEEK);
+            let entries = self.read_dir(&dir, PEEK).unwrap_or_default();
             next = match entries.as_slice() {
                 [only] if only.is_dir => Some(only.path.clone()),
                 _ => None,
@@ -76,9 +80,31 @@ impl Lister {
         }
     }
 
-    fn read_dir(&self, dir: &Path, limit: usize) -> Vec<Entry> {
-        let Ok(reader) = std::fs::read_dir(dir) else { return vec![] };
-        let root = self.roots.iter().filter(|r| dir.starts_with(r)).max_by_key(|r| r.components().count()).map_or(dir, |r| r.as_path());
+    fn root<'a>(&'a self, dir: &'a Path) -> &'a Path {
+        self.roots.iter().filter(|r| dir.starts_with(r)).max_by_key(|r| r.components().count()).map_or(dir, |r| r.as_path())
+    }
+
+    fn away(&self, dir: &Path) -> Option<PathBuf> {
+        links::away(dir, self.root(dir), &self.seen)
+    }
+
+    fn list(&self, dir: &Path) -> Found {
+        if let Some(target) = self.away(dir) {
+            return Found::Failed(format!("\"{}\" links to another computer ({}), so it was not read. Open it as a folder of its own to see it.", file_name(dir), target.display()));
+        }
+        let modified = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+        match self.read_dir(dir, usize::MAX) {
+            Ok(entries) => Found::Read(modified, entries),
+            Err(error) => Found::Failed(format!("Could not read the folder \"{}\": {error}", file_name(dir))),
+        }
+    }
+
+    fn read_dir(&self, dir: &Path, limit: usize) -> std::io::Result<Vec<Entry>> {
+        if self.away(dir).is_some() {
+            return Ok(vec![]);
+        }
+        let reader = std::fs::read_dir(dir)?;
+        let root = self.root(dir);
         let mut entries: Vec<Entry> = reader
             .flatten()
             .filter_map(|e| {
@@ -89,22 +115,26 @@ impl Lister {
                 if crate::glob::excluded(&self.exclude, &relative) {
                     return None;
                 }
-                let is_dir = if kind.is_symlink() { path.is_dir() } else { kind.is_dir() };
-                Some(Entry { path, name, is_dir })
+                let away = kind.is_symlink() && links::away(&path, root, &self.seen).is_some();
+                let is_dir = if kind.is_symlink() { links::is_dir(&path, root, &self.seen) } else { kind.is_dir() };
+                Some(Entry { path, name, is_dir, away })
             })
             .take(limit)
             .collect();
         sort_entries(&mut entries, &self.sort);
-        entries
+        Ok(entries)
     }
 
     fn look(&self, dir: &Path, known: Stamp) -> Found {
+        if self.away(dir).is_some() {
+            return Found::Same;
+        }
         match std::fs::metadata(dir) {
             Ok(meta) if meta.is_dir() => {
                 let modified = meta.modified().ok();
                 match self.sort != "modified" && modified.is_some() && known == modified {
                     true => Found::Same,
-                    false => Found::Read(modified, self.read_dir(dir, usize::MAX)),
+                    false => self.list(dir),
                 }
             }
             _ => Found::Gone,
@@ -225,6 +255,7 @@ pub struct Explorer {
     wanted: Vec<(PathBuf, usize)>,
     fetches: Vec<Receiver<Scan>>,
     opened: Option<PathBuf>,
+    failed: HashSet<PathBuf>,
     revealing: Option<PathBuf>,
     expanded: HashSet<PathBuf>,
     rows: Vec<Row>,
@@ -266,7 +297,7 @@ pub struct Explorer {
 }
 
 fn sort_entries(entries: &mut [Entry], order: &str) {
-    let modified = |e: &Entry| std::cmp::Reverse(std::fs::metadata(&e.path).and_then(|m| m.modified()).ok());
+    let modified = |e: &Entry| std::cmp::Reverse((if e.away { std::fs::symlink_metadata(&e.path) } else { std::fs::metadata(&e.path) }).and_then(|m| m.modified()).ok());
     let ext = |e: &Entry| Path::new(&e.name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
     match order {
         "mixed" => entries.sort_by_cached_key(|e| e.name.to_lowercase()),
@@ -494,6 +525,7 @@ impl Explorer {
             wanted: vec![],
             fetches: vec![],
             opened: None,
+            failed: HashSet::new(),
             revealing: None,
             expanded: HashSet::new(),
             rows: vec![],
@@ -566,11 +598,12 @@ impl Explorer {
 
     pub fn restore_tree(&mut self, state: &TreeState, active: Option<PathBuf>) {
         self.expanded.clear();
+        let lister = self.lister();
         for path in &state.expanded {
-            if self.root_of(path).is_some() && path.is_dir() { self.expand(path); }
+            if self.root_of(path).is_some() && lister.away(path).is_none() && path.is_dir() { self.expand(path); }
         }
         self.flipped = state.flipped.iter().filter(|p| self.root_of(p).is_some()).cloned().collect();
-        if let Some(path) = state.cursor.as_ref().filter(|p| self.root_of(p).is_some() && p.exists()) {
+        if let Some(path) = state.cursor.as_ref().filter(|p| self.root_of(p).is_some() && p.parent().is_none_or(|dir| lister.away(dir).is_none()) && p.symlink_metadata().is_ok()) {
             self.sel.set(path.clone());
             self.scroll_to = Some(path.clone());
         }
@@ -589,7 +622,7 @@ impl Explorer {
     }
 
     fn lister(&self) -> Lister {
-        Lister { roots: self.roots.iter().map(|(r, _)| r.clone()).collect(), exclude: self.exclude.clone(), sort: self.sort.clone() }
+        Lister { roots: self.roots.iter().map(|(r, _)| r.clone()).collect(), exclude: self.exclude.clone(), sort: self.sort.clone(), seen: Default::default() }
     }
 
     fn load(&mut self, dir: &Path) {
@@ -665,7 +698,15 @@ impl Explorer {
                 self.children.remove(dir);
                 self.stamps.remove(dir);
             }
+            Found::Failed(error) => {
+                self.children.entry(dir.to_path_buf()).or_default();
+                self.stamps.remove(dir);
+                if self.failed.insert(dir.to_path_buf()) {
+                    ui::notify_error(error);
+                }
+            }
             Found::Read(modified, entries) => {
+                self.failed.remove(dir);
                 match modified.filter(|m| m.elapsed().is_ok_and(|age| age.as_secs() >= 2)) {
                     Some(stamp) => self.stamps.insert(dir.to_path_buf(), stamp),
                     None => self.stamps.remove(dir),
@@ -710,7 +751,7 @@ impl Explorer {
         let lister = self.lister();
         self.scan = Some(background(ctx, move || {
             let found = dirs.into_iter().map(|(dir, known)| (lister.look(&dir, known), dir)).map(|(found, dir)| (dir, found)).collect();
-            let peeked = peeks.into_iter().map(|dir| (lister.read_dir(&dir, 2), dir)).map(|(entries, dir)| (dir, entries)).collect();
+            let peeked = peeks.into_iter().map(|dir| (lister.read_dir(&dir, PEEK).unwrap_or_default(), dir)).map(|(entries, dir)| (dir, entries)).collect();
             (found, peeked)
         }));
     }
@@ -926,7 +967,7 @@ impl Explorer {
                         }
                         break;
                     }
-                    let entries = self.lister().read_dir(&last, PEEK);
+                    let entries = self.lister().read_dir(&last, PEEK).unwrap_or_default();
                     self.peeked.insert(last.clone(), entries);
                 }
                 let only = match self.children.get(&last).unwrap_or_else(|| &self.peeked[&last]).as_slice() {

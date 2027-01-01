@@ -1,7 +1,7 @@
 use super::*;
 
 fn entry(parent: &Path, name: &str, is_dir: bool) -> Entry {
-    Entry { path: parent.join(name), name: name.into(), is_dir }
+    Entry { path: parent.join(name), name: name.into(), is_dir, away: false }
 }
 
 fn temp(name: &str) -> PathBuf {

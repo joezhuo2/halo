@@ -131,7 +131,7 @@ pub(crate) fn list_files(folder: &Path) -> Vec<String> {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
             let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_symlink() && path.is_dir() {
+            if kind.is_symlink() && crate::explorer::links::is_dir(&path, folder, &Default::default()) {
                 continue;
             }
             if kind.is_dir() {

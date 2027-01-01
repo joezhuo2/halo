@@ -1,3 +1,4 @@
+use crate::explorer::links;
 use std::path::{Path, PathBuf};
 
 #[derive(Default, Debug, PartialEq)]
@@ -82,6 +83,21 @@ fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
+fn is_dir(path: &Path) -> bool {
+    links::is_dir(path, path.parent().unwrap_or(path), &Default::default())
+}
+
+fn folded(path: &Path) -> PathBuf {
+    match cfg!(any(windows, target_os = "macos")) && crate::wsl::parse(path).is_none() {
+        true => PathBuf::from(path.to_string_lossy().to_lowercase()),
+        false => path.to_path_buf(),
+    }
+}
+
+fn inside(path: &Path, dir: &Path) -> bool {
+    folded(path).starts_with(folded(dir))
+}
+
 pub fn plan(sources: &[PathBuf], dir: &Path, cut: bool) -> (Vec<Job>, Vec<String>) {
     let mut jobs: Vec<Job> = vec![];
     let mut errors = vec![];
@@ -155,9 +171,10 @@ fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
     let target = std::fs::read_link(from)?;
-    match from.is_dir() {
+    let away = links::away(from, from.parent().unwrap_or(from), &Default::default()).is_some();
+    match is_dir(from) {
         true => std::os::windows::fs::symlink_dir(target, to),
-        false => std::os::windows::fs::symlink_file(target, to).or_else(|_| std::fs::copy(from, to).map(drop)),
+        false => std::os::windows::fs::symlink_file(target, to).or_else(|error| if away { Err(error) } else { std::fs::copy(from, to).map(drop) }),
     }
 }
 
