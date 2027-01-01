@@ -85,15 +85,8 @@ fn clipboard_png() -> Option<Vec<u8>> {
 
 #[cfg(windows)]
 pub fn drop_pos(ctx: &egui::Context) -> Option<Pos2> {
-    use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
-    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-    let mut point = POINT::default();
-    if unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } >= 0 || unsafe { GetCursorPos(&mut point) }.is_err() {
-        return None;
-    }
-    let inner = ctx.input(|i| i.viewport().inner_rect)?;
-    Some(egui::pos2(point.x as f32, point.y as f32) / ctx.pixels_per_point() - inner.min.to_vec2())
+    if unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } >= 0 { None } else { crate::windows::cursor_pos(ctx) }
 }
 
 #[cfg(not(windows))]

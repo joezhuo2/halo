@@ -37,7 +37,7 @@ impl HexView {
         std::thread::spawn(move || {
             let read = match std::fs::metadata(&from) {
                 Ok(meta) if meta.len() > super::buffer::HUGE => Err(format!("The file is {} MB; the hex editor opens files up to 256 MB.", meta.len() >> 20)),
-                _ => std::fs::read(&from).map_err(|e| e.to_string()),
+                _ => crate::util::read_file(&from).map_err(|e| e.to_string()),
             };
             let _ = tx.send(read);
         });

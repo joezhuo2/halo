@@ -120,6 +120,19 @@ fn refresh() -> Option<(Duration, Duration)> {
 }
 
 #[cfg(windows)]
+pub fn cursor_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
+    let mut point = ::windows::Win32::Foundation::POINT::default();
+    unsafe { ::windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point) }.ok()?;
+    let inner = ctx.input(|i| i.viewport().inner_rect)?;
+    Some(egui::pos2(point.x as f32, point.y as f32) / ctx.pixels_per_point() - inner.min.to_vec2())
+}
+
+#[cfg(not(windows))]
+pub fn cursor_pos(_ctx: &egui::Context) -> Option<egui::Pos2> {
+    None
+}
+
+#[cfg(windows)]
 pub fn wait_for_input(time: Duration) {
     #[link(name = "kernel32")]
     unsafe extern "system" {

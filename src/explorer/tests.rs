@@ -1,7 +1,7 @@
 use super::*;
 
 fn entry(parent: &Path, name: &str, is_dir: bool) -> Entry {
-    Entry { path: parent.join(name), name: name.into(), is_dir }
+    Entry { path: parent.join(name), name: name.into(), is_dir, away: false }
 }
 
 fn temp(name: &str) -> PathBuf {
@@ -145,7 +145,9 @@ fn sorts_loads_lazily_and_keeps_expansion_on_refresh() {
     assert_eq!(names(&explorer), ["src", "deep", "x.rs", "main.rs", "new.rs", "A.txt", "b.txt"]);
 
     let mut cmds = vec![];
+    explorer.collapsed = true;
     explorer.start_edit(EditKind::NewFile, dir.clone());
+    assert!(!explorer.collapsed && explorer.scroll_to.is_some());
     explorer.edit.as_mut().unwrap().text = "A.txt".into();
     explorer.commit_edit(&mut cmds);
     assert!(explorer.error.is_some() && cmds.is_empty());
@@ -153,8 +155,12 @@ fn sorts_loads_lazily_and_keeps_expansion_on_refresh() {
     explorer.commit_edit(&mut cmds);
     assert!(dir.join("made.txt").is_file());
     assert_eq!(cmds[0], Command::OpenPath(dir.join("made.txt")));
+    assert!(explorer.error.is_none());
 
     assert!(validate("a/b").is_err() && validate("").is_err() && validate("ok.rs").is_ok());
+    for name in ["a:b", "why?", "notes."] {
+        assert_eq!(validate(name).is_ok(), !cfg!(windows), "{name}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -300,6 +306,167 @@ fn nested_files_follow_their_parent_and_fold() {
     assert_eq!(names(&explorer)[4..], ["package.json", "package-lock.json"]);
     assert_eq!(explorer.sel.paths, [dir.join("package-lock.json")]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hidden_items_leave_the_selection_and_a_match_stays_after_the_filter_closes() {
+    let dir = temp("filter-selection");
+    std::fs::create_dir_all(dir.join("src/inner")).unwrap();
+    for file in ["src/lib.rs", "src/inner/mod.rs", "a.txt", "b.txt"] {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    let mut explorer = Explorer::new();
+    explorer.set_roots(vec![dir.clone()], vec![String::new()], None);
+    explorer.expand(&dir.join("src"));
+    explorer.expanded.clear();
+    explorer.build();
+    explorer.sel.all(&[dir.join("src"), dir.join("a.txt"), dir.join("b.txt")]);
+    (explorer.filter.open, explorer.filter.text) = (true, "a.t".into());
+    explorer.build();
+    assert_eq!((explorer.sel.paths.clone(), explorer.sel.cursor.clone()), (vec![dir.join("a.txt")], Some(dir.join("a.txt"))));
+
+    explorer.filter.text = "lib".into();
+    explorer.build();
+    assert_eq!((names(&explorer), explorer.sel.cursor.clone()), (vec!["src", "lib.rs"], None));
+    explorer.toggle_folders(Some(dir.join("src")), 0.0);
+    assert!(explorer.expanded.is_empty() && explorer.sel.paths == [dir.join("src")]);
+    explorer.go_match(true);
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |ui| explorer.apply(Action::CloseFilter, ui, &mut vec![])).textures_delta.clear();
+    explorer.build();
+    assert_eq!(names(&explorer), ["src", "inner", "lib.rs", "a.txt", "b.txt"]);
+    assert_eq!(explorer.sel.cursor, Some(dir.join("src/lib.rs")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn removing_a_workspace_folder_keeps_the_rest_open() {
+    let (a, b) = (temp("keep-a"), temp("keep-b"));
+    std::fs::create_dir(a.join("src")).unwrap();
+    std::fs::write(a.join("src/x.rs"), "").unwrap();
+    std::fs::write(b.join("y.rs"), "").unwrap();
+    let mut explorer = Explorer::new();
+    explorer.set_roots(vec![a.clone(), b.clone()], vec!["a".into(), "b".into()], Some("W".into()));
+    explorer.expand(&a.join("src"));
+    explorer.build();
+    explorer.set_roots(vec![a.clone()], vec!["a".into()], None);
+    explorer.build();
+    assert_eq!(names(&explorer), ["src", "x.rs"]);
+    assert!(!explorer.children.contains_key(&b) && !explorer.expanded.contains(&b));
+    explorer.set_roots(vec![b.clone()], vec!["b".into()], None);
+    explorer.build();
+    assert!(names(&explorer) == ["y.rs"] && explorer.expanded.is_empty());
+    let _ = (std::fs::remove_dir_all(&a), std::fs::remove_dir_all(&b));
+}
+
+#[test]
+fn a_folded_group_in_a_closed_folder_is_remembered() {
+    let dir = temp("flipped");
+    std::fs::create_dir(dir.join("src")).unwrap();
+    for file in ["src/a.ts", "src/a.js", "b.ts"] {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    let mut explorer = Explorer::new();
+    explorer.set_roots(vec![dir.clone()], vec![String::new()], None);
+    let state = TreeState { expanded: vec![], flipped: vec![dir.join("src/a.ts"), dir.join("gone.ts")], cursor: None, collapsed: false, open_editors: true };
+    explorer.restore_tree(&state, None);
+    explorer.build();
+    explorer.refresh();
+    assert_eq!(explorer.tree_state().flipped, [dir.join("src/a.ts")]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_open_compact_folder_stays_open_when_its_chain_splits() {
+    let dir = temp("compact-split");
+    std::fs::create_dir_all(dir.join("a/b")).unwrap();
+    std::fs::write(dir.join("a/b/f.txt"), "").unwrap();
+    let mut explorer = Explorer::new();
+    explorer.set_roots(vec![dir.clone()], vec![String::new()], None);
+    explorer.compact = true;
+    explorer.build();
+    explorer.toggle_folders(Some(dir.join("a/b")), 0.0);
+    assert_eq!(names(&explorer), ["a/b", "f.txt"]);
+    std::fs::write(dir.join("a/new.txt"), "").unwrap();
+    explorer.stamps.clear();
+    explorer.refresh();
+    explorer.build();
+    assert_eq!(names(&explorer), ["a", "b", "f.txt", "new.txt"]);
+    std::fs::remove_file(dir.join("a/new.txt")).unwrap();
+    explorer.stamps.clear();
+    explorer.refresh();
+    explorer.build();
+    explorer.toggle_folders(Some(dir.join("a/b")), 0.0);
+    assert!(names(&explorer) == ["a/b"] && explorer.expanded.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_new_or_renamed_item_stays_selected_before_the_folder_is_read_again() {
+    let dir = temp("slow-listing");
+    std::fs::create_dir(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/old.txt"), "").unwrap();
+    let mut explorer = in_background(&dir);
+    explorer.expand(&dir.join("src"));
+    settle(&mut explorer);
+    for (kind, target, name) in [(EditKind::NewFile, "src", "new.txt"), (EditKind::NewFolder, "src", "sub"), (EditKind::Rename, "src/old.txt", "moved.txt")] {
+        explorer.start_edit(kind, dir.join(target));
+        explorer.build();
+        explorer.edit.as_mut().unwrap().text = name.into();
+        explorer.commit_edit(&mut vec![]);
+        explorer.build();
+        assert_eq!(explorer.sel.cursor, Some(dir.join("src").join(name)));
+        settle(&mut explorer);
+        assert!(names(&explorer).contains(&name));
+        assert_eq!(explorer.sel.paths, [dir.join("src").join(name)]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_is_noted_until_it_is_back() {
+    let dir = temp("unreadable").join("missing");
+    let mut explorer = Explorer::new();
+    explorer.set_roots(vec![dir.clone()], vec![String::new()], None);
+    explorer.build();
+    assert!(explorer.failed.contains(&dir) && explorer.children[&dir].is_empty());
+    explorer.refresh();
+    explorer.build();
+    assert!(explorer.failed.contains(&dir));
+    std::fs::create_dir(&dir).unwrap();
+    explorer.refresh();
+    explorer.build();
+    assert!(explorer.failed.is_empty());
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_link_to_another_computer_is_listed_but_not_followed() {
+    let dir = temp("away");
+    let link = dir.join("docs");
+    if std::os::windows::fs::symlink_dir(r"\\127.0.0.1\halo-no-such-share\docs", &link).is_err() {
+        return;
+    }
+    let mut explorer = Explorer::new();
+    explorer.set_roots(vec![dir.clone()], vec![String::new()], None);
+    (explorer.compact, explorer.sort) = (true, "modified".into());
+    explorer.build();
+    let row = &explorer.rows[0];
+    assert!(row.is_dir && row.name == "docs" && explorer.children[&dir][0].away);
+    assert!(matches!(explorer.lister().list(&link), Found::Failed(text) if text.contains("another computer")));
+    assert!(matches!(explorer.lister().list(&link.join("below")), Found::Failed(_)));
+    assert!(matches!(explorer.lister().look(&link, None), Found::Same));
+    std::fs::remove_dir(&link).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_ignored_nested_file_does_not_gray_its_parent() {
+    use FileState::*;
+    assert_eq!(strongest(None, [Ignored].into_iter()), None);
+    assert_eq!(strongest(Some(Ignored), [Ignored].into_iter()), Some(Ignored));
+    assert_eq!(strongest(None, [Ignored, Modified, Added].into_iter()), Some(Modified));
 }
 
 mod headless {
@@ -563,7 +730,7 @@ mod headless {
         explorer.clipboard = Some((vec![dir.join("b.txt")], false));
         explorer.sel.set(dir.join("dest/a.txt"));
         let ctx2 = ctx.clone();
-        explorer.paste(&ctx2);
+        explorer.paste(dir.join("dest"), &ctx2);
         wait(&ctx, &mut explorer);
         assert_eq!(std::fs::read_to_string(dir.join("dest/b copy.txt")).unwrap(), "b.txt");
         assert_eq!(std::fs::read_to_string(dir.join("dest/b.txt")).unwrap(), "old");
@@ -571,8 +738,235 @@ mod headless {
 
         explorer.clipboard = Some((vec![dir.join("b.txt")], true));
         explorer.sel.set(dir.join("dest"));
-        explorer.paste(&ctx2);
+        explorer.paste(dir.join("dest"), &ctx2);
         assert!(explorer.clash.is_some() && dir.join("b.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pending_cut_survives_other_moves_and_a_failed_paste() {
+        let (dir, ctx, mut explorer) = setup("pending-cut", &["a.txt", "b.txt"]);
+        std::fs::create_dir(dir.join("dest")).unwrap();
+        explorer.clipboard = Some((vec![dir.join("a.txt")], true));
+        explorer.transfer(vec![dir.join("b.txt")], dir.join("dest"), true, &ctx);
+        wait(&ctx, &mut explorer);
+        assert!(dir.join("dest/b.txt").is_file());
+        assert_eq!(explorer.clipboard, Some((vec![dir.join("a.txt")], true)));
+        explorer.background(&ctx, || Done { cut: true, errors: vec![String::new()], ..Done::default() });
+        assert!(wait(&ctx, &mut explorer).contains(&Command::RefreshExplorer));
+        assert!(explorer.clipboard.is_some());
+        explorer.paste(dir.join("dest"), &ctx);
+        wait(&ctx, &mut explorer);
+        assert!(explorer.clipboard.is_none() && dir.join("dest/a.txt").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pasting_a_copied_folder_onto_itself_duplicates_it() {
+        let (dir, ctx, mut explorer) = setup("duplicate", &[]);
+        std::fs::create_dir(dir.join("f")).unwrap();
+        std::fs::write(dir.join("f/x"), "x").unwrap();
+        explorer.clipboard = Some((vec![dir.join("f")], false));
+        explorer.paste(dir.join("f"), &ctx);
+        wait(&ctx, &mut explorer);
+        assert!(dir.join("f copy/x").is_file() && !dir.join("f/f").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn escape_in_the_tree_cancels_a_cut_and_closes_the_filter() {
+        let (dir, ctx, mut explorer) = setup("escape", &["a.txt"]);
+        click(&ctx, &mut explorer, &dir.join("a.txt"), Modifiers::NONE);
+        frame(&ctx, &mut explorer, vec![Event::Cut], Modifiers::NONE);
+        assert!(explorer.clipboard.is_some());
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        frame(&ctx, &mut explorer, vec![key(Key::Escape, Modifiers::NONE)], Modifiers::NONE);
+        assert!(explorer.clipboard.is_none() && explorer.focused);
+        explorer.filter.open = true;
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        frame(&ctx, &mut explorer, vec![key(Key::Escape, Modifiers::NONE)], Modifiers::NONE);
+        assert!(!explorer.filter.open);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn right_on_an_empty_open_folder_stays_there() {
+        let (dir, ctx, mut explorer) = setup("right-empty", &["z.txt"]);
+        std::fs::create_dir(dir.join("empty")).unwrap();
+        explorer.refresh();
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        click(&ctx, &mut explorer, &dir.join("empty"), Modifiers::NONE);
+        assert!(explorer.expanded.contains(&dir.join("empty")));
+        frame(&ctx, &mut explorer, vec![key(Key::ArrowRight, Modifiers::NONE)], Modifiers::NONE);
+        assert_eq!(explorer.sel.cursor, Some(dir.join("empty")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_box_scrolls_into_view_and_goes_away_with_its_focus() {
+        let files: Vec<String> = (0..80).map(|i| format!("f{i:02}.txt")).collect();
+        let (dir, ctx, mut explorer) = setup("name-box", &files.iter().map(String::as_str).collect::<Vec<_>>());
+        explorer.start_edit(EditKind::Rename, dir.join("f79.txt"));
+        for _ in 0..60 {
+            frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        }
+        assert!(explorer.edit.as_ref().is_some_and(|e| !e.focus));
+        assert!(ctx.memory(|m| m.has_focus(Id::new("explorer_edit"))));
+        frame(&ctx, &mut explorer, vec![Event::Text("x".into())], Modifiers::NONE);
+        assert!(explorer.edit.as_ref().is_some_and(|e| e.text.contains('x')));
+        explorer.scroll_to = Some(dir.join("f00.txt"));
+        for _ in 0..60 {
+            frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        }
+        assert!(explorer.edit.is_none());
+
+        explorer.start_edit(EditKind::NewFile, dir.clone());
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        assert!(explorer.edit.is_some());
+        ctx.memory_mut(|m| m.surrender_focus(Id::new("explorer_edit")));
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        assert!(explorer.edit.is_none());
+        explorer.start_edit(EditKind::Rename, dir.join("gone.txt"));
+        explorer.build();
+        assert!(explorer.edit.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn drag(ctx: &egui::Context, explorer: &mut Explorer, from: Pos2, to: Pos2) {
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(ctx, explorer, vec![Event::PointerMoved(from)], Modifiers::NONE);
+        frame(ctx, explorer, vec![button(from, true)], Modifiers::NONE);
+        for step in 1..=4 {
+            frame(ctx, explorer, vec![Event::PointerMoved(from + (to - from) * (step as f32 / 4.0))], Modifiers::NONE);
+        }
+        frame(ctx, explorer, vec![button(to, false)], Modifiers::NONE);
+    }
+
+    #[derive(Debug)]
+    struct Outside(PathBuf);
+
+    impl egui::DroppedFile for Outside {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("unused".into())
+        }
+    }
+
+    fn center(ctx: &egui::Context, path: &Path) -> Pos2 {
+        ctx.read_response(Id::new(("explorer_row", path))).unwrap().rect.center()
+    }
+
+    #[test]
+    fn dragging_to_the_root_works_on_a_top_level_file_and_on_the_folder_name() {
+        let (dir, ctx, mut explorer) = setup("drag-root", &["top.txt"]);
+        std::fs::create_dir(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.txt"), "").unwrap();
+        explorer.expand(&dir.join("src"));
+        explorer.refresh();
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        let from = center(&ctx, &dir.join("src/a.txt"));
+        let header = center(&ctx, &dir.join("src")) - vec2(0.0, 22.0);
+        for to in [center(&ctx, &dir.join("top.txt")), header] {
+            drag(&ctx, &mut explorer, from, to);
+            assert_eq!(explorer.confirm_drop.take(), Some((vec![dir.join("src/a.txt")], dir.clone())));
+        }
+        explorer.confirm_drag = false;
+        let src = center(&ctx, &dir.join("src"));
+        drag(&ctx, &mut explorer, src, src + vec2(3.0, 9.0));
+        assert!(explorer.confirm_drop.is_none() && explorer.work.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_workspace_folder_dragged_below_the_list_goes_last() {
+        let (a, b) = (temp("last-a"), temp("last-b"));
+        let ctx = egui::Context::default();
+        let mut explorer = Explorer::new();
+        explorer.set_roots(vec![a.clone(), b.clone()], vec!["a".into(), "b".into()], Some("W".into()));
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        let from = center(&ctx, &a);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(&ctx, &mut explorer, vec![Event::PointerMoved(from)], Modifiers::NONE);
+        frame(&ctx, &mut explorer, vec![button(from, true)], Modifiers::NONE);
+        let to = from + vec2(0.0, 300.0);
+        frame(&ctx, &mut explorer, vec![Event::PointerMoved(to)], Modifiers::NONE);
+        frame(&ctx, &mut explorer, vec![Event::PointerMoved(to + vec2(1.0, 0.0))], Modifiers::NONE);
+        assert_eq!(frame(&ctx, &mut explorer, vec![button(to, false)], Modifiers::NONE), [Command::MoveWorkspaceFolder(0, 1)]);
+        let _ = (std::fs::remove_dir_all(&a), std::fs::remove_dir_all(&b));
+    }
+
+    #[test]
+    fn files_from_outside_land_in_the_folder_under_the_pointer() {
+        let (dir, ctx, mut explorer) = setup("import", &["top.txt"]);
+        let outside = temp("import-from");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.txt"), "").unwrap();
+        explorer.expand(&dir.join("src"));
+        explorer.refresh();
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+        for (name, over, dest) in [("one", "src", "src/one"), ("two", "src/a.txt", "src/two"), ("three", "top.txt", "three")] {
+            std::fs::write(outside.join(name), name).unwrap();
+            for _ in 0..30 {
+                frame(&ctx, &mut explorer, vec![], Modifiers::NONE);
+            }
+            let pos = center(&ctx, &dir.join(over));
+            frame(&ctx, &mut explorer, vec![Event::PointerMoved(pos)], Modifiers::NONE);
+            assert!(explorer.takes_drop(&ctx, pos) && !explorer.takes_drop(&ctx, pos2(pos.x + 900.0, pos.y)));
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 600.0))),
+                dropped_files: vec![std::sync::Arc::new(Outside(outside.join(name)))],
+                ..Default::default()
+            };
+            let (settings, git) = (Settings { files_exclude: vec![], compact_folders: false, ..Settings::default() }, Git::new());
+            ctx.run_ui(input, |ui| explorer.ui(ui, &Theme::dark(), &git, None, &settings, &[], &mut vec![], &[], &mut [None; 2], |_, _, _| {})).textures_delta.clear();
+            wait(&ctx, &mut explorer);
+            assert!(dir.join(dest).is_file() && outside.join(name).is_file(), "{name} at {pos:?} in {:?}", names(&explorer));
+        }
+        let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&outside));
+    }
+
+    #[test]
+    fn the_filter_box_fits_a_narrow_side_bar() {
+        let (dir, ctx, mut explorer) = setup("narrow", &["a.txt"]);
+        explorer.open_filter();
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 600.0))), ..Default::default() };
+        let (settings, git) = (Settings { files_exclude: vec![], compact_folders: false, ..Settings::default() }, Git::new());
+        ctx.run_ui(input, |ui| explorer.ui(ui, &Theme::dark(), &git, None, &settings, &[], &mut vec![], &[], &mut [None; 2], |_, _, _| {})).textures_delta.clear();
+        assert!(!explorer.filter.focus);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_editors_as_a_tree_makes_room_for_its_folder_lines() {
+        let (dir, ctx, mut explorer) = setup("open-tree", &[]);
+        let tab = |index: usize, rel: &str| OpenTab {
+            group: 0,
+            index,
+            title: file_name(Path::new(rel)),
+            path: Some(dir.join(rel)),
+            dirty: false,
+            markdown_preview: false,
+            active: false,
+            severity: None,
+        };
+        let tabs = [vec![tab(0, "one/a.rs"), tab(1, "two/b.rs"), tab(2, "two/last.rs")]];
+        let (settings, git) = (Settings { files_exclude: vec![], open_editors_tree: true, ..Settings::default() }, Git::new());
+        let mut seen = false;
+        for _ in 0..30 {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| explorer.ui(ui, &Theme::dark(), &git, None, &settings, &tabs, &mut vec![], &[], &mut [None; 2], |_, _, _| {}));
+            out.textures_delta.clear();
+            seen = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "last.rs" && s.clip_rect.contains_rect(t.visual_bounding_rect())));
+        }
+        assert!(seen);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

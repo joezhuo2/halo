@@ -540,7 +540,7 @@ impl Document {
         if size > HUGE {
             return Err(format!("{name} is larger than 256 MB and was not opened."));
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("Cannot open {name}: {e}"))?;
+        let bytes = crate::util::read_file(path).map_err(|e| format!("Cannot open {name}: {e}"))?;
         Self::from_bytes(path, &bytes, encoding, false).ok_or_else(|| format!("{name} looks like a binary file and was not opened."))
     }
 

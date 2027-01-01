@@ -65,7 +65,7 @@ fn read(path: &Path, force: bool) -> Loaded {
     if size > HUGE && !force {
         return Loaded::Huge;
     }
-    match std::fs::read(path) {
+    match crate::util::read_file(path) {
         Ok(bytes) => Document::from_bytes(path, &bytes, None, force).map_or(Loaded::Binary, |doc| Loaded::Doc(Box::new(doc))),
         Err(e) => Loaded::Failed(format!("Cannot open {name}: {e}")),
     }
