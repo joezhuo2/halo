@@ -166,6 +166,7 @@ struct Doc {
     nb: notebook_view::Slot,
     cells: (u64, Vec<usize>),
     share: Option<share::Mark>,
+    guest_edits: bool,
     asm: Option<Box<asm::View>>,
 }
 
@@ -285,6 +286,9 @@ pub struct Editors {
     pub python_label: Option<String>,
     pub peers: Vec<Peer>,
     share_saves: Vec<u64>,
+    share_waits: Vec<(u64, u64)>,
+    share_saved: Vec<(u64, Result<(), String>)>,
+    quiet: bool,
 }
 
 pub fn clip_history() -> Vec<String> {
@@ -420,6 +424,9 @@ impl Editors {
             python_label: None,
             peers: vec![],
             share_saves: vec![],
+            share_waits: vec![],
+            share_saved: vec![],
+            quiet: false,
             tests: Default::default(),
             root: None,
             intel: Intel::default(),
@@ -536,7 +543,7 @@ impl Editors {
             self.banner = Some((note.clone(), None));
         }
         let hl = Highlighter::new(buf.path.as_deref().filter(|_| !buf.large), &buf.rope);
-        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None , transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default(), asm: None });
+        self.docs.insert(id, Doc { buf, hl, max_cols: (0, 0), conflicts: (0, vec![]), lang: Lang::default(), folds: vec![], ranges: (None, vec![]), depths: (0, vec![]), secret_lines: None, style_cache: Default::default(), spell: Default::default(), nb: Default::default(), cells: (u64::MAX, vec![]), share: None, guest_edits: false, transient_marks: vec![], virtual_secret: None, search_sources: Default::default(), backed: 0, stale: false, blame: Default::default(), content: Content::Text, top: 0, guess: (u64::MAX, false), syntax: Default::default(), asm: None });
         id
     }
 

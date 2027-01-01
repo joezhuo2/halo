@@ -636,7 +636,7 @@ impl Editors {
             let done = match wrote.next() {
                 Some(Ok(Wrote::Disk { bytes, encoding, text })) => {
                     self.history.save(&file.path, bytes, encoding);
-                    self.intel.saved_files.push(file.path.clone());
+                    self.intel.saved_files.push((file.path.clone(), true));
                     Ok(Saved { text, firsts: file.runs.iter().map(|run| Some(run.first)).collect(), waits: false })
                 }
                 Some(Ok(Wrote::Open { disk })) => self.edit_open(file, &edit.runs, &disk),

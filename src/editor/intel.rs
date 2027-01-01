@@ -675,6 +675,7 @@ struct Saving {
     stage: String,
     step: u64,
     until: f64,
+    quiet: bool,
 }
 
 pub(super) fn save_kinds(on_save: &std::collections::BTreeMap<String, String>, explicit: bool) -> Vec<String> {
@@ -704,7 +705,7 @@ pub(super) struct Intel {
     saving: Vec<Saving>,
     pub squash: Option<(u64, (usize, usize))>,
     saved: bool,
-    pub saved_files: Vec<PathBuf>,
+    pub saved_files: Vec<(PathBuf, bool)>,
     history: Vec<(PathBuf, usize)>,
     future: Vec<(PathBuf, usize)>,
     rects: Vec<Rect>,
@@ -758,7 +759,7 @@ impl Editors {
         std::mem::take(&mut self.intel.saved)
     }
 
-    pub fn take_saved_files(&mut self) -> Vec<PathBuf> {
+    pub fn take_saved_files(&mut self) -> Vec<(PathBuf, bool)> {
         std::mem::take(&mut self.intel.saved_files)
     }
 
@@ -1489,14 +1490,15 @@ impl Editors {
 
     fn finish_save(&mut self, saving: Saving) {
         self.intel.squash = Some((saving.doc, saving.mark));
-        if self.save_doc(saving.doc, false) {
-            self.intel.saved = true;
-        }
-        self.intel.squash = None;
+        self.quiet = saving.quiet;
+        let saved = self.save_doc(saving.doc, false);
+        self.intel.saved |= saved;
+        (self.intel.squash, self.quiet) = (None, false);
     }
 
     pub(super) fn save_participants(&mut self, id: u64, explicit: bool, settings: &Settings, ctx: &egui::Context) -> bool {
-        if self.intel.saving.iter().any(|s| s.doc == id) {
+        if let Some(saving) = self.intel.saving.iter_mut().find(|s| s.doc == id) {
+            saving.quiet &= self.quiet;
             return true;
         }
         let Some(doc) = self.docs.get_mut(&id).filter(|d| d.content.is_text()) else { return false };
@@ -1510,7 +1512,7 @@ impl Editors {
             return false;
         }
         let mark = doc.buf.undo_mark();
-        self.intel.saving.push(Saving { doc: id, mark, kinds, format, stage: String::new(), step: 0, until: 0.0 });
+        self.intel.saving.push(Saving { doc: id, mark, kinds, format, stage: String::new(), step: 0, until: 0.0, quiet: self.quiet });
         self.advance_save(id, settings, ctx);
         true
     }

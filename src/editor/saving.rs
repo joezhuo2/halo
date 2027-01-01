@@ -14,24 +14,17 @@ impl Editors {
         if !ask && let Some(saved) = self.save_results_now(id) {
             return saved;
         }
-        let Some(doc) = self.docs.get_mut(&id).filter(|d| d.content.is_text()) else { return false };
+        let quiet = self.quiet;
+        let Some(doc) = self.docs.get(&id).filter(|d| d.content.is_text()) else { return false };
         if doc.buf.path.is_none() || ask {
             let mut dialog = rfd::FileDialog::new().set_file_name(search_editor::file_name(&doc.buf).unwrap_or_else(|| doc.buf.title.clone()));
             if let Some(dir) = doc.buf.path.as_ref().and_then(|p| p.parent()) {
                 dialog = dialog.set_directory(dir);
             }
             let Some(path) = dialog.save_file() else { return false };
-            doc.hl = Highlighter::new(Some(&path), &doc.buf.rope);
-            if !doc.transient_marks.is_empty() {
-                self.style_marks.insert(path.clone(), std::mem::take(&mut doc.transient_marks));
-            } else if let Some(list) = doc.buf.path.as_ref().and_then(|p| self.style_marks.get(p)).cloned() {
-                self.style_marks.insert(path.clone(), list);
-            }
-            if let Some(old) = doc.buf.path.replace(path) {
-                self.lsp.close(&old);
-            }
-            doc.lang = Lang::default();
+            self.save_under(id, path);
         }
+        let Some(doc) = self.docs.get_mut(&id) else { return false };
         if !ask && doc.buf.disk_changed() {
             doc.stale = true;
             return false;
@@ -60,11 +53,15 @@ impl Editors {
                 if !doc.buf.large {
                     self.history.save(doc.buf.path.as_deref().unwrap(), bytes, doc.buf.encoding);
                 }
-                self.lsp.save(doc.buf.path.as_deref().unwrap_or(Path::new("")));
-                self.intel.saved_files.extend(doc.buf.path.clone());
+                doc.guest_edits &= quiet;
+                let own = !doc.guest_edits;
+                if own {
+                    self.lsp.save(doc.buf.path.as_deref().unwrap_or(Path::new("")));
+                }
+                self.intel.saved_files.extend(doc.buf.path.clone().map(|path| (path, own)));
                 let saved = doc.buf.path.clone();
                 self.groups.iter_mut().flat_map(|group| &mut group.tabs).filter(|tab| tab.doc == id).for_each(|tab| tab.preview = false);
-                if let Some(path) = saved {
+                if let Some(path) = saved.filter(|_| own) {
                     self.assembly_saved(&path);
                 }
                 true
@@ -74,6 +71,20 @@ impl Editors {
                 false
             }
         }
+    }
+
+    pub(super) fn save_under(&mut self, id: u64, path: PathBuf) {
+        let Some(doc) = self.docs.get_mut(&id) else { return };
+        doc.hl = Highlighter::new(Some(&path), &doc.buf.rope);
+        if !doc.transient_marks.is_empty() {
+            self.style_marks.insert(path.clone(), std::mem::take(&mut doc.transient_marks));
+        } else if let Some(list) = doc.buf.path.as_ref().and_then(|p| self.style_marks.get(p)).cloned() {
+            self.style_marks.insert(path.clone(), list);
+        }
+        if let Some(old) = doc.buf.path.replace(path) {
+            self.lsp.close(&old);
+        }
+        (doc.lang, doc.buf.read_only) = (Lang::default(), false);
     }
 
     pub(super) fn dirty_saved(&self) -> Vec<u64> {
@@ -92,11 +103,13 @@ impl Editors {
     pub fn auto_save(&mut self, settings: &Settings, ctx: &egui::Context) {
         let held = |doc: &Doc| doc.buf.has_results() || doc.buf.path.as_ref().is_some_and(|p| self.held.contains(p));
         let ids: Vec<u64> = self.dirty_saved().into_iter().filter(|id| !self.docs.get(id).is_some_and(held)).collect();
+        self.quiet = true;
         for id in ids {
             if !self.save_participants(id, false, settings, ctx) {
                 self.save_doc(id, false);
             }
         }
+        self.quiet = false;
     }
 
     pub fn auto_save_due(&mut self, now: f64, delay: f64) -> bool {

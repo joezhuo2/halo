@@ -546,10 +546,12 @@ impl Halo {
     }
 
     fn saved_files(&mut self, ctx: &egui::Context) {
-        let saved = self.editors.take_saved_files();
+        let files = self.editors.take_saved_files();
+        let own: Vec<_> = files.iter().filter(|f| f.1).map(|f| f.0.clone()).collect();
+        let saved: Vec<_> = files.into_iter().map(|f| f.0).collect();
         self.ai.saved(&saved, ctx);
         self.remote_saved(&saved, ctx);
-        self.watchers.update(&saved, &self.settings, &self.session.workspace, &mut self.tasks, &mut self.bottom, ctx);
+        self.watchers.update(&own, &self.settings, &self.session.workspace, &mut self.tasks, &mut self.bottom, ctx);
     }
 
     fn handle_window_events(&mut self, ctx: &egui::Context) {
