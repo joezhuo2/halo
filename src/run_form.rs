@@ -59,9 +59,13 @@ fn shown(value: Option<&Value>, key: &str) -> String {
 }
 
 fn apply(entry: &mut Map<String, Value>, key: &str, text: &str) {
+    if text == shown(entry.get(key), key) {
+        return;
+    }
     let text = text.trim();
     match (key, entry.get_mut(key)) {
         _ if text.is_empty() => drop(entry.remove(key)),
+        ("args", Some(Value::String(args))) if !text.contains('\n') => *args = text.to_owned(),
         ("args", _) => drop(entry.insert(key.into(), text.lines().map(str::trim).filter(|l| !l.is_empty()).map(Value::from).collect())),
         ("group", Some(Value::Object(group))) => drop(group.insert("kind".into(), json!(text))),
         _ => drop(entry.insert(key.into(), json!(text))),
@@ -99,9 +103,7 @@ impl Form {
             apply(entry, key, text);
         }
         let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n";
-        std::fs::create_dir_all(self.path.parent().unwrap())
-            .and_then(|_| std::fs::write(&self.path, text))
-            .map_err(|e| format!("Could not write {}: {e}", self.path.display()))
+        crate::jsonc::write(&self.path, &text)
     }
 
     // shortcut: rewriting the file drops its comments, upgrade to an in-place JSONC edit if people keep comments there
@@ -158,6 +160,16 @@ mod tests {
         let launch = read(&path(&folder, true), true).unwrap();
         assert_eq!(launch["configurations"][0]["args"], json!(["-v", "--x"]));
         assert!(launch["configurations"][0].get("cwd").is_none());
+
+        for (typed, saved) in [("--port 80", json!("--port 80")), ("--port 81", json!("--port 81")), ("--port\n81", json!(["--port", "81"]))] {
+            std::fs::write(path(&folder, true), r#"{"configurations": [{"name": "a", "args": "--port 80"}, {"name": "b", "args": [1, "a\nb", ""]}]}"#).unwrap();
+            let mut form = Form::open(&folder, true, Some(0)).unwrap();
+            form.values[4] = typed.into();
+            form.save().unwrap();
+            Form::open(&folder, true, Some(1)).unwrap().save().unwrap();
+            let doc = read(&path(&folder, true), true).unwrap();
+            assert_eq!((&doc["configurations"][0]["args"], &doc["configurations"][1]["args"]), (&saved, &json!([1, "a\nb", ""])));
+        }
 
         let utf16: Vec<u8> = "\u{feff}{\"configurations\": []}".encode_utf16().flat_map(u16::to_le_bytes).collect();
         std::fs::write(path(&folder, true), &utf16).unwrap();

@@ -9,6 +9,25 @@ pub fn load(path: &std::path::Path) -> Result<Option<String>, String> {
     }
 }
 
+pub fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("Could not write {}: {e}", path.display());
+    let Some((dir, root)) = path.parent().and_then(|dir| Some((dir, dir.parent()?))) else { return Err(format!("{} has no folder.", path.display())) };
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    if !path.exists() {
+        let inside = dir.canonicalize().and_then(|dir| Ok(dir.starts_with(root.canonicalize()?))).map_err(failed)?;
+        if !inside || path.symlink_metadata().is_ok() {
+            return Err(format!("{} is a link to a place outside the folder, so it was not created.", path.display()));
+        }
+    }
+    std::fs::write(path, text).map_err(failed)
+}
+
+pub fn list_start(text: &str, key: &str) -> Option<usize> {
+    let open = skip(text, text.len() - text.trim_start_matches('\u{feff}').len());
+    let found = members(text, text[open..].starts_with('{').then_some(open)?)?.0.into_iter().rfind(|m| m.key == key)?;
+    text[found.value.start..].starts_with('[').then_some(found.value.start + 1)
+}
+
 pub fn parse(text: &str) -> Result<Value, String> {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
@@ -284,6 +303,47 @@ mod tests {
             text.replace("\"y\": [1, 2]}", "\"z\": {\"k\":1}}").replace("true,\r\n", "true,\r\n    \"new\": {\r\n        \"n\": [\r\n            1\r\n        ]\r\n    },\r\n")
         );
         assert_eq!(merged(text, json!({"s": s, "a": {"x": 1, "y": [1, 2]}})), text.replace("\"b\": 1, // one", "// one").replace("    \"last\": true,\r\n", ""));
+    }
+
+    #[test]
+    fn finds_a_top_level_list_past_comments_and_nested_lists() {
+        let text = "\u{feff}{ // \"configurations\": [\n \"compounds\": [{\"configurations\": [\"a\"]}],\n \"configurations\": [ {} ] }";
+        assert_eq!(&text[super::list_start(text, "configurations").unwrap()..], " {} ] }");
+        for none in ["{}", "[]", "", "{\"configurations\": {}}", "{\"x\": {\"configurations\": []}}"] {
+            assert_eq!(super::list_start(none, "configurations"), None);
+        }
+    }
+
+    #[test]
+    fn a_new_file_is_not_written_through_a_link_that_leaves_the_folder() {
+        let base = std::env::temp_dir().join(format!("halo-jsonc-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, outside) = (base.join("root"), base.join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(root.join(".vscode")).arg(&outside).output().unwrap().status.success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, root.join(".vscode")).unwrap();
+        let path = root.join(".vscode").join("launch.json");
+        let blocked = std::fs::read_dir(root.join(".vscode")).is_err();
+        let refused = super::write(&path, "{}").unwrap_err();
+        assert!(blocked || refused.contains("outside the folder"), "{refused}");
+        assert!(!outside.join("launch.json").exists());
+        std::fs::write(outside.join("launch.json"), "{ }").unwrap();
+        assert!(blocked || super::write(&path, "{}").is_ok());
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(root.join("x")).unwrap();
+            std::os::unix::fs::symlink(outside.join("gone.json"), root.join("x/launch.json")).unwrap();
+            assert!(super::write(&root.join("x/launch.json"), "{}").is_err() && !outside.join("gone.json").exists());
+        }
+        let _ = std::fs::remove_dir(root.join(".vscode"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&root).unwrap();
+        super::write(&path, "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
