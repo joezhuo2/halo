@@ -374,6 +374,10 @@ fn the_filter_finds_files_in_folders_that_were_never_opened() {
         assert_eq!(names(&explorer), ["src", "other.txt"]);
         ask(&mut explorer, "nothing like it");
         assert!(explorer.rows.is_empty());
+        explorer.filter.text.clear();
+        explorer.seek(&ctx);
+        explorer.build();
+        assert!(explorer.finder.settled() && names(&explorer).len() == before.0.len());
         ask(&mut explorer, "b.t");
         assert_eq!(names(&explorer), ["open", "b.txt"]);
         ctx.run_ui(egui::RawInput::default(), |ui| explorer.apply(Action::CloseFilter, ui, &mut vec![])).textures_delta.clear();

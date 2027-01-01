@@ -882,6 +882,8 @@ impl Explorer {
             let changed = finder.tick(self.filter.text.trim(), || self.lister(), || self.children.keys().cloned().collect(), ctx);
             self.finder = finder;
             changed
+        } else if self.filter.open && self.filter.hide {
+            self.finder.rest()
         } else {
             self.finder.clear()
         };
@@ -943,7 +945,9 @@ impl Explorer {
 
     fn prune_selection(&mut self) {
         let rows = std::mem::take(&mut self.rows);
-        let shown: HashSet<&Path> = rows.iter().flat_map(|r| r.chain.iter().chain([&r.path])).map(PathBuf::as_path).collect();
+        let picked: Vec<PathBuf> = self.sel.paths.iter().chain(&self.sel.cursor).chain(&self.sel.anchor).cloned().collect();
+        let names: HashSet<_> = picked.iter().map(|p| p.file_name()).collect();
+        let shown: HashSet<&Path> = rows.iter().flat_map(|r| r.chain.iter().chain([&r.path])).map(PathBuf::as_path).filter(|p| names.contains(&p.file_name())).collect();
         let loading = &self.loading;
         let visible = |p: &Path| shown.contains(p) || !loading.is_empty() && p.ancestors().skip(1).any(|dir| loading.contains(dir));
         self.sel.paths.retain(|p| visible(p));

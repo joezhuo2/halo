@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-pub(super) const MOST: usize = 2000;
+pub(super) const MOST: usize = 1000;
 
 pub(super) struct Folder {
     pub entries: Vec<Entry>,
@@ -69,6 +69,11 @@ impl Finder {
 
     pub fn only(&self, dir: &Path) -> Option<&Entry> {
         self.hits.folders.get(dir).filter(|f| f.lone).and_then(|f| f.entries.first()).filter(|e| e.is_dir)
+    }
+
+    pub fn rest(&mut self) -> bool {
+        (self.hunt, self.asked, self.answered) = (None, None, false);
+        !std::mem::take(&mut self.hits).folders.is_empty()
     }
 
     pub fn clear(&mut self) -> bool {

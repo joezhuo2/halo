@@ -151,7 +151,7 @@ impl Explorer {
                 (_, n) if self.finder.hits.more => format!("{n}+"),
                 (_, n) => n.to_string(),
             };
-            if self.finder.walking() {
+            if self.finder.walking() && !count.is_empty() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
                 ui::spinner(ui, rect.center(), 5.0, theme.text_dim);
                 resp.on_hover_text("Searching the folders that are not open");
