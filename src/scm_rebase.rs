@@ -2,9 +2,10 @@ use super::Scm;
 use crate::git::{Git, exec, ops, run};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::{background, shell_quote};
 use eframe::egui::{self, Color32, CursorIcon, Frame, Key, Margin, Modifiers, RichText, ScrollArea, Sense, Stroke, Ui};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Act {
@@ -67,10 +68,6 @@ fn short(rev: &str) -> &str {
     rev.get(..8).unwrap_or(rev)
 }
 
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 fn parse(text: &str) -> Vec<Row> {
     text.split('\x1e').filter_map(|record| {
         let (hash, message) = record.trim_start_matches(['\r', '\n']).split_once('\0')?;
@@ -122,7 +119,7 @@ fn todo(rows: &[Row], dir: &str) -> Result<(String, Vec<String>), String> {
         };
         out += &format!("{word} {}\n", row.hash);
         if let Some(message) = message {
-            out += &format!("exec git commit --amend --allow-empty -q -F {}\n", quote(&format!("{dir}/{}.txt", messages.len())));
+            out += &format!("exec git commit --amend --allow-empty -q -F {}\n", shell_quote(&format!("{dir}/{}.txt", messages.len())));
             messages.push(message + "\n");
         }
     }
@@ -148,18 +145,14 @@ fn start(top: &Path, plan: &Plan) -> Result<Option<PathBuf>, String> {
     for (i, message) in messages.iter().enumerate() {
         write(format!("{i}.txt"), message)?;
     }
-    let editor = format!("sequence.editor=cp {}", quote(&format!("{shell}/todo")));
+    let editor = format!("sequence.editor=cp {}", shell_quote(&format!("{shell}/todo")));
     exec(top, &["-c", &editor, "rebase", "-i", plan.parent.as_deref().unwrap_or("--root")]).map(|_| None)
 }
 
 impl Editor {
     pub(super) fn open(top: &Path, base: String, ctx: &egui::Context) -> Self {
-        let (tx, rx) = channel();
-        let (dir, rev, ctx) = (top.to_path_buf(), base.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(load(&dir, &rev));
-            ctx.request_repaint();
-        });
+        let (dir, rev) = (top.to_path_buf(), base.clone());
+        let rx = background(ctx, move || load(&dir, &rev));
         Self { top: top.to_path_buf(), base, rx, plan: None, selected: 0, dragging: None, error: None }
     }
 }
@@ -336,7 +329,7 @@ mod tests {
         let exec = |n: usize| format!("exec git commit --amend --allow-empty -q -F '/g/halo-rebase/{n}.txt'\n");
         assert_eq!(text, format!("pick a\nfixup b\n{}fixup c\npick d\npick e\n{}fixup f\n{}drop g\nedit h\n", exec(0), exec(1), exec(2)));
         assert_eq!(messages, ["one\n\ntwo\n", "FIVE\n", "it's new\n"]);
-        assert_eq!(quote("/it's"), r"'/it'\''s'");
+        assert_eq!(shell_quote("/it's"), r"'/it'\''s'");
         assert!(todo(&[row("a", "x", Act::Fixup, "")], "").is_err());
         assert!(todo(&[row("a", "x", Act::Drop, ""), row("b", "y", Act::Squash, "")], "").is_err());
         assert_eq!(parse("abc\0subject\n\nbody\n\x1e\ndef\0two\n\x1e\n").iter().map(|r| (r.hash.as_str(), r.message.as_str())).collect::<Vec<_>>(),

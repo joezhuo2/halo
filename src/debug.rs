@@ -1497,12 +1497,6 @@ fn pair(ui: &Ui, r: Rect, x: f32, theme: &Theme, name: &str, value: &str, value_
     }
 }
 
-fn hover_button(ui: &mut Ui, theme: &Theme, r: Rect, slot: usize, icon: &str, tip: &str) -> bool {
-    let rect = Rect::from_center_size(pos2(r.right() - 14.0 - slot as f32 * 22.0, r.center().y), vec2(20.0, 20.0));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    ui::icon_button(&mut child, theme, icon, 20.0, false, tip).clicked()
-}
-
 fn inline_edit(ui: &mut Ui, text: &mut String, hint: &str) -> Option<bool> {
     let resp = ui.add(TextEdit::singleline(text).margin(crate::ui::FIELD).hint_text(hint).desired_width(f32::INFINITY));
     if resp.lost_focus() {
@@ -1574,7 +1568,7 @@ impl Tree<'_> {
             if resp.clicked() && var.reference > 0 {
                 *self.action = Some(TreeAction::Toggle(path.clone()));
             }
-            if picking_data && hover_button(ui, theme, r, 0, icons::PLUS, "Break on Value Change") {
+            if picking_data && ui::hover_button(ui, theme, r, 0, icons::PLUS, "Break on Value Change") {
                 *self.action = Some(TreeAction::BreakOnChange(parent, var.name.clone()));
             }
             if parent != 0 {
@@ -1683,7 +1677,7 @@ impl Debug {
             }
             let rect = ui::section(ui, theme, "BREAKPOINTS", &mut self.open[3]).rect;
             if self.breakpoint_commands(true).allows(&Command::AddFunctionBreakpoint)
-                && hover_button(ui, theme, rect, 1, icons::PLUS, "Add Function Breakpoint")
+                && ui::hover_button(ui, theme, rect, 1, icons::PLUS, "Add Function Breakpoint")
             {
                 env.cmds.push(Command::AddFunctionBreakpoint);
             }
@@ -1769,13 +1763,13 @@ impl Debug {
             };
             pair(ui, r, r.left() + 26.0, theme, &format!("{expression}:"), &shown, color);
             if resp.hovered() || ui.rect_contains_pointer(r) {
-                if hover_button(ui, theme, r, 0, icons::X, "Remove Expression") {
+                if ui::hover_button(ui, theme, r, 0, icons::X, "Remove Expression") {
                     remove = Some(index);
                 }
-                if hover_button(ui, theme, r, 1, icons::PENCIL_SIMPLE, "Edit Expression") {
+                if ui::hover_button(ui, theme, r, 1, icons::PENCIL_SIMPLE, "Edit Expression") {
                     self.editing = Some(Editing::Watch(Some(index), expression.clone()));
                 }
-                if matches!(value, Some(Ok(_))) && hover_button(ui, theme, r, 2, icons::TABLE, "View as Table or Heatmap") {
+                if matches!(value, Some(Ok(_))) && ui::hover_button(ui, theme, r, 2, icons::TABLE, "View as Table or Heatmap") {
                     self.views.arrays.push(expression.clone());
                 }
             }
@@ -1909,7 +1903,7 @@ impl Debug {
                 let detail = [&b.condition, &b.hit, &b.log].into_iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join("  ");
                 pair(ui, r, r.left() + 36.0, theme, &format!("{name}:{}", b.line + 1), &detail, theme.text_dim);
                 let resp = resp.on_hover_text(path.to_string_lossy());
-                if (resp.hovered() || ui.rect_contains_pointer(r)) && hover_button(ui, theme, r, 0, icons::X, "Remove Breakpoint") {
+                if (resp.hovered() || ui.rect_contains_pointer(r)) && ui::hover_button(ui, theme, r, 0, icons::X, "Remove Breakpoint") {
                     action = Some((path.clone(), Gutter::Remove(b.line)));
                 } else if resp.clicked() {
                     env.cmds.extend([Command::OpenPath(path.clone()), Command::GoTo(b.line + 1, 1)]);

@@ -1,9 +1,10 @@
 use crate::command::Command;
 use crate::search::Choice;
+use crate::util::background;
 use eframe::egui;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
 pub type Process = (u32, String, String);
 
@@ -73,13 +74,7 @@ fn processes() -> Vec<Process> {
 }
 
 pub fn list(ctx: &egui::Context) -> Receiver<Vec<Process>> {
-    let (tx, rx) = channel();
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let _ = tx.send(processes());
-        ctx.request_repaint();
-    });
-    rx
+    background(ctx, processes)
 }
 
 pub fn choices(list: Vec<Process>) -> Vec<Choice> {

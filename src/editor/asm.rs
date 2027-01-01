@@ -780,7 +780,7 @@ impl Editors {
         let source = self.find_doc(&view.source);
         let (text, color) = match source.and_then(|id| self.docs.get(&id)).is_some_and(|d| d.buf.is_dirty()) {
             _ if view.failed => ("Compile failed".to_owned(), theme.error),
-            true => (format!("Save {} to compile the changes", crate::history::name(&view.source)), theme.warning),
+            true => (format!("Save {} to compile the changes", crate::util::file_name(&view.source)), theme.warning),
             false => (view.note.clone(), theme.text_dim),
         };
         ui::fit(ui, pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, &text, FontId::proportional(ui::NOTE), color, button.left() - bar.left() - 24.0);

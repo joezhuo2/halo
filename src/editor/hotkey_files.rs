@@ -1,8 +1,8 @@
 use super::Editors;
 use crate::command::{self, Command};
-use crate::history::name;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::file_name;
 use eframe::egui::{self, Align2, EventFilter, FontId, Id, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -91,7 +91,7 @@ impl Editors {
 
     fn pin_to_hotkey(&mut self, path: &Path, ctx: &egui::Context) {
         match self.hotkey_files.pin(path) {
-            Ok((slot, fresh)) => ui::notify_info(format!("{} is {} {}.", name(path), if fresh { "now on" } else { "already on" }, key(ctx, slot))),
+            Ok((slot, fresh)) => ui::notify_info(format!("{} is {} {}.", file_name(path), if fresh { "now on" } else { "already on" }, key(ctx, slot))),
             Err(message) => ui::notify(message),
         }
     }
@@ -150,7 +150,7 @@ impl Editors {
                 }
                 for (slot, path) in self.hotkey_files.files.iter().enumerate() {
                     let row = Rect::from_min_size(area.min + vec2(0.0, slot as f32 * ROW), vec2(area.width(), ROW));
-                    let label = name(path);
+                    let label = file_name(path);
                     let resp = ui.interact(row, list.with(slot), Sense::click());
                     ui::list_item(ui, &resp, &label, slot == picked, (slot, count));
                     ui::row_bg(ui, theme, row, resp.id, resp.hovered() || ui.rect_contains_pointer(row), slot == picked);

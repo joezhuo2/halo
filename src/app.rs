@@ -964,7 +964,7 @@ impl Halo {
             OpenScratch => match crate::scratch::list(&crate::scratch::dir(self.session.folder.as_deref())) {
                 files if files.is_empty() => ui::notify_info("This folder has no scratch files yet. Use Scratch: New Scratch File..."),
                 files => {
-                    let item = |p: PathBuf| (crate::history::name(&p), p.to_string_lossy().into_owned(), OpenPath(p));
+                    let item = |p: PathBuf| (crate::util::file_name(&p), p.to_string_lossy().into_owned(), OpenPath(p));
                     self.search.pick("Select a scratch file", files.into_iter().map(item).collect());
                 }
             },

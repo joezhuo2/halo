@@ -1,10 +1,11 @@
 use crate::command::Command;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::background;
 use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
 #[derive(Debug, PartialEq)]
 pub struct Line {
@@ -98,12 +99,8 @@ pub struct MultiDiff {
 
 impl MultiDiff {
     pub fn load(title: &str, top: PathBuf, args: Vec<String>, ctx: &egui::Context) -> Self {
-        let (tx, rx) = channel();
-        let (dir, list, ctx) = (top.clone(), args.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(crate::history::diff_text(&dir, &list));
-            ctx.request_repaint();
-        });
+        let (dir, list) = (top.clone(), args.clone());
+        let rx = background(ctx, move || crate::history::diff_text(&dir, &list));
         Self { title: title.to_owned(), top, args, rx: Some(rx), files: vec![], error: None, closed: HashSet::new() }
     }
 

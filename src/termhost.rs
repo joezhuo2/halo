@@ -1,6 +1,7 @@
 use crate::shell_integration::{BURST, Integration, Pump};
 use crate::terminal::Size;
 use crate::terminal_restore::{lines, serialize};
+use crate::util::{hex, same_secret, unhex};
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::Dimensions;
@@ -125,25 +126,6 @@ fn random() -> u128 {
     use std::hash::BuildHasher;
     let half = || std::collections::hash_map::RandomState::new().hash_one((std::process::id(), Instant::now())) as u128;
     (half() << 64) | half()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Option<[u8; 16]> {
-    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut out = [0; 16];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
-}
-
-fn same(a: &[u8; 16], b: &[u8; 16]) -> bool {
-    a.iter().zip(b).fold(0, |all, (x, y)| all | (x ^ y)) == 0
 }
 
 fn expired(exists: bool, detached: Option<Duration>, running: bool) -> bool {
@@ -296,7 +278,7 @@ fn client(mut stream: TcpStream, token: [u8; 16], host: Arc<Host>, term: Arc<Fai
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut given = [0; 16];
     stream.read_exact(&mut given)?;
-    if !same(&given, &token) {
+    if !same_secret(&given, &token) {
         return Ok(());
     }
     let (kind, body) = read_frame(&mut stream)?;
@@ -626,7 +608,7 @@ fn knock(dir: &Path, id: &str) -> io::Result<TcpStream> {
     }
     let file = dir.join(format!("{id}.json"));
     let info: Info = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
-    let token = unhex(&info.token).ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "the terminal host file has no valid token"))?;
+    let token = unhex::<16>(&info.token).ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "the terminal host file has no valid token"))?;
     if !alive(info.pid) {
         let _ = std::fs::remove_file(&file);
         return Err(io::Error::new(ErrorKind::NotFound, "the terminal host is gone"));
@@ -838,7 +820,7 @@ pub mod tests {
         assert!(decode(&[1, 2, 3]).is_none());
         let token = random().to_le_bytes();
         assert_eq!(unhex(&hex(&token)), Some(token));
-        assert!(unhex("zz").is_none() && same(&token, &token) && !same(&token, &[0; 16]));
+        assert!(unhex::<16>("zz").is_none() && same_secret(&token, &token) && !same_secret(&token, &[0; 16]));
         assert_ne!(random(), random());
     }
 

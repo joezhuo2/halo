@@ -28,7 +28,7 @@ pub fn covers(trusted: &[PathBuf], folder: &Path) -> bool {
 
 fn with<R>(f: impl FnOnce(&mut Vec<PathBuf>) -> R) -> R {
     let mut guard = TRUSTED.lock().unwrap();
-    let list = guard.get_or_insert_with(|| std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default());
+    let list = guard.get_or_insert_with(|| crate::util::read_json(&file()));
     f(list)
 }
 

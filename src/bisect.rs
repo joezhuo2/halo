@@ -1,5 +1,6 @@
 use crate::{output, trust, ui, wsl};
 use crate::git::exec;
+use crate::util::read_json;
 use eframe::egui;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Seek, Write};
@@ -718,16 +719,12 @@ fn commands() -> PathBuf {
     crate::settings::dir().join("bisect-commands.json")
 }
 
-fn saved_commands() -> BTreeMap<String, String> {
-    std::fs::read_to_string(commands()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
-}
-
 pub fn last_command(top: &Path) -> String {
-    saved_commands().remove(&*top.to_string_lossy()).unwrap_or_default()
+    read_json::<BTreeMap<String, String>>(&commands()).remove(&*top.to_string_lossy()).unwrap_or_default()
 }
 
 pub fn remember_command(top: &Path, command: &str) {
-    let mut all = saved_commands();
+    let mut all = read_json::<BTreeMap<String, String>>(&commands());
     if all.insert(top.to_string_lossy().into_owned(), command.to_owned()).as_deref() != Some(command) {
         crate::settings::write(&commands(), &all);
     }

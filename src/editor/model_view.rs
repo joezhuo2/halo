@@ -1,4 +1,4 @@
-use super::image_view::size_label;
+use crate::util::size_label;
 use super::model_file::{self, Model};
 use crate::theme::Theme;
 use crate::ui;

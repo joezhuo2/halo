@@ -1,10 +1,11 @@
+use crate::util::background;
 use eframe::egui;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 const LIMIT: usize = 24_000;
@@ -21,14 +22,9 @@ pub struct Job {
 
 impl Job {
     pub fn start(top: &Path, staged: bool, ctx: &egui::Context) -> Self {
-        let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let (top, flag, ctx) = (top.to_owned(), cancel.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let result = diff(&top, staged).and_then(|diff| run(&top, invocation(&top)?, &format!("{PROMPT}{diff}"), &flag));
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
+        let (top, flag) = (top.to_owned(), cancel.clone());
+        let rx = background(ctx, move || diff(&top, staged).and_then(|diff| run(&top, invocation(&top)?, &format!("{PROMPT}{diff}"), &flag)));
         Self { rx, cancel }
     }
 

@@ -2,9 +2,10 @@ use crate::agent_changes::Review;
 use crate::git::{exec, ops, read};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::background;
 use eframe::egui::{self, Align2, FontId, Rect, Stroke, Ui, pos2};
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 pub const BAR: f32 = 32.0;
@@ -334,13 +335,8 @@ impl Held {
         if self.job.is_some() {
             return;
         }
-        let (tx, rx) = channel();
-        let (tree, ctx) = (self.tree.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(work(&tree));
-            ctx.request_repaint();
-        });
-        self.job = Some(rx);
+        let tree = self.tree.clone();
+        self.job = Some(background(ctx, move || work(&tree)));
     }
 
     pub fn busy(&self) -> bool {
@@ -387,26 +383,10 @@ impl Held {
 
     pub fn dialog(&mut self, ui: &Ui) -> Option<Loss> {
         let loss = self.confirm?;
-        let mut choice = None;
-        let modal = ui::modal(ui.ctx(), "ai_worktree_remove", ui::Enter::Primary, |ui, keys| {
-            ui::outline(ui);
-            ui.set_width(380.0);
-            ui.heading("Remove worktree");
+        let agreed = ui::confirm(ui.ctx(), "ai_worktree_remove", 380.0, "Remove worktree", "Remove", |ui| {
             ui.label(warning(&self.tree, loss));
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if keys.primary(ui, "Remove", true) {
-                    choice = Some(true);
-                }
-                if ui.button("Cancel").clicked() {
-                    choice = Some(false);
-                }
-            });
-        });
-        if choice.is_none() && modal.should_close() {
-            choice = Some(false);
-        }
-        let agreed = choice?;
+            ui.add_space(2.0);
+        })?;
         self.confirm = None;
         agreed.then_some(loss)
     }

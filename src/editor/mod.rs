@@ -1199,6 +1199,16 @@ impl Editors {
         self.want_focus = true;
     }
 
+    fn close_unchanged(&mut self, g: usize, dirty: fn(&Doc) -> bool, keep: impl Fn(usize, &Tab) -> bool) {
+        for t in (0..self.groups[g].tabs.len()).rev() {
+            let tab = &self.groups[g].tabs[t];
+            let doc = tab.doc;
+            if !keep(t, tab) && (!self.docs.get(&doc).is_some_and(dirty) || self.references(doc) > 1) {
+                self.close_tab(g, t);
+            }
+        }
+    }
+
     fn place_tab(&mut self, (sg, st): (usize, usize), tg: usize, at: usize) {
         let tab = self.groups[sg].tabs.remove(st);
         let source = &mut self.groups[sg];
@@ -2283,7 +2293,7 @@ impl Editors {
 
     fn bookmark_dialog(&mut self, ui: &Ui) {
         let Some((path, line, mut label)) = self.bookmarks.asking.take() else { return };
-        let note = format!("Line {} of {}", line + 1, crate::history::name(&path));
+        let note = format!("Line {} of {}", line + 1, crate::util::file_name(&path));
         match crate::scm::prompt(ui, "Label bookmark", &note, &mut [("Label", &mut label, 1)], "Save") {
             Some(done) => {
                 if done {
@@ -2652,28 +2662,8 @@ impl Editors {
                 self.active = g;
                 self.want_focus = true;
             }
-            Some(TabAction::CloseOthers(keep)) => {
-                for t in (0..self.groups[g].tabs.len()).rev().filter(|t| *t != keep) {
-                    if self.groups[g].tabs[t].pinned {
-                        continue;
-                    }
-                    let doc = self.groups[g].tabs[t].doc;
-                    if !self.docs.get(&doc).is_some_and(Doc::dirty) || self.references(doc) > 1 {
-                        self.close_tab(g, t);
-                    }
-                }
-            }
-            Some(TabAction::CloseAll) => {
-                for t in (0..self.groups[g].tabs.len()).rev() {
-                    if self.groups[g].tabs[t].pinned {
-                        continue;
-                    }
-                    let doc = self.groups[g].tabs[t].doc;
-                    if !self.docs.get(&doc).is_some_and(Doc::dirty) || self.references(doc) > 1 {
-                        self.close_tab(g, t);
-                    }
-                }
-            }
+            Some(TabAction::CloseOthers(keep)) => self.close_unchanged(g, Doc::dirty, |t, tab| t == keep || tab.pinned),
+            Some(TabAction::CloseAll) => self.close_unchanged(g, Doc::dirty, |_, tab| tab.pinned),
             Some(TabAction::Pin(t)) => {
                 let tab = &mut self.groups[g].tabs[t];
                 tab.preview = false;

@@ -2,6 +2,7 @@ use super::buffer::{Document, Sel, column_width, is_word, merge_sels};
 use super::markdown::slug;
 use super::{After, Kind};
 use crate::command::Command;
+use crate::util::background;
 use eframe::egui;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::sync::mpsc::Receiver;
@@ -785,12 +786,8 @@ impl Words {
         if self.key.as_ref() != Some(&key) && self.rx.is_none() {
             let wait = 0.3 - (now - self.at);
             if wait <= 0.0 || self.shown.is_none_or(|s| s.0 != doc) {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let (rope, ranges, ctx) = (buf.rope.clone(), key.2.clone(), ctx.clone());
-                std::thread::spawn(move || {
-                    let _ = tx.send((doc, count_all(&rope, &ranges)));
-                    ctx.request_repaint();
-                });
+                let (rope, ranges) = (buf.rope.clone(), key.2.clone());
+                let rx = background(ctx, move || (doc, count_all(&rope, &ranges)));
                 (self.key, self.at, self.rx) = (Some(key), now, Some(rx));
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));

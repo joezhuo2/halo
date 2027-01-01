@@ -7,6 +7,7 @@ use crate::lsp::{self, Completion, FoldRange, Hint, Location, Lsp, Pos, Signatur
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::file_name;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Align2, Area, Color32, CornerRadius, Event, FontId, Frame, Galley, Id, Key, Layout, Order, Pos2, Rect, RichText,
@@ -457,10 +458,6 @@ fn path_suggest(suggest: &mut Option<Suggest>, config: &Settings, root: Option<&
 
 fn path_popup(suggest: &Option<Suggest>, id: u64) -> bool {
     suggest.as_ref().is_some_and(|p| p.doc == id && p.items.first().is_some_and(|i| matches!(i.kind, 17 | 19) && i.sort.starts_with('\u{1}')))
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
 fn problem_blocks(lsp: &Lsp, path: &Path, start: Pos, end: Pos) -> Vec<(u8, String)> {

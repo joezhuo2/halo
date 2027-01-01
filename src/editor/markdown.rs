@@ -7,6 +7,7 @@ use super::markdown_html::{self, Tok};
 use super::math::{self, MathBox};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::{normalize, percent_decode};
 use eframe::egui::text::{CCursor, LayoutJob, TextFormat};
 use eframe::egui::text_selection::{CCursorRange, visuals::paint_text_selection};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, UiBuilder, Vec2, pos2, vec2};
@@ -338,33 +339,6 @@ pub enum Link {
     None,
 }
 
-pub(super) fn unescape(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let (mut out, mut i) = (vec![], 0);
-    while i < bytes.len() {
-        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
-        match (bytes[i], hex) {
-            (b'%', Some(byte)) => (out.push(byte), i += 3),
-            (byte, _) => (out.push(byte), i += 1),
-        };
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn clean(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 pub fn resolve(dir: &Path, url: &str) -> Link {
     let url = url.trim();
     if url.starts_with("http://") || url.starts_with("https://") {
@@ -374,18 +348,18 @@ pub fn resolve(dir: &Path, url: &str) -> Link {
         return Link::Web(format!("https:{url}"));
     }
     if let Some(anchor) = url.strip_prefix('#') {
-        return Link::Anchor(slug(&unescape(anchor)));
+        return Link::Anchor(slug(&percent_decode(anchor)));
     }
     let scheme = url.split(['/', '\\']).next().unwrap_or_default();
     if scheme.contains(':') && scheme.len() > 2 {
         return Link::None;
     }
-    let file = unescape(url.split(['#', '?']).next().unwrap_or_default());
+    let file = percent_decode(url.split(['#', '?']).next().unwrap_or_default());
     if file.is_empty() {
         return Link::None;
     }
     let path = Path::new(&file);
-    Link::File(if path.is_absolute() { path.to_path_buf() } else { clean(&dir.join(path)) })
+    Link::File(if path.is_absolute() { path.to_path_buf() } else { normalize(&dir.join(path)) })
 }
 
 fn on_this_computer(path: &Path, dir: &Path) -> bool {

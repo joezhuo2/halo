@@ -2,9 +2,10 @@ use super::image_view::{self, Decoded};
 use crate::terminal_links::{self, Target};
 use crate::theme::Theme;
 use crate::ui;
+use crate::util::background;
 use eframe::egui::{self, ColorImage, RichText, Sense, TextureHandle, TextureOptions, Ui, vec2};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 const MAX_BYTES: u64 = 20 << 20;
@@ -32,7 +33,7 @@ pub(super) struct Previews {
 fn file_url(url: &str) -> Option<PathBuf> {
     let rest = url.strip_prefix("file://")?;
     let rest = if cfg!(windows) { rest.trim_start_matches('/') } else { rest };
-    Some(PathBuf::from(super::markdown::unescape(rest)))
+    Some(PathBuf::from(crate::util::percent_decode(rest)))
 }
 
 pub(super) fn target(text: &str, column: usize, dir: Option<&Path>, root: Option<&Path>) -> Option<Source> {
@@ -76,15 +77,13 @@ fn load(source: &Source, ctx: &egui::Context) -> State {
     {
         return State::Large(len);
     }
-    let (tx, rx) = channel();
-    let (source, ctx) = (source.clone(), ctx.clone());
-    std::thread::spawn(move || {
+    let source = source.clone();
+    let rx = background(ctx, move || {
         let decoded = match &source {
             Source::File(path) => image_view::decode(path),
             Source::Data(body, svg) => crate::debug::base64(body).ok_or_else(|| "The image data is not valid base64.".to_owned()).and_then(|bytes| image_view::decode_bytes(&bytes, *svg)),
         };
-        let _ = tx.send(decoded.map(shrink));
-        ctx.request_repaint();
+        decoded.map(shrink)
     });
     State::Loading(rx)
 }
@@ -128,10 +127,10 @@ impl Previews {
                 let shown = tex.size_vec2();
                 let fit = (SIDE / shown.x).min(SIDE / shown.y).min(1.0);
                 ui.add(egui::Image::new((tex.id(), shown * fit)));
-                ui.label(dim(format!("{} x {}   {}", size[0], size[1], image_view::size_label(*bytes))));
+                ui.label(dim(format!("{} x {}   {}", size[0], size[1], crate::util::size_label(*bytes))));
             }
             State::Large(bytes) => {
-                ui.label(dim(format!("Image, {} (too large to preview)", image_view::size_label(*bytes))));
+                ui.label(dim(format!("Image, {} (too large to preview)", crate::util::size_label(*bytes))));
             }
             State::Failed(error) => {
                 ui.label(dim(error.clone()));

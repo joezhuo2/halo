@@ -9,6 +9,7 @@ use crate::terminal_restore::{Place, Saved};
 use crate::terminal_suggest::{Item, Kind};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::background;
 use alacritty_terminal::event::{Event as TermEvent, EventListener, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -26,7 +27,7 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1611,7 +1612,7 @@ pub fn hidden_command(program: &str) -> std::process::Command {
     command
 }
 
-fn output_of(program: &str, args: &[&str]) -> String {
+pub(crate) fn output_of(program: &str, args: &[&str]) -> String {
     hidden_command(program).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 
@@ -2379,13 +2380,7 @@ impl BottomPanel {
 
     fn ports_ui(&mut self, ui: &mut Ui, body: Rect, theme: &Theme, cmds: &mut Vec<Command>) {
         if !self.ports_loaded && self.ports_rx.is_none() {
-            let (tx, rx) = channel();
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(list_ports());
-                ctx.request_repaint();
-            });
-            self.ports_rx = Some(rx);
+            self.ports_rx = Some(background(ui.ctx(), list_ports));
         }
         if let Some(rows) = self.ports_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.ports = rows;
@@ -2416,7 +2411,7 @@ impl BottomPanel {
                         let color = if *x == 0.0 { theme.accent } else { theme.text };
                         ui.painter().text(pos2(r.left() + x, r.center().y), Align2::LEFT_CENTER, value, FontId::proportional(ui::BODY), color);
                     }
-                    if crate::testing::hover_button(ui, theme, r, 0, icons::SHARE_NETWORK, "Share Publicly...") {
+                    if ui::hover_button(ui, theme, r, 0, icons::SHARE_NETWORK, "Share Publicly...") {
                         cmds.push(Command::RemoteAt(crate::remote::Op::Share, crate::remote::Node { host: row.process.clone(), path: row.pid.clone(), dir: false, line: row.port as usize }));
                     }
                 }

@@ -5,6 +5,7 @@ use crate::git::{FileState, Git};
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::{background, file_name};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Id, Key, Layout, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
     UiBuilder, pos2, text::CCursor, vec2,
@@ -461,13 +462,9 @@ fn reveal(path: &Path) {
     let _ = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
 }
 
-fn name_of(path: &Path) -> String {
-    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
-}
-
 fn count_text(paths: &[PathBuf]) -> String {
     match paths {
-        [one] => format!("\"{}\"", name_of(one)),
+        [one] => format!("\"{}\"", file_name(one)),
         many => format!("{} items", many.len()),
     }
 }
@@ -702,15 +699,12 @@ impl Explorer {
         if dirs.is_empty() {
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (lister, ctx) = (self.lister(), ctx.clone());
-        std::thread::spawn(move || {
+        let lister = self.lister();
+        self.scan = Some(background(ctx, move || {
             let found = dirs.into_iter().map(|(dir, known)| (lister.look(&dir, known), dir)).map(|(found, dir)| (dir, found)).collect();
             let peeked = peeks.into_iter().map(|dir| (lister.read_dir(&dir, 2), dir)).map(|(entries, dir)| (dir, entries)).collect();
-            let _ = tx.send((found, peeked));
-            ctx.request_repaint();
-        });
-        self.scan = Some(rx);
+            (found, peeked)
+        }));
     }
 
     fn poll_scan(&mut self, ctx: &egui::Context) {
@@ -894,7 +888,7 @@ impl Explorer {
         let files: Vec<usize> = (0..entries.len()).filter(|i| !entries[*i].is_dir).collect();
         let names: Vec<&str> = files.iter().map(|i| entries[*i].name.as_str()).collect();
         let patterns: Vec<(&str, &str)> = self.patterns.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
-        for (k, parent) in nesting::nest(&names, &name_of(dir), &patterns).into_iter().enumerate() {
+        for (k, parent) in nesting::nest(&names, &file_name(dir), &patterns).into_iter().enumerate() {
             out[files[k]] = parent.map(|p| files[p]);
         }
         out
@@ -1201,13 +1195,10 @@ impl Explorer {
     }
 
     fn background(&mut self, ctx: &egui::Context, work: impl FnOnce() -> Done + Send + 'static) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        let rx = background(ctx, move || {
             let mut done = work();
             done.errors.drain(..).for_each(ui::notify_error);
-            let _ = tx.send(done);
-            ctx.request_repaint();
+            done
         });
         self.work.push(rx);
     }
@@ -1654,7 +1645,7 @@ impl Explorer {
         painter.rect_filled(rect, 0, ui::mix(theme.panel, theme.bar, 0.5 + 0.5 * h));
         painter.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, theme.border));
         ui::caret(&painter, pos2(rect.left() + 12.0, rect.center().y), open, theme.text);
-        let folder = self.title.clone().unwrap_or_else(|| name_of(root));
+        let folder = self.title.clone().unwrap_or_else(|| file_name(root));
         let kind = if self.collapsed { crate::icon_theme::Kind::Root } else { crate::icon_theme::Kind::RootOpen };
         let icon = crate::icon_theme::paint(&painter, pos2(rect.left() + 32.0, rect.center().y), 14.0, &folder, kind, 1.0);
         let name = folder.to_uppercase();
@@ -1879,7 +1870,7 @@ impl Explorer {
                         let at = |index: usize| left + galley.pos_from_cursor(CCursor::new(index)).min.x;
                         let mut spans_x: Vec<(f32, f32)> = vec![];
                         let mut start = 0;
-                        for part in row.chain.iter().map(|p| name_of(p).chars().count()) {
+                        for part in row.chain.iter().map(|p| file_name(p).chars().count()) {
                             spans_x.push((at(start), at(start + part)));
                             start += part + 1;
                         }

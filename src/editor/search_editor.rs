@@ -6,11 +6,12 @@ use crate::find::{self, MAX_HITS, Query};
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui;
+use crate::util::background;
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Rect, Ui, pos2, vec2};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{TryRecvError, channel};
+use std::sync::mpsc::TryRecvError;
 
 pub(super) const MAX_LINE: usize = 1000;
 
@@ -266,12 +267,8 @@ impl Editors {
     }
 
     fn run_search(&mut self, id: u64, header: &Header, ctx: &egui::Context) {
-        let (tx, rx) = channel();
-        let (roots, header, ctx) = (self.search_roots(), header.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(results(&roots, &header));
-            ctx.request_repaint();
-        });
+        let (roots, header) = (self.search_roots(), header.clone());
+        let rx = background(ctx, move || results(&roots, &header));
         self.searches.retain(|search| search.0 != id);
         self.searches.push((id, rx));
     }

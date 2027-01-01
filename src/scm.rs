@@ -694,14 +694,7 @@ fn graph(
             for lane in commit.through.iter().chain(&commit.down) {
                 painter.vline(lane_x(rect, *lane), rect.y_range(), stroke(*lane));
             }
-            let (dir, name) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
-            let color = state_color(theme, Some(change.state));
-            let (x, y) = (rect.left() + text_x, rect.center().y);
-            let max = rect.right() - 28.0;
-            let drawn = ui::fit(ui, pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, max - x);
-            ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(ui::NOTE), theme.text_dim, max - drawn.right() - 8.0);
-            let badge = if change.state == FileState::Added { "A" } else { state_badge(Some(change.state)) };
-            ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(ui::NOTE), color);
+            let name = change_label(ui, theme, rect, text_x, change);
             if resp.clicked() {
                 let args = ["show", "--format=", "--diff-merges=first-parent", &commit.hash, "--", &change.path];
                 cmds.push(Command::OpenDiff(format!("{name} ({short})"), args.map(str::to_owned).to_vec()));
@@ -711,6 +704,17 @@ fn graph(
     if ui::list_end(ui, theme, git.log_loading()) && action.is_none() {
         *action = Some(Action::LoadMore);
     }
+}
+
+pub(crate) fn change_label<'a>(ui: &Ui, theme: &Theme, rect: Rect, left: f32, change: &'a Change) -> &'a str {
+    let (dir, name) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
+    let color = state_color(theme, Some(change.state));
+    let (x, y, max) = (rect.left() + left, rect.center().y, rect.right() - 28.0);
+    let drawn = ui::fit(ui, pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(ui::BODY), color, max - x);
+    ui::fit(ui, pos2(drawn.right() + 8.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(ui::NOTE), theme.text_dim, max - drawn.right() - 8.0);
+    let badge = if change.state == FileState::Added { "A" } else { state_badge(Some(change.state)) };
+    ui.painter().text(pos2(rect.right() - 14.0, y), Align2::CENTER_CENTER, badge, FontId::proportional(ui::NOTE), color);
+    name
 }
 
 pub(crate) fn buttons(ui: &mut Ui, theme: &Theme, rect: Rect, enabled: bool, items: &[(&str, &str)]) -> Option<usize> {

@@ -191,12 +191,7 @@ impl Editors {
     }
 
     fn close_group(&mut self, g: usize) {
-        for t in (0..self.groups[g].tabs.len()).rev() {
-            let doc = self.groups[g].tabs[t].doc;
-            if !self.docs.get(&doc).is_some_and(|d| d.buf.is_dirty()) || self.references(doc) > 1 {
-                self.close_tab(g, t);
-            }
-        }
+        self.close_unchanged(g, |d| d.buf.is_dirty(), |_, _| false);
         match self.groups[g].tabs.is_empty() {
             true if self.grid.wins[0].node != Node::Leaf(g) => self.remove_group(g),
             true => {}
@@ -446,12 +441,7 @@ impl Editors {
         if close {
             let groups = self.grid.wins[w].node.leaves();
             for &g in groups.iter().rev() {
-                for t in (0..self.groups[g].tabs.len()).rev() {
-                    let doc = self.groups[g].tabs[t].doc;
-                    if !self.docs.get(&doc).is_some_and(|d| d.buf.is_dirty()) || self.references(doc) > 1 {
-                        self.close_tab(g, t);
-                    }
-                }
+                self.close_unchanged(g, |d| d.buf.is_dirty(), |_, _| false);
                 self.groups[g].used = true;
             }
             if let Some(&g) = groups.iter().find(|g| !self.groups[**g].tabs.is_empty()) {

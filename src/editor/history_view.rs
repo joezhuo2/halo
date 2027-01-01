@@ -394,7 +394,7 @@ impl HistoryView {
             cmds.extend([Command::OpenPath(self.file.clone()), Command::RestoreSnapshot(self.file.clone(), path)]);
             return;
         }
-        let name = history::name(&self.file);
+        let name = crate::util::file_name(&self.file);
         let label = match &self.items[self.at] {
             Item::Commit(entry) => entry.hash.get(..8).unwrap_or(&entry.hash).to_owned(),
             Item::Saved(..) => "Saved".to_owned(),

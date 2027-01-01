@@ -72,10 +72,6 @@ pub fn resolve(chosen: Option<&Path>, default: &str, root: Option<&Path>, truste
     found.filter(|python| trusted || root.is_none_or(|root| !python.starts_with(root)))
 }
 
-fn output(program: &str, args: &[&str]) -> String {
-    crate::terminal::hidden_command(program).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
-}
-
 pub fn candidates(roots: &[PathBuf]) -> Vec<(PathBuf, &'static str)> {
     let mut found: Vec<(PathBuf, &'static str)> = vec![];
     for root in roots {
@@ -90,14 +86,14 @@ pub fn candidates(roots: &[PathBuf]) -> Vec<(PathBuf, &'static str)> {
     if let Some((distro, _)) = roots.first().and_then(|r| crate::wsl::parse(r)) {
         let (program, args) = crate::wsl::wrap(roots.first().map(PathBuf::as_path), "sh", &["-lc".into(), "command -v python3; command -v python".into()]);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        found.extend(output(&program, &args).lines().filter(|l| l.starts_with('/')).map(|l| (crate::wsl::to_windows(&distro, l.trim()), "PATH")));
+        found.extend(crate::terminal::output_of(&program, &args).lines().filter(|l| l.starts_with('/')).map(|l| (crate::wsl::to_windows(&distro, l.trim()), "PATH")));
         return dedupe(found);
     }
     for var in ["VIRTUAL_ENV", "CONDA_PREFIX"] {
         found.extend(std::env::var_os(var).and_then(|p| python_in(Path::new(&p))).map(|p| (p, "Environment")));
     }
     let home = dirs::home_dir().unwrap_or_default();
-    let conda = crate::lsp::find_program("conda").map(|c| output(&c.to_string_lossy(), &["env", "list", "--json"])).unwrap_or_default();
+    let conda = crate::lsp::find_program("conda").map(|c| crate::terminal::output_of(&c.to_string_lossy(), &["env", "list", "--json"])).unwrap_or_default();
     let mut envs: Vec<PathBuf> = serde_json::from_str::<serde_json::Value>(&conda).ok().and_then(|v| v["envs"].as_array().cloned()).unwrap_or_default().iter().filter_map(|e| e.as_str().map(PathBuf::from)).collect();
     if envs.is_empty() {
         envs = std::fs::read_to_string(home.join(".conda/environments.txt")).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(|l| PathBuf::from(l.trim())).collect();
@@ -107,7 +103,7 @@ pub fn candidates(roots: &[PathBuf]) -> Vec<(PathBuf, &'static str)> {
         found.extend(std::fs::read_dir(versions).into_iter().flatten().flatten().filter_map(|e| python_in(&e.path())).map(|p| (p, "Pyenv")));
     }
     if cfg!(windows) {
-        found.extend(output("py", &["-0p"]).lines().filter_map(|l| l.find(":\\").filter(|i| *i > 0).map(|i| (PathBuf::from(l[i - 1..].trim()), "py launcher"))));
+        found.extend(crate::terminal::output_of("py", &["-0p"]).lines().filter_map(|l| l.find(":\\").filter(|i| *i > 0).map(|i| (PathBuf::from(l[i - 1..].trim()), "py launcher"))));
     }
     for name in ["python3", "python"] {
         found.extend(crate::lsp::find_program(name).map(|p| (p, "PATH")));

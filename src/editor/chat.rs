@@ -6,13 +6,14 @@ use super::{Editors, Tab, job, notice};
 use crate::command::Command;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::background;
 use eframe::egui::{self, Align2, Area, CornerRadius, FontId, Id, Key, Modifiers, Order, Rect, RichText, Sense, TextEdit, TextFormat, Ui, Vec2, pos2, vec2};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 
 const START: &str = "<<<SELECTION START>>>";
 const END: &str = "<<<SELECTION END>>>";
@@ -93,13 +94,11 @@ struct Job {
 
 impl Job {
     fn start(top: PathBuf, program: Option<(String, Vec<String>)>, prompt: String, ctx: &egui::Context) -> Self {
-        let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let (flag, ctx) = (cancel.clone(), ctx.clone());
-        std::thread::spawn(move || {
+        let flag = cancel.clone();
+        let rx = background(ctx, move || {
             let program = program.map_or_else(|| crate::commit_ai::invocation(&top), Ok);
-            let _ = tx.send(program.and_then(|program| crate::commit_ai::run(&top, program, &prompt, &flag)));
-            ctx.request_repaint();
+            program.and_then(|program| crate::commit_ai::run(&top, program, &prompt, &flag))
         });
         Self { rx, cancel }
     }

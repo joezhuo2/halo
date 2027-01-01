@@ -1,5 +1,5 @@
 use super::gpu::{self, Gpu};
-use super::image_view::size_label;
+use crate::util::size_label;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
 use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};

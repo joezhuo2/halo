@@ -2,6 +2,7 @@ use crate::app::{Halo, note};
 use crate::command::Command;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::strings;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -265,10 +266,6 @@ impl Drop for Events {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn strings(args: &[&str]) -> Vec<String> {
-    args.iter().map(|a| a.to_string()).collect()
 }
 
 pub fn exec_args(tty: bool, dir: Option<&str>, user: Option<&str>, container: &str, tail: &[&str]) -> Vec<String> {
@@ -705,25 +702,9 @@ impl Docker {
 
     fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some((text, button, target, args, then)) = self.confirm.clone() else { return };
-        let mut choice = None;
-        let modal = ui::modal(ctx, "docker_confirm", ui::Enter::Primary, |ui, keys| {
-            ui::outline(ui);
-            ui.set_width(360.0);
-            ui.heading("Docker");
+        let choice = ui::confirm(ctx, "docker_confirm", 360.0, "Docker", button, |ui| {
             ui.label(text);
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if keys.primary(ui, button, true) {
-                    choice = Some(true);
-                }
-                if ui.button("Cancel").clicked() {
-                    choice = Some(false);
-                }
-            });
         });
-        if choice.is_none() && modal.should_close() {
-            choice = Some(false);
-        }
         if let Some(yes) = choice {
             self.confirm = None;
             if yes {
@@ -763,7 +744,7 @@ impl Docker {
                 _ => &[Remove],
             };
             for (slot, op) in inline.iter().filter(|op| ops.contains(op)).enumerate() {
-                if crate::testing::hover_button(ui, theme, r, slot, op.icon(), op.short()) {
+                if ui::hover_button(ui, theme, r, slot, op.icon(), op.short()) {
                     cmds.push(Command::DockerOn(*op, row.target.clone()));
                     used = true;
                 }

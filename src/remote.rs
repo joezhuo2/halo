@@ -76,11 +76,6 @@ impl Op {
     fn short(self) -> &'static str {
         self.label().trim_start_matches("Remote: ")
     }
-
-    pub fn id(self) -> String {
-        let name = format!("{self:?}");
-        name[..1].to_lowercase() + &name[1..]
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -917,7 +912,7 @@ impl Halo {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
             ui.painter().text(pos2(head.left(), head.center().y), Align2::LEFT_CENTER, "SSH PORT FORWARDS", FontId::proportional(ui::SMALL), theme.text_dim);
-            if crate::testing::hover_button(ui, &theme, head, 0, icons::PLUS, "Forward a Port...") {
+            if ui::hover_button(ui, &theme, head, 0, icons::PLUS, "Forward a Port...") {
                 self.cmds.push(Command::Remote(Op::Forward));
             }
             for f in &self.remote.forwards {
@@ -926,13 +921,13 @@ impl Halo {
                 let label = format!("127.0.0.1:{}  {}  {}:{}", f.local, icons::ARROW_RIGHT, f.host, f.remote);
                 ui::item(ui, &resp, ui::Role::ListItem, &format!("Local port {} forwards to port {} on {}", f.local, f.remote, f.host), false);
                 ui::fit(ui, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &label, FontId::proportional(ui::BODY), theme.text, r.width() - 40.0);
-                if crate::testing::hover_button(ui, &theme, r, 0, icons::X, "Stop Forwarding") {
+                if ui::hover_button(ui, &theme, r, 0, icons::X, "Stop Forwarding") {
                     self.cmds.push(Command::RemoteAt(Op::StopForward, Node { host: f.host.clone(), line: f.id as usize, ..Default::default() }));
                 }
             }
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
             ui.painter().text(pos2(head.left(), head.center().y), Align2::LEFT_CENTER, "PUBLIC TUNNELS", FontId::proportional(ui::SMALL), theme.text_dim);
-            if crate::testing::hover_button(ui, &theme, head, 0, icons::PLUS, "Share a Port Publicly...") {
+            if ui::hover_button(ui, &theme, head, 0, icons::PLUS, "Share a Port Publicly...") {
                 self.cmds.push(Command::Remote(Op::Share));
             }
             for t in &self.remote.tunnels.items {
@@ -945,14 +940,14 @@ impl Halo {
                 ui::item(ui, &resp, ui::Role::ListItem, &name, false);
                 let room = r.width() - if t.url.is_some() { 90.0 } else { 40.0 };
                 ui::fit(ui, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &label, FontId::proportional(ui::BODY), theme.text, room);
-                if crate::testing::hover_button(ui, &theme, r, 0, icons::X, "Stop Sharing") {
+                if ui::hover_button(ui, &theme, r, 0, icons::X, "Stop Sharing") {
                     self.cmds.push(Command::RemoteAt(Op::StopShare, Node { line: t.id as usize, ..Default::default() }));
                 }
                 if let Some(url) = &t.url {
-                    if crate::testing::hover_button(ui, &theme, r, 1, icons::ARROW_SQUARE_OUT, "Open in Browser") {
+                    if ui::hover_button(ui, &theme, r, 1, icons::ARROW_SQUARE_OUT, "Open in Browser") {
                         ui::open_url(url);
                     }
-                    if crate::testing::hover_button(ui, &theme, r, 2, icons::COPY, "Copy Address") {
+                    if ui::hover_button(ui, &theme, r, 2, icons::COPY, "Copy Address") {
                         ui.ctx().copy_text(url.clone());
                     }
                 }
@@ -1377,7 +1372,7 @@ impl Halo {
                     proto::parse_target(&node.host).map(|target| {
                         let mut args = vec!["-t".to_owned()];
                         args.extend(target.args());
-                        args.extend(dir.map(|d| format!("cd {} && exec $SHELL -l", proto::quote(&d))));
+                        args.extend(dir.map(|d| format!("cd {} && exec $SHELL -l", crate::util::shell_quote(&d))));
                         (format!("ssh {}", node.host), "ssh".to_owned(), args)
                     })
                 };
@@ -1507,7 +1502,7 @@ mod tests {
 
     #[test]
     fn ops_have_ids_labels_and_checks() {
-        assert_eq!(Op::Connect.id(), "connect");
+        assert_eq!(Command::Remote(Op::Connect).id(), "remote.connect");
         assert_eq!(Command::Remote(Op::StopForward).id(), "remote.stopForward");
         assert!(crate::command::all().iter().any(|c| c.id() == "remote.connect" && c.label() == "Remote: Connect to Host..."));
         assert!(check(&Ask::Connect, "me@box:22", "").is_ok() && check(&Ask::Connect, "-x", "").is_err());

@@ -148,25 +148,9 @@ impl Dialog {
             }
         }
         if let Some(name) = self.deleting.clone() {
-            let mut choice = None;
-            let modal = ui::modal(ctx, "delete_profile", ui::Enter::Primary, |ui, keys| {
-                ui::outline(ui);
-                ui.set_width(340.0);
-                ui.heading("Delete Profile");
+            let choice = ui::confirm(ctx, "delete_profile", 340.0, "Delete Profile", RichText::new("Delete").color(theme.deleted), |ui| {
                 ui.label(format!("Move the profile {name} and its settings to the trash?"));
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if keys.primary(ui, RichText::new("Delete").color(theme.deleted), true) {
-                        choice = Some(true);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        choice = Some(false);
-                    }
-                });
             });
-            if modal.should_close() {
-                choice = Some(false);
-            }
             if let Some(delete) = choice {
                 self.deleting = None;
                 if delete {

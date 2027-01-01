@@ -2,13 +2,14 @@ use crate::command::Command;
 use crate::editor::{Editors, Encoding, Grammar, Pattern, Structural};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::background;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Key, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, pos2, vec2};
 use fancy_regex::Regex;
 use crate::workspace::resolve;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const ROW: f32 = 22.0;
@@ -220,13 +221,8 @@ impl FindPanel {
             self.note = error;
             return;
         }
-        let (tx, rx) = channel();
-        let (roots, query, ctx) = (roots.to_vec(), self.query.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(search(&roots, &query));
-            ctx.request_repaint();
-        });
-        self.rx = Some(rx);
+        let (roots, query) = (roots.to_vec(), self.query.clone());
+        self.rx = Some(background(ctx, move || search(&roots, &query)));
     }
 
     pub fn editor_query(&self, results: bool) -> Query {

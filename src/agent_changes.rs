@@ -3,11 +3,12 @@ use crate::explorer::{file_icon, state_color};
 use crate::git::{Change, FileState};
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::background;
 use eframe::egui::{self, Align2, CornerRadius, FontId, Id, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 const BASE: &str = "halo-agent-base";
@@ -389,13 +390,7 @@ impl Review {
         }
         self.checking.append(&mut self.saved);
         self.polled = Some(Instant::now());
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(run(&dir, op, trash));
-            ctx.request_repaint();
-        });
-        self.job = Some(rx);
+        self.job = Some(background(ctx, move || run(&dir, op, trash)));
     }
 
     fn reset(&mut self, dir: Option<&Path>, ctx: &egui::Context) {
@@ -647,26 +642,7 @@ impl Review {
 }
 
 fn ask(ui: &Ui, title: &str, body: impl FnOnce(&mut Ui)) -> Option<bool> {
-    let mut choice = None;
-    let modal = ui::modal(ui.ctx(), "agent_changes_undo", ui::Enter::Primary, |ui, keys| {
-        ui::outline(ui);
-        ui.set_width(360.0);
-        ui.heading(title);
-        body(ui);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if keys.primary(ui, "Undo", true) {
-                choice = Some(true);
-            }
-            if ui.button("Cancel").clicked() {
-                choice = Some(false);
-            }
-        });
-    });
-    if choice.is_none() && modal.should_close() {
-        choice = Some(false);
-    }
-    choice
+    ui::confirm(ui.ctx(), "agent_changes_undo", 360.0, title, "Undo", body)
 }
 
 fn hunk_row(ui: &mut Ui, theme: &Theme, rect: Rect, id: Id, hunk: &Hunk, path: &str, busy: bool) -> Option<usize> {
@@ -704,6 +680,7 @@ fn hunk_row(ui: &mut Ui, theme: &Theme, rect: Rect, id: Id, hunk: &Hunk, path: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::channel;
     use eframe::egui::{Event, PointerButton, RawInput, Rect};
 
     fn remove(path: &Path) -> Result<(), String> {

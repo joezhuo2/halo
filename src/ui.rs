@@ -170,6 +170,26 @@ impl DialogKeys {
     }
 }
 
+pub fn confirm(ctx: &egui::Context, id: impl egui::AsId, width: f32, title: &str, ok: impl Into<egui::WidgetText>, body: impl FnOnce(&mut Ui)) -> Option<bool> {
+    let mut choice = None;
+    let modal = modal(ctx, id, Enter::Primary, |ui, keys| {
+        outline(ui);
+        ui.set_width(width);
+        ui.heading(title);
+        body(ui);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if keys.primary(ui, ok, true) {
+                choice = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                choice = Some(false);
+            }
+        });
+    });
+    choice.or(modal.should_close().then_some(false))
+}
+
 pub fn outline(ui: &mut Ui) {
     let border = ui.visuals().widgets.noninteractive.bg_stroke;
     ui.visuals_mut().widgets.inactive.bg_stroke = border;
@@ -451,6 +471,12 @@ pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: &str, size: f32, active: bo
     }
     access(ui, resp.id, Role::Button, tip, |_| {});
     if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+}
+
+pub fn hover_button(ui: &mut Ui, theme: &Theme, r: Rect, slot: usize, icon: &str, tip: &str) -> bool {
+    let rect = Rect::from_center_size(egui::pos2(r.right() - 14.0 - slot as f32 * 22.0, r.center().y), egui::vec2(20.0, 20.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    icon_button(&mut child, theme, icon, 20.0, false, tip).clicked()
 }
 
 pub fn tabs(ui: &mut Ui, theme: &Theme, id: Id, labels: &[&str], active: &mut usize) -> Option<usize> {

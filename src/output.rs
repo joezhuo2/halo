@@ -2,10 +2,11 @@ use crate::command::Command;
 use crate::search::Choice;
 use crate::theme::Theme;
 use crate::ui::{self, icons};
+use crate::util::{lock, unix_now};
 use eframe::egui::{self, Align, Align2, FontId, Layout, RichText, ScrollArea, Sense, Ui, vec2};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 const CAP: usize = 5000;
 const STANDARD: [&str; 5] = ["Git", "Language Servers", "Debug", "Tasks", "Halo"];
@@ -48,14 +49,6 @@ static VIEW: Mutex<View> = Mutex::new(View { channel: String::new(), lock: false
 static REPAINT: Mutex<Option<egui::Context>> = Mutex::new(None);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-pub fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
-}
-
 pub fn clock(secs: u64) -> String {
     let day = secs % 86400;
     format!("{:02}:{:02}:{:02}", day / 3600, day % 3600 / 60, day % 60)
@@ -66,7 +59,7 @@ pub fn begin_frame() {
 }
 
 pub fn log(channel: &str, text: impl AsRef<str>) {
-    let time = now();
+    let time = unix_now();
     {
         let mut channels = lock(&CHANNELS);
         let index = match channels.iter().position(|c| c.name == channel) {

@@ -1,3 +1,4 @@
+use crate::util::{file_name, unix_now};
 use super::search_edits::Found;
 use ropey::{Rope, RopeSlice};
 use std::borrow::Cow;
@@ -147,10 +148,6 @@ pub struct UndoState {
 
 fn root_node() -> Node {
     Node { t: Transaction { changes: vec![], before: vec![], after: vec![], kind: Kind::Other, from: 0, to: 0 }, parent: 0, next: None, time: 0 }
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn fnv(bytes: impl IntoIterator<Item = u8>) -> u64 {
@@ -502,10 +499,6 @@ pub fn looks_binary(bytes: &[u8], text: &str, lossy: bool, encoding: Encoding) -
     lossy && bad > 16 && bad * 10 > text.chars().take(8192).count()
 }
 
-fn title_of(path: &Path) -> String {
-    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
-}
-
 impl Document {
     pub fn from_text(text: &str, title: String) -> Self {
         let version = next_version();
@@ -539,7 +532,7 @@ impl Document {
     }
 
     pub fn load_as(path: &Path, encoding: Option<Encoding>) -> Result<Self, String> {
-        let name = title_of(path);
+        let name = file_name(path);
         let size = std::fs::metadata(path).map_err(|e| format!("Cannot open {name}: {e}"))?.len();
         if size > HUGE {
             return Err(format!("{name} is larger than 256 MB and was not opened."));
@@ -555,7 +548,7 @@ impl Document {
     }
 
     pub fn from_bytes(path: &Path, bytes: &[u8], encoding: Option<Encoding>, force: bool) -> Option<Self> {
-        let name = title_of(path);
+        let name = file_name(path);
         let editorconfig = crate::editorconfig::lookup(path);
         let detected = Encoding::detect(bytes);
         let encoding = encoding.or(editorconfig.charset.filter(|_| detected == Encoding::Utf8)).unwrap_or(detected);
@@ -605,14 +598,14 @@ impl Document {
         if self.encoding == Encoding::Latin1
             && let Some(c) = text.chars().find(|c| *c as u32 > 0xFF)
         {
-            return Err(format!("Cannot save {}: {} cannot hold \"{c}\". Pick UTF-8 in the status bar and save again.", title_of(&path), self.encoding.label()));
+            return Err(format!("Cannot save {}: {} cannot hold \"{c}\". Pick UTF-8 in the status bar and save again.", file_name(&path), self.encoding.label()));
         }
         let bytes = self.encoding.encode(&text);
-        crate::wsl::write_file(&path, &bytes).map_err(|e| format!("Cannot save {}: {e}", title_of(&path)))?;
+        crate::wsl::write_file(&path, &bytes).map_err(|e| format!("Cannot save {}: {e}", file_name(&path)))?;
         self.saved = self.version;
         self.disk = disk_time(&path);
         self.disk_hash = Some(fingerprint(&bytes));
-        self.title = title_of(&path);
+        self.title = file_name(&path);
         Ok(bytes)
     }
 

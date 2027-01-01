@@ -1,3 +1,4 @@
+use crate::util::variant_id;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1244,16 +1245,16 @@ impl Command {
             return format!("git{op:?}");
         }
         if let Self::Database(op) | Self::DatabaseAt(op, _) = self {
-            return format!("database.{}", op.id());
+            return format!("database.{}", variant_id(op));
         }
         if let Self::Remote(op) | Self::RemoteAt(op, _) = self {
-            return format!("remote.{}", op.id());
+            return format!("remote.{}", variant_id(op));
         }
         if let Self::Docker(op) | Self::DockerOn(op, _) = self {
             return format!("docker{op:?}");
         }
         if let Self::DevContainer(op) = self {
-            return format!("devcontainer.{}", op.id());
+            return format!("devcontainer.{}", variant_id(op));
         }
         match self {
             Self::MarkStyle(s) => return format!("halo.markStyle{}", *s as usize + 1),
