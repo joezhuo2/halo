@@ -288,22 +288,23 @@ pub struct Entry {
     pub dir: bool,
     pub problem: Option<&'static str>,
     pub lossy: bool,
+    pub link: bool,
 }
 
 pub fn parse_listing(data: &[u8]) -> Vec<Entry> {
     let mut out: Vec<Entry> = data
         .split(|b| *b == b'/')
-        .filter(|p| p.len() > 1 && matches!(p[0], b'd' | b'f'))
+        .filter(|p| p.len() > 1 && matches!(p[0], b'd' | b'l' | b'f'))
         .filter_map(|p| {
             let (name, problem, lossy) = match std::str::from_utf8(&p[1..]) {
                 Ok(".." | ".") => return None,
                 Ok(name) => (name.to_owned(), name_problem(name), false),
                 Err(_) => (String::from_utf8_lossy(&p[1..]).into_owned(), Some("is not valid UTF-8"), true),
             };
-            Some(Entry { name, dir: p[0] == b'd', problem, lossy })
+            Some(Entry { name, dir: p[0] != b'f', problem, lossy, link: p[0] == b'l' })
         })
         .collect();
-    out.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
+    out.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
     out
 }
 
@@ -501,8 +502,9 @@ impl Session {
     pub fn list(&mut self, dir: &str) -> Result<Vec<Entry>, String> {
         let d = arg(dir)?;
         let script = |id: &str| format!(
-            "( cd -- {d} 2>/dev/null || exit 1; _o=; for _x in .* *; do case $_x in .|..) continue;; esac; [ -e \"$_x\" ] || [ -L \"$_x\" ] || continue; \
-             if [ -d \"$_x\" ]; then _o=\"$_o/d$_x\"; else _o=\"$_o/f$_x\"; fi; done; _r {id} 0 \"$_o\" ) || _r {id} 1 ''\n"
+            "( cd -- {d} 2>/dev/null || exit 1; _o=; _n=0; for _x in .* *; do case $_x in .|..) continue;; esac; [ -e \"$_x\" ] || [ -L \"$_x\" ] || continue; \
+             if ! [ -d \"$_x\" ]; then _o=\"$_o/f$_x\"; elif [ -L \"$_x\" ]; then _o=\"$_o/l$_x\"; else _o=\"$_o/d$_x\"; fi; \
+             _n=$((_n+1)); [ $_n -le {ENTRIES} ] || break; done; _r {id} 0 \"$_o\" ) || _r {id} 1 ''\n"
         );
         match self.exchange(script)? {
             (0, data) => Ok(parse_listing(&data)),
@@ -715,7 +717,8 @@ pub(crate) mod tests {
 
     #[test]
     fn parses_listings_and_search_hits() {
-        let list = parse_listing(b"/fzeta/dsrc/f../d./fa:b/fCON/f\xff\xfe/x/f/dAlpha");
+        let list = parse_listing(b"/fzeta/dsrc/f../d./fa:b/fCON/f\xff\xfe/x/f/lAlpha");
+        assert!(list[0].link && !list[1].link);
         let names: Vec<(&str, bool, bool, bool)> = list.iter().map(|e| (e.name.as_str(), e.dir, e.problem.is_some(), e.lossy)).collect();
         assert_eq!(names, [("Alpha", true, false, false), ("src", true, false, false), ("a:b", false, true, false), ("CON", false, true, false), ("zeta", false, false, false), ("\u{fffd}\u{fffd}", false, true, true)]);
         assert_eq!(parse_hit("/srv", "./a/b.rs:12:  let x = 1;"), Some(Hit { path: "/srv/a/b.rs".into(), line: 12, text: "let x = 1;".into() }));

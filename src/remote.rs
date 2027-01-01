@@ -607,7 +607,7 @@ impl Remote {
         if entries.is_empty() {
             rows.push(note("Empty folder.", Kind::Note));
         }
-        for e in entries {
+        for e in entries.iter().take(proto::ENTRIES) {
             let path = proto::join(dir, &e.name);
             let node = Node { host: link.host.clone(), path: path.clone(), dir: e.dir, line: 0 };
             let open = (e.dir && !e.lossy).then(|| link.open.contains(&path));
@@ -616,6 +616,9 @@ impl Remote {
             if open == Some(true) && depth < 64 {
                 self.tree(link, &path, depth + 1, rows);
             }
+        }
+        if entries.len() > proto::ENTRIES {
+            rows.push(note(&format!("Only the first {} entries are shown.", proto::ENTRIES), Kind::Note));
         }
     }
 
@@ -1417,6 +1420,20 @@ mod tests {
             assert_eq!(found.as_deref(), error);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_huge_folder_shows_a_limited_list() {
+        let mut remote = Remote { config: Some(vec![]), ..Default::default() };
+        remote.connect("big", Arc::new(Exec("halo-no-such-program".into(), vec![])), false, &egui::Context::default());
+        let listing: Vec<u8> = (0..=proto::ENTRIES).flat_map(|n| format!("/ff{n}").into_bytes()).collect();
+        let link = &mut remote.links[0];
+        (link.state, link.root) = (State::Ready(Info::default()), Some("/".into()));
+        link.open.insert("/".into());
+        link.dirs.insert("/".into(), Some(Ok(proto::parse_listing(&listing))));
+        let rows = remote.rows(&Settings::default());
+        assert_eq!(rows.len(), proto::ENTRIES + 3);
+        assert_eq!(rows.last().unwrap().label, "Only the first 10000 entries are shown.");
     }
 
     #[test]
