@@ -214,8 +214,13 @@ impl Marks {
     }
 }
 
-pub fn store(session: &mut crate::settings::Session, marks: &Marks) {
+pub fn store(session: &mut crate::settings::Session, marks: &Marks, watches: &[String]) {
     let Some(folder) = &marks.folder else { return };
+    if watches.is_empty() {
+        session.watches.remove(folder);
+    } else {
+        session.watches.insert(folder.clone(), watches.to_vec());
+    }
     let files: BTreeMap<PathBuf, Vec<Breakpoint>> = marks.files.iter().filter(|f| !f.1.is_empty()).cloned().collect();
     if marks.functions.is_empty() {
         session.function_breakpoints.remove(folder);
@@ -229,12 +234,39 @@ pub fn store(session: &mut crate::settings::Session, marks: &Marks) {
     }
 }
 
-pub fn restore(session: &crate::settings::Session, marks: &mut Marks) {
+pub fn carry(session: &mut crate::settings::Session, marks: &mut Marks, watches: &mut Vec<String>, folder: PathBuf) {
+    store(session, marks, watches);
+    for (path, list) in session.breakpoints.get(&folder).cloned().unwrap_or_default() {
+        if marks.of(&path).is_empty() {
+            marks.files.push((path, list));
+        }
+    }
+    for point in session.function_breakpoints.get(&folder).cloned().unwrap_or_default() {
+        if !marks.functions.iter().any(|f| f.same_as(&point)) {
+            marks.functions.push(point);
+        }
+    }
+    for watch in session.watches.get(&folder).cloned().unwrap_or_default() {
+        if !watches.contains(&watch) {
+            watches.push(watch);
+        }
+    }
+    marks.folder = Some(folder);
+}
+
+pub fn restore(session: &crate::settings::Session, marks: &mut Marks, watches: &mut Vec<String>) {
+    let before: Vec<PathBuf> = std::mem::take(&mut marks.files).into_iter().map(|f| f.0).collect();
     marks.folder = session.folder.clone();
+    *watches = marks.folder.as_ref().and_then(|f| session.watches.get(f)).cloned().unwrap_or_default();
     marks.functions = marks.folder.as_ref().and_then(|f| session.function_breakpoints.get(f)).cloned().unwrap_or_default();
     marks.functions_changed = true;
     marks.files = marks.folder.as_ref().and_then(|f| session.breakpoints.get(f)).map(|m| m.clone().into_iter().collect()).unwrap_or_default();
-    marks.changed.clear();
+    marks.changed = marks.files.iter().map(|f| f.0.clone()).collect();
+    for path in before {
+        if !marks.changed.iter().any(|c| same(c, &path)) {
+            marks.changed.push(path);
+        }
+    }
 }
 
 pub fn source_breakpoints(path: &Path, list: &[Breakpoint]) -> Value {
@@ -691,6 +723,25 @@ impl Live {
         }
     }
 
+    fn clear_frames(&mut self) {
+        (self.frames, self.scopes, self.children, self.asked, self.shown) = (vec![], vec![], HashMap::new(), HashSet::new(), HashMap::new());
+        (self.more_frames, self.place) = (false, None);
+    }
+
+    fn arguments(&self) -> Value {
+        let mut args = Value::Object(self.config.raw.clone());
+        if self.no_debug {
+            args["noDebug"] = json!(true);
+        }
+        args
+    }
+
+    fn values_changed(&mut self, watches: &[String]) {
+        self.epoch += 1;
+        self.asked.clear();
+        self.watch_all(watches);
+    }
+
     fn send_breakpoints(&mut self, path: &Path, list: &[Breakpoint]) {
         let mut args = source_breakpoints(path, list);
         if let Some((_, line)) = self.temporary.as_ref().filter(|(p, _)| same(p, path)) {
@@ -795,7 +846,7 @@ pub struct Debug {
     next: u64,
     compounds: Vec<Compound>,
     pending: Vec<Pending>,
-    watches: Vec<String>,
+    pub watches: Vec<String>,
     filters: Vec<(String, String, bool)>,
     open: [bool; 4],
     expanded: HashSet<String>,

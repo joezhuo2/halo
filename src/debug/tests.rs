@@ -104,11 +104,12 @@ fn breakpoints_toggle_and_carry_conditions() {
     marks.apply(&path, Gutter::Ask(4, Ask::Log));
     assert_eq!(marks.ask, Some((path.clone(), 4, Ask::Log)));
     let mut session = crate::settings::Session { folder: Some(PathBuf::from("/w")), ..Default::default() };
-    restore(&session, &mut Marks::default());
+    restore(&session, &mut Marks::default(), &mut vec![]);
     marks.folder = session.folder.clone();
-    store(&mut session, &marks);
-    let mut back = Marks::default();
-    restore(&session, &mut back);
+    store(&mut session, &marks, &["x + 1".into()]);
+    let (mut back, mut watches) = (Marks::default(), vec![]);
+    restore(&session, &mut back, &mut watches);
+    assert_eq!(watches, ["x + 1"]);
     assert_eq!(back.of(&path).len(), 3);
     assert_eq!(back.of(&path)[1].condition, "x > 1");
     let text = serde_json::to_string(&session).unwrap();

@@ -13,6 +13,10 @@ impl FunctionBreakpoint {
         Self { name: name.into(), enabled: true, condition: String::new(), hit: String::new() }
     }
 
+    pub(super) fn same_as(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+
     fn request(&self, caps: &Value) -> Value {
         let mut point = json!({"name": self.name});
         for (key, capability, text) in [
@@ -304,23 +308,23 @@ mod tests {
         let folder = PathBuf::from("/workspace");
         let mut session: Session = serde_json::from_value(json!({"folder": folder})).unwrap();
         let mut marks = Marks::default();
-        restore(&session, &mut marks);
+        restore(&session, &mut marks, &mut vec![]);
         assert!(marks.functions.is_empty());
         let mut point = FunctionBreakpoint::new("module::run");
         point.condition = "ready".into();
         point.hit = "3".into();
         point.enabled = false;
         marks.functions.push(point.clone());
-        store(&mut session, &marks);
+        store(&mut session, &marks, &[]);
         let mut session: Session = serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
         session.folder = Some(PathBuf::from("/other"));
-        restore(&session, &mut marks);
+        restore(&session, &mut marks, &mut vec![]);
         assert!(marks.functions.is_empty());
         session.folder = Some(folder);
-        restore(&session, &mut marks);
+        restore(&session, &mut marks, &mut vec![]);
         assert_eq!(marks.functions, [point]);
         marks.clear();
-        store(&mut session, &marks);
+        store(&mut session, &marks, &[]);
         assert!(session.function_breakpoints.is_empty());
     }
 
