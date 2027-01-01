@@ -5,6 +5,9 @@ use std::path::{Component, Path, PathBuf};
 
 pub const GUEST_CAP: usize = 8 << 20;
 pub const HOST_CAP: usize = 64 << 20;
+pub const DOC_CAP: usize = 32 << 20;
+pub const VERSION: u32 = 1;
+pub const PING: &[u8] = b"\"Ping\"";
 pub const PREFIX: &str = "halo-share:";
 const LISTING: usize = 5000;
 
