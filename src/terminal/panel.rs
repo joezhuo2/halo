@@ -508,9 +508,10 @@ impl BottomPanel {
             self.lose(saved, "A terminal could not be restored because no terminal profile is configured in settings.json.");
             return None;
         };
-        let note = match wanted.filter(|name| *name != profile.name) {
-            Some(name) => format!("{} (the profile {name} no longer exists, {} is used)", crate::terminal_restore::MARKER, profile.name),
-            None => crate::terminal_restore::MARKER.to_owned(),
+        let note = match (wanted.filter(|name| *name != profile.name), &saved.launched) {
+            (Some(name), _) => format!("{} (the profile {name} no longer exists, {} is used)", crate::terminal_restore::MARKER, profile.name),
+            (None, Some(name)) => format!("{} ({name} ended, this is a new {} on this computer)", crate::terminal_restore::MARKER, profile.name),
+            (None, None) => crate::terminal_restore::MARKER.to_owned(),
         };
         let id = self.next_id;
         self.next_id += 1;
@@ -535,9 +536,11 @@ impl BottomPanel {
                 return None;
             }
         };
-        (terminal.label, terminal.color, terminal.want_focus) = (saved.label.clone(), saved.color, false);
+        (terminal.label, terminal.color, terminal.want_focus) = (saved.label.clone().filter(|_| saved.launched.is_none()), saved.color, false);
         terminal.home.clone_from(&self.hosts);
-        *terminal.shared.title.lock().unwrap() = Some(saved.title.clone()).filter(|t| !t.is_empty());
+        if terminal.host.as_ref().is_some_and(|h| Some(&h.id) == saved.host.as_ref()) {
+            *terminal.shared.title.lock().unwrap() = Some(saved.title.clone()).filter(|t| !t.is_empty());
+        }
         terminal.integration.lock().unwrap().restored = saved.recent.clone();
         Some(terminal)
     }

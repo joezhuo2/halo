@@ -933,7 +933,8 @@ impl Terminal {
         let text = crate::terminal_restore::serialize(&mut self.term.lock(), limit);
         let title = self.shared.title.lock().unwrap().clone().unwrap_or_default();
         let host = self.host.as_ref().map(|h| h.id.clone());
-        Some(Saved { id: self.id, profile: self.profile.clone(), cwd: self.cwd(), label: self.label.clone(), title, color: self.color, recent: self.recent(), text, host, ..Default::default() })
+        let launched = self.profile.is_none().then(|| self.name.clone());
+        Some(Saved { id: self.id, launched, profile: self.profile.clone(), cwd: self.cwd(), label: self.label.clone(), title, color: self.color, recent: self.recent(), text, host, ..Default::default() })
     }
 
     pub fn scroll_to_command(&self, forward: bool) {

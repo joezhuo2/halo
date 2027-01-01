@@ -36,6 +36,7 @@ pub struct Saved {
     pub place: Place,
     pub active: bool,
     pub profile: Option<ShellProfile>,
+    pub launched: Option<String>,
     pub cwd: Option<PathBuf>,
     pub label: Option<String>,
     pub title: String,

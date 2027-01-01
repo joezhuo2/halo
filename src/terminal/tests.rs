@@ -1139,3 +1139,21 @@ fn a_kept_terminal_that_is_in_use_elsewhere_is_left_running_and_kept_for_later()
     drop((panel, second));
     let _ = std::fs::remove_dir_all(base);
 }
+
+#[test]
+fn a_restored_shell_does_not_pose_as_the_program_that_ran_before() {
+    let (mut panel, settings, ctx) = panel_of(&[]);
+    let (program, args) = if cfg!(windows) { ("cmd.exe", vec![]) } else { ("sh", vec![]) };
+    panel.launch("SSH prod", program, &args, None, &[], &ctx).unwrap();
+    panel.exec(&Command::NewTerminal, &settings, None, &ctx);
+    for group in &mut panel.groups {
+        *group.panes[0].shared.title.lock().unwrap() = Some("joe@prod: ~".into());
+    }
+    panel.groups[0].panes[0].label = Some("prod".into());
+    let saved = panel.persisted(100);
+    let mut back = BottomPanel::new();
+    assert!(back.revive(&saved, &settings, None, &ctx).is_empty());
+    let (first, second) = (&back.groups[0].panes[0], &back.groups[1].panes[0]);
+    assert!(first.text().contains("SSH prod ended") && !second.text().contains("ended"), "{}", first.text());
+    assert!([first, second].iter().all(|p| !p.title().contains("prod")));
+}
