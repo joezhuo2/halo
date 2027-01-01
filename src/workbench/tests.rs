@@ -449,3 +449,19 @@ fn renaming_a_terminal_opens_the_panel() {
     app.dispatch(Command::RenameTerminal, &ctx);
     assert!(app.session.panel);
 }
+
+#[test]
+fn restored_terminals_get_the_environment_of_the_new_folder() {
+    let (ctx, mut app) = headless();
+    let dir = std::env::temp_dir().join(format!("halo-venv-{}", std::process::id()));
+    let python = dir.join(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" });
+    std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+    std::fs::write(&python, "").unwrap();
+    std::fs::write(dir.join(".venv/pyvenv.cfg"), "").unwrap();
+    crate::trust::set(&dir, true);
+    app.bottom.env = vec![("VIRTUAL_ENV".into(), "the last folder".into())];
+    app.session.workspace = crate::workspace::Workspace::single(dir.clone());
+    app.restore_terminals(&ctx);
+    assert!(app.bottom.env.iter().any(|(k, v)| k == "VIRTUAL_ENV" && std::path::Path::new(v) == dir.join(".venv")), "{:?}", app.bottom.env);
+    let _ = std::fs::remove_dir_all(dir);
+}

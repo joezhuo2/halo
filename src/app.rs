@@ -194,7 +194,7 @@ impl Halo {
             self.restore_folder_state(&state);
         }
         self.editors.restore(&self.session.backups);
-        crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
+        self.restore_terminals(ctx);
         self.open_args(args, None, ctx);
         self.cmds.extend(cmds);
         crate::windows::rest(true);
@@ -352,8 +352,13 @@ impl Halo {
         self.session.grid = Some(self.editors.grid_state());
         self.session.save();
         if moved {
-            crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
+            self.restore_terminals(ctx);
         }
+    }
+
+    pub(crate) fn restore_terminals(&mut self, ctx: &egui::Context) {
+        self.python_frame(ctx);
+        crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
     }
 
     fn set_workspace(&mut self, workspace: Workspace, ctx: &egui::Context) {
@@ -362,7 +367,7 @@ impl Halo {
         self.configure_workspace(workspace, ctx);
         self.session.save();
         if moved {
-            crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
+            self.restore_terminals(ctx);
         }
     }
 
