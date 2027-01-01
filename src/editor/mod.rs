@@ -280,7 +280,7 @@ pub struct Editors {
     pub vim: vim::Vim,
     pub sql_names: Vec<String>,
     pub remote: HashMap<PathBuf, String>,
-    pub held: std::collections::HashSet<PathBuf>,
+    pub held: HashMap<PathBuf, Option<u64>>,
     pub python: Option<PathBuf>,
     pub python_label: Option<String>,
     pub peers: Vec<Peer>,
@@ -563,6 +563,17 @@ impl Editors {
 
     pub fn open_kept(&mut self, path: &Path) {
         self.open_as(path, false);
+    }
+
+    pub fn pop_closed(&mut self, elsewhere: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+        while let Some(path) = self.closed.last() {
+            match self.find_doc(path) {
+                None if path.is_file() => return None,
+                None if elsewhere(path) => return self.closed.pop(),
+                _ => drop(self.closed.pop()),
+            }
+        }
+        None
     }
 
     pub fn open_restored(&mut self, path: &Path) {
@@ -900,7 +911,7 @@ impl Editors {
         let mut refocus = true;
         match cmd {
             RewrapComment => self.start_rewrap(g, t, settings, ctx),
-            Save if !self.docs.get(&doc_id).is_some_and(|d| d.content.is_text()) => {}
+            Save if !self.docs.get(&doc_id).is_some_and(|d| d.content.is_text() || d.dirty()) => {}
             Save | SaveAs if self.share_guest(doc_id) => self.share_save(doc_id, *cmd == SaveAs),
             Save => {
                 self.groups[g].tabs[t].preview = false;

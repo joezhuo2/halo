@@ -208,7 +208,7 @@ impl Remote {
         let ok = choice.or(modal.should_close().then_some(false))?;
         let dialog = self.dialog.take()?;
         match (ok, dialog) {
-            (false, _) => None,
+            (false, dialog) => saves(&dialog).map(|local| Answer::Keep(local.to_path_buf())),
             (true, Dialog::Input { ask, text, local, .. }) => Some(Answer::Input(ask, text.trim().to_owned(), local.trim().to_owned())),
             (true, Dialog::Confirm { host, job, reconnect, .. }) => Some(Answer::Confirm(host, job, reconnect)),
             (true, Dialog::Share { port, client, .. }) => Some(Answer::Share(port, client)),

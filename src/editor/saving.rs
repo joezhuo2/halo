@@ -1,10 +1,31 @@
 use super::*;
 
+pub(super) fn save_dir<'a>(path: Option<&'a Path>, remote: &HashMap<PathBuf, String>, root: Option<&'a Path>) -> Option<&'a Path> {
+    match path {
+        Some(path) if remote.contains_key(path) => root,
+        path => path?.parent(),
+    }
+}
+
 impl Editors {
     pub(super) fn save_doc(&mut self, id: u64, ask: bool) -> bool {
-        if let Some(load::Content::Hex(hex)) = self.docs.get_mut(&id).map(|d| &mut d.content) {
+        if !ask && let Some(path) = self.docs.get(&id).and_then(|d| d.buf.path.clone()).filter(|p| self.held.contains_key(p)) {
+            self.load_now(id);
+            if let Some(doc) = self.docs.get_mut(&id).filter(|d| !matches!(d.content, load::Content::Text | load::Content::Hex(_))) {
+                doc.buf.mark_clean();
+                self.intel.saved_files.push(path);
+                return true;
+            }
+        }
+        if let Some(doc) = self.docs.get_mut(&id)
+            && let load::Content::Hex(hex) = &mut doc.content
+        {
             return match hex.save() {
-                Ok(()) => true,
+                Ok(()) => {
+                    doc.buf.mark_clean();
+                    self.intel.saved_files.extend(doc.buf.path.clone());
+                    true
+                }
                 Err(error) => {
                     self.banner = Some((error, None));
                     false
@@ -17,7 +38,7 @@ impl Editors {
         let Some(doc) = self.docs.get_mut(&id).filter(|d| d.content.is_text()) else { return false };
         if doc.buf.path.is_none() || ask {
             let mut dialog = rfd::FileDialog::new().set_file_name(search_editor::file_name(&doc.buf).unwrap_or_else(|| doc.buf.title.clone()));
-            if let Some(dir) = doc.buf.path.as_ref().and_then(|p| p.parent()) {
+            if let Some(dir) = save_dir(doc.buf.path.as_deref(), &self.remote, self.root.as_deref()) {
                 dialog = dialog.set_directory(dir);
             }
             let Some(path) = dialog.save_file() else { return false };
@@ -90,7 +111,7 @@ impl Editors {
     }
 
     pub fn auto_save(&mut self, settings: &Settings, ctx: &egui::Context) {
-        let held = |doc: &Doc| doc.buf.has_results() || doc.buf.path.as_ref().is_some_and(|p| self.held.contains(p));
+        let held = |doc: &Doc| doc.buf.has_results() || doc.buf.path.as_ref().is_some_and(|p| self.held.contains_key(p));
         let ids: Vec<u64> = self.dirty_saved().into_iter().filter(|id| !self.docs.get(id).is_some_and(held)).collect();
         for id in ids {
             if !self.save_participants(id, false, settings, ctx) {
@@ -108,7 +129,7 @@ impl Editors {
     }
 
     pub fn auto_save_waits(&self) -> bool {
-        self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && !d.buf.has_results() && d.buf.path.as_ref().is_some_and(|p| !self.held.contains(p)))
+        self.docs.values().any(|d| d.buf.is_dirty() && !d.stale && !d.buf.has_results() && d.buf.path.as_ref().is_some_and(|p| !self.held.contains_key(p)))
     }
 
     pub fn not_backed_up(&self, kept: usize) -> (u64, usize) {
@@ -209,18 +230,30 @@ impl Editors {
         self.docs.values().any(Doc::dirty)
     }
 
-    pub fn hold(&mut self, path: &Path) -> Option<u64> {
-        self.held.insert(path.to_path_buf());
-        let doc = self.docs.values_mut().find(|d| d.buf.path.as_deref() == Some(path))?;
-        doc.buf.mark_dirty();
-        Some(doc.buf.version)
+    pub fn hold(&mut self, path: &Path) {
+        let doc = self.docs.values_mut().find(|d| d.buf.path.as_deref() == Some(path));
+        let saved = doc.and_then(|doc| {
+            let saved = (!doc.buf.is_dirty()).then_some(doc.buf.version);
+            doc.buf.mark_dirty();
+            saved
+        });
+        self.held.insert(path.to_path_buf(), saved);
     }
 
-    pub fn release(&mut self, path: &Path, version: Option<u64>) {
-        self.held.remove(path);
-        if let Some(doc) = self.docs.values_mut().find(|d| d.buf.path.as_deref() == Some(path) && Some(d.buf.version) == version) {
+    pub fn release(&mut self, path: &Path) {
+        let Some(saved) = self.held.remove(path) else { return };
+        if let Some(doc) = self.docs.values_mut().find(|d| d.buf.path.as_deref() == Some(path) && Some(d.buf.version) == saved) {
             doc.buf.mark_clean();
         }
+    }
+
+    #[cfg(test)]
+    pub fn release_all(&mut self) {
+        self.docs.values_mut().for_each(|doc| doc.buf.mark_clean());
+    }
+
+    pub fn only_held(&self) -> bool {
+        self.docs.values().filter(|d| d.dirty()).all(|d| d.buf.path.as_ref().is_some_and(|p| self.held.contains_key(p)))
     }
 
     pub fn dirty_count(&self) -> usize {
@@ -232,7 +265,7 @@ impl Editors {
     }
 
     pub fn hex_dirty(&self) -> bool {
-        self.docs.values().any(|d| d.dirty() && !d.buf.is_dirty())
+        self.docs.values().any(|d| d.dirty() && matches!(d.content, load::Content::Hex(_)))
     }
 
     pub fn discard_all(&mut self) {
@@ -240,6 +273,11 @@ impl Editors {
             doc.buf.mark_clean();
             if let load::Content::Hex(hex) = &mut doc.content {
                 hex.dirty = false;
+            }
+        }
+        for path in std::mem::take(&mut self.held).into_keys() {
+            if let Some(id) = self.find_doc(&path) {
+                self.close_doc_tabs(id);
             }
         }
     }
@@ -313,6 +351,9 @@ impl Editors {
                     let target = if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) };
                     doc.buf.title = target.file_name().unwrap_or(target.as_os_str()).to_string_lossy().into_owned();
                     doc.hl = Highlighter::new(Some(&target), &doc.buf.rope);
+                    if let load::Content::Hex(hex) = &mut doc.content {
+                        hex.path.clone_from(&target);
+                    }
                     doc.buf.path = Some(target);
                 }
                 None if doc.buf.is_dirty() => {

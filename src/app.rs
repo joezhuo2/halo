@@ -126,7 +126,7 @@ impl Halo {
         }
         let session = Session::load();
         if server.is_some() {
-            crate::remote::clear_cache();
+            crate::remote::clear_cache(&session.remote_files);
         }
         std::thread::spawn(crate::crash::report);
         crate::login_path::start(ctx);
@@ -178,6 +178,9 @@ impl Halo {
     fn finish_startup(&mut self, startup: Startup, ctx: &egui::Context) {
         let Startup { arg, restore, args, cmds, .. } = startup;
         let state = self.startup_state(arg.as_deref(), restore);
+        if self.inbox.is_some() {
+            self.remote_restore();
+        }
         let saved = self.session.workspace.clone();
         let last = match &saved.file {
             _ if !restore => Workspace::default(),
@@ -194,6 +197,7 @@ impl Halo {
             self.restore_folder_state(&state);
         }
         self.editors.restore(&self.session.backups);
+        self.remote_reopen();
         crate::terminal_restore::restore(&mut self.bottom, &mut self.editors, &self.settings, self.session.folder.as_deref(), ctx);
         self.open_args(args, None, ctx);
         self.cmds.extend(cmds);
@@ -503,6 +507,7 @@ impl Halo {
         self.session.files = self.editors.open_paths();
         self.session.pinned = self.editors.pinned_paths();
         self.session.grid = Some(self.editors.grid_state());
+        self.session.remote_files = self.remote.kept(&self.editors);
         self.session.backups = if self.settings.hot_exit { self.editors.backup(&backups) } else { vec![] };
         if !self.settings.hot_exit {
             let _ = std::fs::remove_dir_all(backups);
@@ -545,7 +550,7 @@ impl Halo {
         }
     }
 
-    fn saved_files(&mut self, ctx: &egui::Context) {
+    pub(crate) fn saved_files(&mut self, ctx: &egui::Context) {
         let saved = self.editors.take_saved_files();
         self.ai.saved(&saved, ctx);
         self.remote_saved(&saved, ctx);
@@ -557,6 +562,17 @@ impl Halo {
             let v = i.viewport();
             (v.close_requested(), v.focused.unwrap_or(true))
         });
+        let uploading = close_requested && !self.exiting && self.remote.pending();
+        if uploading {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.confirm_exit = std::mem::replace(&mut self.remote.leaving, true);
+            if self.confirm_exit {
+                self.remote.leaving = false;
+            } else {
+                ui::notify_info("Halo closes when your files have been uploaded to the remote host.");
+            }
+        }
+        let close_requested = close_requested && !uploading;
         let kept = close_requested && self.settings.hot_exit && !crate::windows::secondary() && !self.editors.hex_dirty() && {
             self.save_session();
             !self.editors.unbacked
@@ -720,7 +736,9 @@ impl Halo {
                 if !save {
                     self.editors.discard_all();
                 }
-                if !self.editors.any_dirty() {
+                if save && self.remote.pending() {
+                    self.remote.leaving = self.editors.only_held();
+                } else if !self.editors.any_dirty() {
                     self.exiting = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }

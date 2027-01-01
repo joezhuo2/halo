@@ -311,9 +311,15 @@ impl crate::app::Halo {
 
     fn restart_now(&mut self, save: Option<bool>, ctx: &egui::Context) {
         match save {
-            Some(true) => drop(self.editors.exec(&crate::command::Command::SaveAll, &self.settings, ctx)),
+            Some(true) => {
+                self.editors.exec(&crate::command::Command::SaveAll, &self.settings, ctx);
+                self.saved_files(ctx);
+            }
             Some(false) => self.editors.discard_all(),
             None => {}
+        }
+        if save != Some(false) && self.remote.pending() {
+            return crate::ui::notify("Files are still being uploaded to the remote host, so Halo did not restart. Restart again when they are saved.".to_owned());
         }
         if save.is_some() && self.editors.any_dirty() {
             return crate::ui::notify("Some files could not be saved, so Halo did not restart.".to_owned());
